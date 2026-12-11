@@ -27,3 +27,6 @@ coverage/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Local notes
+docs/

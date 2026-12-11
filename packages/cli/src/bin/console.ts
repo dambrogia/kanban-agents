@@ -10,7 +10,7 @@ const program = new Command('kanban')
     .description(packageJson.description)
     .option('-c, --config <config>', 'kanban json config file (default: KANBAN_CONFIG, then the nearest kanban.config.json)')
     .version(packageJson.version)
-    .addHelpText('after', '\nExit codes: 1 general, 2 move not allowed, 3 not found, 4 invalid config, 5 changed by someone else');
+    .addHelpText('after', '\nExit codes: 1 general, 2 move not allowed, 3 not found, 4 invalid config, 5 changed by someone else, 6 unhealthy board');
 
 commands.forEach((command) => program.addCommand(command(() => program.opts().config)));
 

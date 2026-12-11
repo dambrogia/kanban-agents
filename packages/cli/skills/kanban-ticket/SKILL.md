@@ -43,9 +43,10 @@ kanban ticket move DEV-12 in-review --author <you> --comment "Login fixed, tests
 ```
 
 - Always say why with `--comment` when you move a ticket back or drop it. It is all the next agent has to go on.
-- Use `--assign=<names>` if you know who should work on it next. A move clears the old names.
+- Moving a ticket removes its assignees. Use `--assign=<names>` to say who works on it next, even if that is the same agent.
 - Don't use `--take` unless you keep working on the ticket in its new status.
-- `visits` counts how often the ticket entered its current status. At 3 or more it is going in circles: don't move it again, comment on what keeps failing and report it to whoever gave you the ticket.
+- If `looping` is true, the ticket keeps coming back to this status. Don't move it again: comment on what keeps failing, and report it to whoever gave you the ticket. `visits` says how often it has been here.
+- Some statuses keep a ticket waiting for a while before anyone gets it, for example to see how a release does. Only use `--delay-minutes` if you need a different time than the status sets.
 
 ## When you can't continue
 

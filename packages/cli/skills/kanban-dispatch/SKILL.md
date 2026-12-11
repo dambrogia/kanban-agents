@@ -56,7 +56,7 @@ Don't unblock or drop tickets just to get below the limit.
 
 ### Limit what you get
 
-The queue has tickets from every unfinished status. Use `--status=ready,in-review` on `peek` and `pop` for only some of them.
+The queue has tickets from every unfinished status, except those where people do the work (`"queued": false` in `kanban board statuses DEV`). Never hand those out yourself. Tickets with a `waitUntil` show up by themselves when their time has come. Use `--status=ready,in-review` on `peek` and `pop` for only some of them.
 
 ## Check for problems
 
@@ -78,4 +78,11 @@ kanban board blocked DEV
 - If `ticket` is missing, it waits on something else, described in `reason`. Chase that, and unblock the ticket when it is sorted out.
 - When a blocking ticket is finished, the block ends by itself. Before you hand out the ticket that was blocked, look at `blockedBy` in `kanban ticket status`. If the blocker was dropped instead of done, check that the ticket still makes sense.
 
-If `visits` in `kanban ticket status` is 3 or more, the ticket is going in circles. Don't hand it out again: get a person to look at it.
+If `looping` is true on a ticket, including one you just got from `pop`, it is going in circles. Don't hand it out again: get a person to look at it. If you already took it, leave it taken until they decide, or `pop` gives it to you again.
+
+```sh
+kanban board health DEV --minutes=60
+kanban board activity DEV -n 20
+```
+
+`health` lists everything that is wrong in `problems`, and exits with code 6 if there is anything. `activity` shows what was handed out and moved lately.

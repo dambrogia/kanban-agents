@@ -57,7 +57,33 @@ ln -s "$PWD/skills/kanban-ticket" "$PWD/skills/kanban-dispatch" <project>/.claud
 |---|---|
 | `staleAfterMinutes` | When a ticket that waits here counts as stale. `null` for never |
 | `takenStaleAfterMinutes` | When a taken ticket here counts as stale, because its agent probably died. `null` for never. Make it longer than an agent normally works here without commenting |
+| `queued` | Optional. Set it to `false` if people do the work in this status, so agents don't get its tickets |
+| `delayMinutes` | Optional. Keeps tickets out of the queue for this long after they enter this status. Not for the end column |
+| `loopingAfterVisits` | Optional. Reports a ticket as looping from this visit on. With `2` on `request-changes`, that is the second failed review |
 | `edges` | Where a ticket can move to from here. The key is the status, the value tells agents when to choose it |
+
+For example, a status where a person reviews a design, and one that checks a release after 15 minutes:
+
+```json
+"hitl-rev-design": {
+    "id": "hitl-rev-design",
+    "label": "Design review",
+    "staleAfterMinutes": 1440,
+    "takenStaleAfterMinutes": null,
+    "queued": false,
+    "edges": { "design": "Changes requested", "build-queue": "Approved" }
+},
+"analysis-1-ops": {
+    "id": "analysis-1-ops",
+    "label": "Health check after 15 minutes",
+    "staleAfterMinutes": 30,
+    "takenStaleAfterMinutes": 30,
+    "delayMinutes": 15,
+    "edges": { "analysis-1-analyst": "Healthy", "analysis-hitl-rev": "Something is broken" }
+}
+```
+
+Put statuses like these in a column with `"countsTowardWip": false`. Otherwise, tickets that only wait keep new work from starting.
 
 IDs are lowercase letters, digits and dashes. `src/config.schema.json` describes the format for editors. The rules that span several fields, such as having one start column, are only checked by the CLI.
 
@@ -82,20 +108,34 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 | 3 | Board, column, status or ticket not found |
 | 4 | Invalid or missing config |
 | 5 | Someone else changed the ticket first |
+| 6 | `board health` found a problem |
 
 ## How it works
 
-**Queue.** `board peek` and `board pop` offer unfinished tickets that aren't taken or blocked. The order is priority (1 first), then closest to the end column, then oldest. While the board is at its WIP limit, tickets that are ready to start are left out.
+**Queue.** `board peek` and `board pop` offer unfinished tickets that aren't taken, blocked or delayed, and aren't in a status with `queued: false`. The order is priority (1 first), then closest to the end column, then oldest. While the board is at its WIP limit, tickets that are ready to start are left out.
 
 **WIP limit.** When the board is at its limit, no ticket can leave the start column, except to be dropped. Tickets that were already started can always move, forward or back, so work is never stuck halfway. Blocked tickets count too. A ticket that started work is waiting on can start despite the limit, directly or through other blockers, or a board full of blocked tickets would never move again.
 
-**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. Moving it clears the mark, unless you use `ticket move --take`. So does `ticket release`.
+**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. Two things clear the mark:
 
-**Assignees.** Names that the board stores but doesn't interpret. A move replaces them with those in `--assign`, or clears them.
+- `ticket move`, because the work for that status is done. Add `--take` to keep the ticket taken in its new status.
+- `ticket release`, which puts the ticket back in the queue without moving it.
+
+**Delays.** A ticket with a `waitUntil` stays out of the queue until that time. It comes from `delayMinutes` on the status, or from `--delay-minutes` on `ticket new`, `move` or `edit`, which goes first. The delay counts from the moment the ticket enters the status. The next move ends it, and so does `ticket edit --delay-minutes=0`.
+
+**Assignees.** Names that the board stores but doesn't interpret. `ticket move` removes them, so name the new ones with `--assign` every time you move a ticket, even if they stay the same.
 
 **Blockers.** A blocked ticket can only move to the end column. A blocking ticket stops counting once it is in its end column, and the tickets it blocked get a note in their log. Tickets can block each other across boards.
 
-**Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change made through the CLI, including comments. Editing `ticket.md` directly doesn't count. Blocked tickets are never stale.
+**Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change made through the CLI, including comments. Editing `ticket.md` directly doesn't count. Blocked tickets are never stale, and for delayed tickets the clock starts when the delay is over.
+
+**Health.** `board health DEV` prints how much work gets done, and exits with code 6 if:
+
+- Too few tickets were pulled (`--min-pulled`, 1 by default) in the last `--minutes` (60 by default), while others waited in the queue all that time. With `--min-taken=2`, two taken tickets are enough too, for boards where the work takes long.
+- Unfinished tickets exist, but none of them is queued, taken, delayed or with a person.
+- Tickets are stale or looping.
+
+A ticket is pulled when it goes from free to taken, by `board pop` or `ticket move --take`. An empty queue is healthy. `board activity DEV -n 20` shows the latest takes, moves and releases.
 
 **Archive.** `board archive` moves finished tickets out of the way, by the date of their last change. They can still be viewed and keep their number, but can't be changed.
 
@@ -109,6 +149,7 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
     log.jsonl                                  moves, comments, blocks and takes
   columns/<column>/statuses/<status>/DEV-12    link to the ticket
   archives/2026/12/11/DEV-13/
+  activity/2026-12-11.jsonl                    takes, moves and releases on the whole board
   counter                                      last ticket number
   locks/
 ```
@@ -126,7 +167,14 @@ If `meta.json` and a link disagree, for example after a crash, `meta.json` is ri
 ```cron
 0 3 * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board archive --days=30
 5 3 * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board repair DEV
+*/15 * * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board health DEV --minutes=60 || <send an alert>
 ```
+
+Run `board health` from cron and not from the dispatcher: if the dispatcher is what died, it can't report that. Make `--minutes` longer than the time between two runs of the dispatcher.
+
+The files in `activity` can be compressed or deleted when you don't need them any more. Keep at least the days that `board health` looks at.
+
+In git, ignore `columns/` and `locks/`. `board repair` creates the links again.
 
 Cron has a short `PATH`, so you may need the full path to `kanban` and `node`. `board stale` only reports, so let the dispatcher run it: it decides what to do with each ticket.
 

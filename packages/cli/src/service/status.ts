@@ -11,6 +11,10 @@ export class Status {
     public readonly staleAfterMinutes: number | null;
     /** For tickets that someone took. */
     public readonly takenStaleAfterMinutes: number | null;
+    /** False when people do the work here, so the queue doesn't offer these tickets. */
+    public readonly queued: boolean;
+    public readonly loopingAfterVisits: number | undefined;
+    public readonly delayMinutes: number | undefined;
     /** Statuses a ticket can move to from this one, with when to choose each. */
     public readonly edges: Readonly<Record<string, string>>;
 
@@ -20,6 +24,9 @@ export class Status {
         this.label = config.label;
         this.staleAfterMinutes = config.staleAfterMinutes;
         this.takenStaleAfterMinutes = config.takenStaleAfterMinutes;
+        this.queued = config.queued ?? true;
+        this.loopingAfterVisits = config.loopingAfterVisits;
+        this.delayMinutes = config.delayMinutes;
         this.edges = config.edges;
     }
 

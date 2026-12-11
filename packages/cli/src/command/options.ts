@@ -14,6 +14,14 @@ export function positiveInt(value: string): number {
     return Number(value);
 }
 
+export function wholeNumber(value: string): number {
+    if (! /^\d+$/.test(value)) {
+        throw new InvalidArgumentError('Must be a whole number, 0 or higher.');
+    }
+
+    return Number(value);
+}
+
 /** Stdin has to be asked for with "-": waiting on it by default would hang agents that leave it open. */
 export function readContent(file: string | undefined): string | undefined {
     return file === undefined ? undefined : readFileSync(file === '-' ? 0 : file, 'utf8');

@@ -52,6 +52,8 @@ describe('config', () => {
         ['a WIP limit of zero', (_, board) => { board.wipLimit = 0; }, /wipLimit/],
         ['a start column that opts out of WIP', (_, board) => { board.columns.todo.countsTowardWip = false; }, /only for columns between/],
         ['an end column that opts out of WIP', (_, board) => { board.columns.complete.countsTowardWip = false; }, /only for columns between/],
+        ['a delay in the end column', (_, board) => { board.columns.complete.statuses.done.delayMinutes = 5; }, /not for the end column/],
+        ['a looping limit of zero', (_, board) => { board.columns.todo.statuses.ready.loopingAfterVisits = 0; }, /loopingAfterVisits/],
         ['no start column', (_, board) => { delete board.columns.todo.start; }, /exactly one start column, found 0/],
         ['two start columns', (_, board) => { board.columns.active.start = true; }, /exactly one start column, found 2/],
         ['no end column', (_, board) => { delete board.columns.complete.end; }, /exactly one end column, found 0/],
