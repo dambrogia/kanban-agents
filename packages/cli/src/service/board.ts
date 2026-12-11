@@ -1,11 +1,12 @@
 import * as fs from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { readActivity, type Activity } from '#src/service/activity';
 import { Column } from '#src/service/column';
 import type { BoardConfig, KanbanConfig } from '#src/service/config';
 import { ConflictError, NotFoundError } from '#src/service/errors';
 import { childDirs, childLinks, FileStructure, ignoreMissing, isLink, writeAtomic } from '#src/service/file-structure';
 import { withLock } from '#src/service/lock';
+import { indexTicket } from '#src/service/search';
 import type { Status } from '#src/service/status';
 import { Ticket } from '#src/service/ticket';
 import { minutesFromNow, readMeta, validateMeta, writeMeta } from '#src/service/ticket-meta';
@@ -17,6 +18,7 @@ export type TicketCreate = {
     /** Must be in the start column. Defaults to the first status there. */
     status?: string | undefined;
     tags?: string[] | undefined;
+    keywords?: string[] | undefined;
     assignees?: string[] | undefined;
     /** Keeps it out of the queue for this long. The default comes from the status. */
     delayMinutes?: number | undefined;
@@ -183,22 +185,22 @@ export class Board {
         }
 
         const at = new Date().toISOString();
-        const meta = {
+        // checked before a number is used up
+        const meta = validateMeta({
             id: '',
             title: args.title,
             status,
             priority: args.priority,
             tags: args.tags ?? [],
+            keywords: args.keywords ?? [],
             assignees: args.assignees ?? [],
             takenAt: null,
             waitUntil: minutesFromNow(args.delayMinutes ?? this.status(status).delayMinutes),
             blockedBy: [],
             createdAt: at,
             updatedAt: at,
-        };
+        });
 
-        // checked before a number is used up
-        validateMeta(meta);
         this.init();
 
         const ticket = new Ticket(this, { ...meta, id: this.nextId() });
@@ -211,6 +213,10 @@ export class Board {
             // the ticket exists once its meta does
             writeMeta(this.files.meta(ticket.path), ticket.meta);
             ticket.link();
+
+            if (ticket.meta.keywords.length > 0) {
+                indexTicket(ticket);
+            }
         });
 
         return ticket;
@@ -236,9 +242,28 @@ export class Board {
             return undefined;
         }
 
-        const meta = readMeta(this.files.meta(this.files.ticket({ board: this.id, ticket: id })));
+        return this.ticketAt(this.files.ticket({ board: this.id, ticket: id }));
+    }
 
-        return meta && new Ticket(this, meta);
+    /** Loads a ticket from its folder in tickets or archives. */
+    ticketAt(path: string): Ticket | undefined {
+        const meta = readMeta(this.files.meta(path));
+        const archived = dirname(path) !== this.files.tickets({ board: this.id });
+
+        return meta && new Ticket(this, meta, archived ? path : undefined);
+    }
+
+    /** The ID and folder of every ticket, archived or not. */
+    ticketPaths(): [id: string, path: string][] {
+        const active = this.files.tickets({ board: this.id });
+        // tickets first: one that gets archived in between is then listed twice instead of not at all
+        const paths = [active].flatMap(subDirs).concat(this.archiveDays().flatMap(subDirs));
+
+        return [...new Map(paths.map((path) => [basename(path), path])).entries()].filter(([id]) => this.isTicketId(id));
+    }
+
+    private archiveDays(): string[] {
+        return subDirs(this.files.archives({ board: this.id })).flatMap(subDirs).flatMap(subDirs);
     }
 
     private findArchived(id: string): Ticket | undefined {
@@ -246,12 +271,9 @@ export class Board {
             return undefined;
         }
 
-        const subDirs = (dir: string) => childDirs(dir).map((name) => join(dir, name));
-        const days = subDirs(this.files.archives({ board: this.id })).flatMap(subDirs).flatMap(subDirs);
-        const path = days.map((day) => join(day, id)).find((path) => fs.existsSync(path));
-        const meta = path && readMeta(this.files.meta(path));
+        const path = this.archiveDays().map((day) => join(day, id)).find((path) => fs.existsSync(path));
 
-        return meta ? new Ticket(this, meta, path) : undefined;
+        return path === undefined ? undefined : this.ticketAt(path);
     }
 
     /** Archives finished tickets without activity for this many days. Returns the ones it archived. */
@@ -454,4 +476,8 @@ export class Board {
             return `${this.prefix}-${last + 1}`;
         });
     }
+}
+
+function subDirs(dir: string): string[] {
+    return childDirs(dir).map((name) => join(dir, name));
 }

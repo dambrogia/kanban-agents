@@ -5,6 +5,7 @@ import { appendActivity } from '#src/service/activity';
 import { BlockedError, ConflictError, MoveError, NotFoundError, WipLimitError } from '#src/service/errors';
 import { ignoreMissing, isLink, writeAtomic } from '#src/service/file-structure';
 import { withLock } from '#src/service/lock';
+import { indexTicket } from '#src/service/search';
 import { appendLog, checkLogEvent, readLog, type LogEntry, type LogEvent } from '#src/service/ticket-log';
 import { minutesFromNow, readMeta, validateMeta, writeMeta, type Blocker, type TicketMeta } from '#src/service/ticket-meta';
 
@@ -12,6 +13,7 @@ export type TicketUpdate = {
     title?: string | undefined;
     priority?: number | undefined;
     tags?: string[] | undefined;
+    keywords?: string[] | undefined;
     assignees?: string[] | undefined;
     /** Keeps it out of the queue for this long from now. Zero ends the wait. */
     delayMinutes?: number | undefined;
@@ -409,6 +411,10 @@ export class Ticket {
             // the meta decides where a ticket is; repair() fixes the link if we crash in between
             writeMeta(files.meta(this.path), updated);
             this.current = updated;
+
+            if (updated.keywords.join() !== latest.keywords.join()) {
+                indexTicket(this);
+            }
 
             if (updated.status !== latest.status) {
                 this.moveLink(latest.status, updated.status);

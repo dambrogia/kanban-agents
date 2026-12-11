@@ -1,7 +1,8 @@
 // Runs from dist in its own process:
-// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop | start | block <process count>
+// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop | start | block <process count> | keywords <count>
 import { Board } from '#src/service/board';
 import { config } from '#src/service/config';
+import { buildIndex } from '#src/service/search';
 
 const [configFile, startAt, number, action, ...args] = process.argv.slice(2);
 const board = new Board('development', config(configFile));
@@ -18,6 +19,17 @@ const actions = {
     start: () => {
         ticket.move('in-progress');
         return 'started';
+    },
+    // the first process keeps rebuilding the index while the others change it
+    keywords: () => {
+        for (let i = 0; i < Number(args[0]); i++) {
+            if (number === '1') {
+                buildIndex(board);
+            } else {
+                board.createTicket({ title: 'race', priority: 1, keywords: ['race', 'old'] }).update({ keywords: ['race', `p${number}`] });
+            }
+        }
+        return 'done';
     },
     block: () => {
         ticket.block({ ticket: `DEV-${Number(number) % Number(args[0]) + 1}` });

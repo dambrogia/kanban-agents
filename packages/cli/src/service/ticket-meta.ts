@@ -5,6 +5,10 @@ import { ignoreMissing, writeAtomic } from '#src/service/file-structure';
 const date = z.iso.datetime();
 const text = z.string().trim().min(1);
 
+/** Only these characters, so the search index never has to escape anything. */
+export const keyword = z.string().trim().toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9-]*$/, 'must be letters, digits and dashes, such as sign-up');
+
 const blocker = z.strictObject({
     /** Missing when the ticket waits on something that isn't a ticket. The reason says what. */
     ticket: z.string().optional(),
@@ -19,6 +23,8 @@ const ticketMeta = z.strictObject({
     /** Ascending: 1 comes first. */
     priority: z.int().min(1),
     tags: z.array(text),
+    /** For finding the ticket. Tickets from before this field existed don't have it. */
+    keywords: z.array(keyword).transform((keywords) => [...new Set(keywords)]).default([]),
     /** Who to give the ticket to in its current status. The board doesn't interpret these. */
     assignees: z.array(z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes')),
     /** Set while someone works on it in its current status, which keeps it out of the queue. */
