@@ -85,6 +85,8 @@ describe('cli', () => {
             '| DEV-2 b (backlog, taken)               |                       |        |          |',
             '| +1 more                                |                       |        |          |',
             '',
+            'Work in progress: 1 of 3',
+            '',
         ].join('\n'));
         expect(json('board', 'view', 'DEV', '--rows', '2')[0]).toMatchObject({
             id: 'todo', total: 3, tickets: [{ id: 'DEV-1' }, { id: 'DEV-2' }],
@@ -114,7 +116,9 @@ describe('cli', () => {
     it('lists boards and statuses, and runs the housekeeping', () => {
         const { json } = setup();
 
-        expect(json('board', 'list')).toEqual([{ id: 'development', prefix: 'DEV', label: 'Development' }]);
+        expect(json('board', 'list')).toEqual([
+            { id: 'development', prefix: 'DEV', label: 'Development', wip: 0, wipLimit: 3 },
+        ]);
         expect(json('board', 'statuses', 'DEV')).toHaveLength(6);
         expect(json('board', 'statuses', 'DEV', '--column', 'active')).toMatchObject([
             { id: 'in-progress', column: 'active', start: false, end: false, staleAfterMinutes: 240 },
@@ -133,6 +137,11 @@ describe('cli', () => {
             code: 2, out: '', err: 'error: DEV-2: ready -> done is not allowed; allowed: backlog, in-progress, cancelled\n',
         });
         expect(run(['ticket', 'move', 'DEV-1', 'in-progress']).code).toBe(2);
+        for (let i = 0; i < 4; i++) {
+            board.createTicket({ title: 'c', priority: 1, status: 'ready' });
+        }
+        ['DEV-3', 'DEV-4', 'DEV-5'].forEach((id) => board.ticket(id).move('in-progress'));
+        expect(run(['ticket', 'move', 'DEV-6', 'in-progress']).code).toBe(2);
         expect(run(['ticket', 'view', 'DEV-9']).code).toBe(3);
         expect(run(['ticket', 'view', 'OPS-1']).code).toBe(3);
         expect(run(['board', 'view', 'nope']).code).toBe(3);

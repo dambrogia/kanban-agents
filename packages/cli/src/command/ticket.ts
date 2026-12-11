@@ -52,6 +52,7 @@ export function ticket(configFile: () => string | undefined) {
                 blocked: ticket.isBlocked(),
                 blockedBy: ticket.blockers(),
                 edges: ticket.edges(),
+                full: ticket.fullEdges(),
             });
         });
 

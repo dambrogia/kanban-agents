@@ -48,6 +48,11 @@
                     "type": "string",
                     "pattern": "^[A-Z][A-Z0-9]*$"
                 },
+                "wipLimit": {
+                    "description": "Most tickets that can be between the start and the end column. Only stops tickets from leaving the start column, unless started work is waiting on them. No limit when omitted.",
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "columns": {
                     "description": "Columns, keyed by column ID. Exactly one is the start column and one other is the end column.",
                     "type": "object",
@@ -70,6 +75,10 @@
                     "description": "Whether this is an ending column. Treated as false when omitted.",
                     "type": "boolean"
                 },
+                "countsTowardWip": {
+                    "description": "Set to false when tickets here shouldn't count toward the board's wipLimit. Treated as true when omitted. Not allowed on the start and end columns, which never count.",
+                    "type": "boolean"
+                },
                 "statuses": {
                     "description": "Statuses in this column, keyed by status ID.",
                     "type": "object",
@@ -80,12 +89,17 @@
         "status": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "label", "staleAfterMinutes", "edges"],
+            "required": ["id", "label", "staleAfterMinutes", "takenStaleAfterMinutes", "edges"],
             "properties": {
                 "id": { "$ref": "#/$defs/id" },
                 "label": { "$ref": "#/$defs/text" },
                 "staleAfterMinutes": {
-                    "description": "Minutes without a move, edit or comment before a ticket here counts as stale. Null means never.",
+                    "description": "Minutes without a move, edit or comment before a ticket that waits here counts as stale. Null means never.",
+                    "type": ["number", "null"],
+                    "exclusiveMinimum": 0
+                },
+                "takenStaleAfterMinutes": {
+                    "description": "Minutes without a move, edit or comment before a taken ticket here counts as stale. Null means never.",
                     "type": ["number", "null"],
                     "exclusiveMinimum": 0
                 },

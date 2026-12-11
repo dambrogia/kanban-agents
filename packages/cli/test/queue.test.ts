@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Board } from '#src/service/board';
 import { validateConfig } from '#src/service/config';
-import { BlockedError, ConflictError, NotFoundError } from '#src/service/errors';
+import { BlockedError, ConflictError, NotFoundError, WipLimitError } from '#src/service/errors';
 import type { Ticket } from '#src/service/ticket';
 import { exampleConfig, linkedIn, tempBoard } from './support/kanban.js';
 
@@ -211,7 +211,7 @@ describe('blocking', () => {
 });
 
 describe('stale', () => {
-    // ready goes stale after 24 hours, in-progress after 4 hours
+    // in ready, waiting tickets go stale after 24 hours and taken ones after 1; in in-progress after 4 and 2
     const stale = (board: Board) => ids(board.stale().map(({ ticket }) => ticket));
 
     it('goes by the limit of each status, longest idle first', () => {
@@ -227,13 +227,36 @@ describe('stale', () => {
         expect(stale(board)).toEqual(['DEV-2', 'DEV-3']);
     });
 
-    it('starts counting again when a ticket is popped', () => {
+    it('starts counting again when a ticket is popped, by the limit for taken tickets', () => {
         const { board } = setup(1);
         pass(23 * HOUR);
         board.pop();
-        pass(2 * HOUR);
-
+        pass(HOUR);
         expect(stale(board)).toEqual([]);
+
+        pass(60_000);
+        expect(board.stale()).toMatchObject([{ idleMinutes: 61, limitMinutes: 60 }]);
+    });
+
+    it('has a limit for taken tickets per status', () => {
+        const { board, tickets: [first, second] } = setup(2);
+        first.take();
+        second.move('in-progress', { take: true });
+
+        pass(61 * 60_000);
+        expect(stale(board)).toEqual(['DEV-1']);
+
+        pass(60 * 60_000);
+        expect(stale(board).sort()).toEqual(['DEV-1', 'DEV-2']);
+    });
+
+    it('finds taken tickets even in a status that never goes stale', () => {
+        const { board } = tempBoard();
+        board.createTicket({ title: 'a', priority: 1, status: 'backlog' }).take();
+        board.createTicket({ title: 'b', priority: 1, status: 'backlog' });
+        pass(100 * HOUR);
+
+        expect(stale(board)).toEqual(['DEV-1']);
     });
 
     it('does not count time spent blocked', () => {
@@ -244,6 +267,105 @@ describe('stale', () => {
 
         finish(second);
         expect(stale(board)).toEqual([]);
+    });
+});
+
+describe('WIP limit', () => {
+    // the board allows 3 unfinished tickets
+    function full(change: (board: ReturnType<typeof exampleConfig>) => void = () => {}) {
+        const { dir } = tempBoard();
+        const value = exampleConfig();
+        value.root = join(dir, 'kanban');
+        change(value.boards.development);
+
+        const board = new Board('development', validateConfig(value));
+        for (let i = 0; i < 5; i++) {
+            board.createTicket({ title: 'a', priority: 2, status: 'ready' });
+        }
+        [1, 2, 3].forEach((number) => board.ticket(`DEV-${number}`).move('in-progress'));
+
+        return board;
+    }
+
+    it('stops new tickets from starting until one is finished', () => {
+        const board = full();
+        const ticket = board.ticket('DEV-4');
+
+        expect(() => ticket.move('in-progress')).toThrow(WipLimitError);
+        expect(() => ticket.move('in-progress')).toThrow("DEV-4 can't start yet: board development is at its limit of 3 unfinished tickets");
+        expect(Object.keys(ticket.edges())).toEqual(['backlog', 'cancelled']);
+        expect(ticket.fullEdges()).toEqual(['in-progress']);
+
+        board.ticket('DEV-1').move('in-review');
+        expect(() => ticket.move('in-progress')).toThrow(WipLimitError);
+
+        board.ticket('DEV-1').move('done');
+        ticket.move('in-progress');
+        expect(board.wip()).toBe(3);
+    });
+
+    it('never stops a ticket that was started, forward or back', () => {
+        const board = full();
+        const ticket = board.ticket('DEV-1');
+
+        ticket.move('in-review');
+        ticket.move('in-progress');
+        ticket.move('in-review');
+        ticket.move('done');
+        expect(ticket.status).toBe('done');
+    });
+
+    it('does not count columns that opt out', () => {
+        const board = full((board) => { board.columns.review.countsTowardWip = false; });
+        board.ticket('DEV-1').move('in-review');
+        expect(board.wip()).toBe(2);
+
+        // going back is still allowed, even though that puts the board over its limit
+        board.ticket('DEV-4').move('in-progress');
+        board.ticket('DEV-1').move('in-progress');
+        expect(board.wip()).toBe(4);
+    });
+
+    it('only keeps new work out of the queue', () => {
+        const board = full();
+        board.createTicket({ title: 'a', priority: 9, status: 'backlog' });
+
+        // ready has nowhere to go, but backlog can still move to ready
+        expect(ids(board.queue())).toEqual(['DEV-1', 'DEV-2', 'DEV-3', 'DEV-6']);
+
+        board.ticket('DEV-1').move('cancelled');
+        expect(ids(board.queue())).toContain('DEV-4');
+    });
+
+    it('lets a ticket start if started work is waiting on it', () => {
+        const board = full();
+        board.ticket('DEV-1').block({ ticket: 'DEV-4' });
+
+        expect(ids(board.queue())).toEqual(['DEV-2', 'DEV-3', 'DEV-4']);
+        expect(board.ticket('DEV-4').fullEdges()).toEqual([]);
+        expect(() => board.ticket('DEV-5').move('in-progress')).toThrow(WipLimitError);
+
+        board.ticket('DEV-4').move('in-progress');
+        expect(board.wip()).toBe(4);
+    });
+
+    it('lets it start through other blockers too, but only while they matter', () => {
+        const board = full();
+        board.ticket('DEV-1').block({ ticket: 'DEV-4' });
+        board.ticket('DEV-4').block({ ticket: 'DEV-5' });
+        expect(ids(board.queue())).toEqual(['DEV-2', 'DEV-3', 'DEV-5']);
+
+        // nothing started waits on either of them any more
+        board.ticket('DEV-1').unblock('DEV-4');
+        expect(ids(board.queue())).toEqual(['DEV-1', 'DEV-2', 'DEV-3']);
+        expect(() => board.ticket('DEV-5').move('in-progress')).toThrow(WipLimitError);
+    });
+
+    it('is optional', () => {
+        const board = full((board) => { delete board.wipLimit; });
+        board.ticket('DEV-4').move('in-progress');
+
+        expect(board.wip()).toBe(4);
     });
 });
 

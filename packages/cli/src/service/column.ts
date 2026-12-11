@@ -9,6 +9,7 @@ export class Column {
     public readonly board: Board;
     public readonly start: boolean;
     public readonly end: boolean;
+    public readonly countsTowardWip: boolean;
 
     private config: ColumnConfig;
 
@@ -19,6 +20,7 @@ export class Column {
         this.label = config.label;
         this.start = config.start ?? false;
         this.end = config.end ?? false;
+        this.countsTowardWip = ! this.start && ! this.end && config.countsTowardWip !== false;
     }
 
     statuses(): Status[] {

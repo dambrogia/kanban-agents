@@ -49,6 +49,8 @@ export class FileStructure {
     locks = (args: BoardArgs) => join(this.board(args), 'locks');
     boardLock = (args: BoardArgs) => join(this.locks(args), 'board.lock');
     ticketLock = (args: TicketArgs) => join(this.locks(args), `${args.ticket}.lock`);
+    /** Held while starting a ticket on a board with a WIP limit, so two of them can't both take the last spot. */
+    wipLock = (args: BoardArgs) => join(this.locks(args), 'wip.lock');
     /** Shared by every board, since tickets can block each other across boards. */
     blockLock = () => join(this.root, 'locks', 'block.lock');
 }

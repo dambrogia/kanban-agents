@@ -12,6 +12,24 @@ export type LogEvent = { author?: string | undefined } & (
 
 export type LogEntry = { at: string } & LogEvent;
 
+const MAX_TEXT = 2000;
+
+/** Keeps agents from pasting whole test runs into the log. */
+export function checkLogEvent(event: LogEvent): void {
+    const texts = {
+        comment: 'comment' in event ? event.comment : undefined,
+        reason: 'reason' in event ? event.reason : undefined,
+    };
+
+    for (const [field, text] of Object.entries(texts)) {
+        const length = text?.length ?? 0;
+
+        if (length > MAX_TEXT) {
+            throw new Error(`The ${field} is ${length} characters, but the most is ${MAX_TEXT}. Put the details in the ticket's markdown`);
+        }
+    }
+}
+
 export function appendLog(file: string, entry: LogEntry): void {
     fs.appendFileSync(file, JSON.stringify(entry) + '\n');
 }

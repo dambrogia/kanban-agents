@@ -85,6 +85,23 @@ describe('updating', () => {
     });
 });
 
+describe('comments and reasons', () => {
+    it('are limited to 2000 characters, and nothing is written past that', () => {
+        const { board, ticket } = setup();
+        const long = 'x'.repeat(2001);
+
+        expect(() => ticket.comment('a', long)).toThrow('The comment is 2001 characters, but the most is 2000');
+        expect(() => ticket.move('in-progress', { comment: long })).toThrow(/The comment is/);
+        expect(() => ticket.block({ reason: long })).toThrow(/The reason is/);
+        expect(board.ticket('DEV-1').meta).toEqual(ticket.meta);
+        expect(board.ticket('DEV-1').status).toBe('ready');
+        expect(ticket.log()).toEqual([]);
+
+        ticket.comment('a', long.slice(1));
+        expect(ticket.log()).toHaveLength(1);
+    });
+});
+
 describe('meta.json', () => {
     it('rejects unknown fields, naming the file', () => {
         const { board, ticket } = setup();

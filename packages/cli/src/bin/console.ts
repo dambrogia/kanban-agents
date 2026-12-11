@@ -2,7 +2,7 @@
 import { createRequire } from 'node:module';
 import { Command } from '@commander-js/extra-typings';
 import commands from '#src/command/index';
-import { BlockedError, ConfigError, ConflictError, MoveError, NotFoundError } from '#src/service/errors';
+import { BlockedError, ConfigError, ConflictError, MoveError, NotFoundError, WipLimitError } from '#src/service/errors';
 
 const packageJson = createRequire(import.meta.url)('../../package.json');
 
@@ -22,7 +22,7 @@ try {
 }
 
 function exitCode(error: unknown): number {
-    if (error instanceof MoveError || error instanceof BlockedError) return 2;
+    if (error instanceof MoveError || error instanceof BlockedError || error instanceof WipLimitError) return 2;
     if (error instanceof NotFoundError) return 3;
     if (error instanceof ConfigError) return 4;
     if (error instanceof ConflictError) return 5;

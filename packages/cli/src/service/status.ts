@@ -7,7 +7,10 @@ export class Status {
     public readonly id: string;
     public readonly label: string;
     public readonly column: Column;
+    /** For tickets that wait here. */
     public readonly staleAfterMinutes: number | null;
+    /** For tickets that someone took. */
+    public readonly takenStaleAfterMinutes: number | null;
     /** Statuses a ticket can move to from this one, with when to choose each. */
     public readonly edges: Readonly<Record<string, string>>;
 
@@ -16,6 +19,7 @@ export class Status {
         this.id = config.id;
         this.label = config.label;
         this.staleAfterMinutes = config.staleAfterMinutes;
+        this.takenStaleAfterMinutes = config.takenStaleAfterMinutes;
         this.edges = config.edges;
     }
 
