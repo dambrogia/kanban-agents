@@ -23,6 +23,7 @@
     },
     "scripts": {
         "build": "tsc",
+        "prepare": "tsc",
         "watch": "tsc --watch",
         "typecheck": "tsc -p tsconfig.test.json",
         "test": "npm run build && vitest run",
