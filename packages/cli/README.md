@@ -116,7 +116,16 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 
 **WIP limit.** When the board is at its limit, no ticket can leave the start column, except to be dropped. Tickets that were already started can always move, forward or back, so work is never stuck halfway. Blocked tickets count too. A ticket that started work is waiting on can start despite the limit, directly or through other blockers, or a board full of blocked tickets would never move again.
 
-**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. With `--max-taken=2`, it only takes one while fewer than 2 tickets are taken on the board, which limits how much runs at once. Only `pop` checks the limit: `ticket move --take` doesn't. Two things clear the mark:
+**Several boards.** `board peek` and `board pop` take one or more boards, and treat them as one queue: by priority, then how far along its board's workflow a ticket is, then oldest by creation. Ticket numbers can't be compared between boards.
+
+**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. With `--max-taken=2`, it only takes one while fewer than 2 tickets are taken on the boards it was given, which limits how much runs at once. Groups of boards get their own limits:
+
+```sh
+kanban board pop AB OPS --max-taken=2    # at most 2 across AB and OPS
+kanban board pop DEV SEC --max-taken=1   # at most 1 across DEV and SEC
+```
+
+> **Warning: don't put a board in two groups.** A pop only checks the boards it was given. If `DEV,SUP` and `SUP,OPS` both have `--max-taken=2`, a pop for `SUP,OPS` that takes a SUP ticket also uses up room in `DEV,SUP`, without that group being checked. Each group can then end up over its limit, up to the sum of both limits. Groups that share no board always stay within their own limit. Only `pop` checks the limit: `ticket move --take` doesn't. Two things clear the mark:
 
 - `ticket move`, because the work for that status is done. Add `--take` to keep the ticket taken in its new status.
 - `ticket release`, which puts the ticket back in the queue without moving it.

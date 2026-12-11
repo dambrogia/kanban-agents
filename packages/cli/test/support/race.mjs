@@ -1,7 +1,8 @@
 // Runs from dist in its own process:
-// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop [max taken] | start | block <process count> | keywords <count>
+// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop [max taken] | pop-boards <boards,…:max taken> <boards,…:max taken> | start | block <process count> | keywords <count>
 import { Board } from '#src/service/board';
 import { config } from '#src/service/config';
+import { popFrom } from '#src/service/queue';
 import { buildIndex } from '#src/service/search';
 
 const [configFile, startAt, number, action, ...args] = process.argv.slice(2);
@@ -16,6 +17,11 @@ const actions = {
         return 'moved';
     },
     pop: () => board.pop([], { maxTaken: args[0] && Number(args[0]) })?.id ?? null,
+    // odd processes pop from the first group of boards, even ones from the second
+    'pop-boards': () => {
+        const [ids, max] = args[Number(number) % 2 === 1 ? 0 : 1].split(':');
+        return popFrom(ids.split(',').map((id) => Board.find(id, config(configFile))), { maxTaken: Number(max) })?.id ?? null;
+    },
     start: () => {
         ticket.move('in-progress');
         return 'started';

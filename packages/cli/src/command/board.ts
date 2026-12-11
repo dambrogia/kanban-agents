@@ -4,13 +4,14 @@ import { csv, positiveInt, wholeNumber } from '#src/command/options';
 import { printJson, printTable, summary } from '#src/command/output';
 import { Board } from '#src/service/board';
 import type { Column } from '#src/service/column';
+import { popFrom, queueOf } from '#src/service/queue';
 import { describeBlockers, type Ticket } from '#src/service/ticket';
 
 const TITLE_LENGTH = 20;
 
 export function board(configFile: () => string | undefined) {
     const find = (id: string) => Board.find(id, loadConfig(configFile()));
-    const command = new Command('board').description('Look at boards and take work from them. <board> is an ID or a prefix');
+    const command = new Command('board').description('Look at boards and take work from them. A board is given by its ID or its prefix');
 
     command.command('list')
         .description('List the boards, and how much work is in progress on each')
@@ -83,19 +84,19 @@ export function board(configFile: () => string | undefined) {
         });
 
     command.command('peek')
-        .description('Show the next tickets to work on, without taking them')
-        .argument('<board>')
+        .description('Show the next tickets to work on, without taking them. Several boards are one queue')
+        .argument('<boards...>')
         .option('-n, --count <n>', 'how many', positiveInt, 1)
         .option('--status <ids>', 'only these statuses, separated by commas', csv)
-        .action((id, { count, status }) => printJson(find(id).queue(status).slice(0, count).map(summary)));
+        .action((ids, { count, status }) => printJson(queueOf(ids.map(find), status).slice(0, count).map(summary)));
 
     command.command('pop')
-        .description('Take the next ticket, so nobody else gets it. Prints null if there is none')
-        .argument('<board>')
+        .description('Take the next ticket, so nobody else gets it. Several boards are one queue. Prints null if there is none')
+        .argument('<boards...>')
         .option('--status <ids>', 'only these statuses, separated by commas', csv)
-        .option('--max-taken <n>', 'only take one while fewer tickets than this are taken on the board', positiveInt)
-        .action((id, { status, maxTaken }) => {
-            const ticket = find(id).pop(status, { maxTaken });
+        .option('--max-taken <n>', 'only take one while fewer tickets than this are taken on these boards together. Other pops that share a board with these also use up this room', positiveInt)
+        .action((ids, { status, maxTaken }) => {
+            const ticket = popFrom(ids.map(find), { statuses: status, maxTaken });
             printJson(ticket === undefined ? null : summary(ticket));
         });
 

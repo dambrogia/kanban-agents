@@ -6,6 +6,7 @@ import type { BoardConfig, KanbanConfig } from '#src/service/config';
 import { ConflictError, NotFoundError } from '#src/service/errors';
 import { childDirs, childLinks, FileStructure, ignoreMissing, isLink, writeAtomic } from '#src/service/file-structure';
 import { withLock } from '#src/service/lock';
+import { popFrom } from '#src/service/queue';
 import { indexTicket } from '#src/service/search';
 import type { Status } from '#src/service/status';
 import { Ticket } from '#src/service/ticket';
@@ -118,6 +119,17 @@ export class Board {
         }
 
         return status;
+    }
+
+    hasStatus(id: string): boolean {
+        return this.statuses().some((status) => status.id === id);
+    }
+
+    /** How far along the workflow a status is: 0 in the start column, 1 in the last column before the end. */
+    progressOf(status: string): number {
+        const columns = this.columns().filter((column) => ! column.end);
+
+        return columns.findIndex((column) => column.id === this.columnOf(status).id) / Math.max(1, columns.length - 1);
     }
 
     columnOf(status: string): Column {
@@ -322,39 +334,13 @@ export class Board {
         return next.length > 0 && next.every((to) => this.startsWork(ticket.status, to));
     }
 
-    /**
-     * Takes the next ticket in the queue, so nobody else gets it. Its status stays the same.
-     * With maxTaken, only while fewer tickets than that are taken on the board.
-     */
+    /** Takes the next ticket in the queue, so nobody else gets it. Its status stays the same. */
     pop(statuses: string[] = [], { maxTaken }: { maxTaken?: number | undefined } = {}): Ticket | undefined {
-        if (maxTaken === undefined) {
-            return this.takeNext(statuses);
-        }
-
-        // two pops at once could otherwise both see room for one more
-        return withLock(this.files.popLock({ board: this.id }), () => this.taken().length < maxTaken
-            ? this.takeNext(statuses)
-            : undefined);
+        return popFrom([this], { statuses, maxTaken });
     }
 
     taken(): Ticket[] {
         return this.tickets().filter((ticket) => ticket.meta.takenAt !== null);
-    }
-
-    private takeNext(statuses: string[]): Ticket | undefined {
-        for (const ticket of this.queue(statuses)) {
-            try {
-                ticket.take();
-                return ticket;
-            } catch (error) {
-                // someone else got to this one first, so try the next
-                if (! (error instanceof ConflictError || error instanceof NotFoundError)) {
-                    throw error;
-                }
-            }
-        }
-
-        return undefined;
     }
 
     blocked(): Ticket[] {

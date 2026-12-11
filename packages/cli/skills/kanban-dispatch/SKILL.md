@@ -17,7 +17,7 @@ The board decides which ticket is next and where it can go. It doesn't know whic
    kanban board pop DEV --max-taken=<limit>
    ```
 
-   Use the limit you were given for how many tickets may run at once. Several dispatchers can run at the same time: together they never go over it, as long as every ticket you start stays taken (step 2).
+   Use the boards and the limit you were given for how many tickets may run at once, for example `kanban board pop DEV OPS --max-taken=2`. Several boards are one queue. Several dispatchers can run at the same time: together they never go over it, as long as every ticket you start stays taken (step 2).
 
 2. Look at its `status`. Does the work happen there, or does it have to move first?
 

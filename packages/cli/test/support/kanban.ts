@@ -20,6 +20,17 @@ export function tempBoard(): { board: Board; configFile: string; dir: string } {
     return { board: new Board('development', config(configFile)), configFile, dir };
 }
 
+/** Boards DEV, SUP and OPS on one root, each with the example workflow. */
+export function tempBoards(): { boards: [Board, Board, Board]; configFile: string } {
+    const { configFile } = tempBoard();
+    const value = exampleConfig();
+    value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
+    value.boards.ops = { ...value.boards.development, id: 'ops', prefix: 'OPS' };
+    fs.writeFileSync(configFile, JSON.stringify(value));
+
+    return { boards: Board.all(config(configFile)) as [Board, Board, Board], configFile };
+}
+
 /** Every status folder that holds a link to the ticket. */
 export function linkedIn(board: Board, id: string): string[] {
     return board.statuses()

@@ -175,6 +175,20 @@ describe('cli', () => {
         expect(run(['ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--keywords=a|b']).code).toBe(1);
     });
 
+    it('peeks and pops across several boards', () => {
+        const { board, configFile, json } = setup();
+        const value = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+        value.boards.ops = { ...value.boards.development, id: 'ops', prefix: 'OPS' };
+        fs.writeFileSync(configFile, JSON.stringify(value));
+        board.createTicket({ title: 'a', priority: 2 });
+        json('ticket', 'new', 'OPS', '--title', 'digest', '--priority', '1');
+
+        expect(json('board', 'peek', 'DEV', 'ops', '-n', '5').map(({ id }: { id: string }) => id)).toEqual(['OPS-1', 'DEV-1']);
+        expect(json('board', 'pop', 'DEV', 'OPS', '--max-taken=1')).toMatchObject({ id: 'OPS-1' });
+        expect(json('board', 'pop', 'DEV', 'OPS', '--max-taken=1')).toBeNull();
+        expect(json('board', 'pop', 'DEV', '--max-taken=1')).toMatchObject({ id: 'DEV-1' });
+    });
+
     it('uses a different exit code for each kind of failure', () => {
         const { board, configFile, run } = setup();
         board.createTicket({ title: 'a', priority: 1, status: 'ready' }).block({ reason: 'x' });

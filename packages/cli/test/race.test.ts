@@ -3,11 +3,18 @@ import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import type { Board } from '#src/service/board';
 import { terms } from '#src/service/search';
-import { linkedIn, tempBoard } from './support/kanban.js';
+import { linkedIn, tempBoard, tempBoards } from './support/kanban.js';
 
 const PROCESSES = 8;
 const script = fileURLToPath(new URL('./support/race.mjs', import.meta.url));
+
+const fill = (board: Board) => {
+    for (let i = 0; i < PROCESSES; i++) {
+        board.createTicket({ title: 'a', priority: 1 });
+    }
+};
 
 async function race(configFile: string, ...args: string[]): Promise<unknown[]> {
     const startAt = String(Date.now() + 1500);
@@ -79,6 +86,29 @@ describe('several processes at once', { timeout: 30_000 }, () => {
 
         expect(results.filter((result) => result !== null)).toHaveLength(2);
         expect(board.taken()).toHaveLength(2);
+    });
+
+    it('keeps each group of boards at its own limit', async () => {
+        const { boards, configFile } = tempBoards();
+        boards.forEach((board) => fill(board));
+
+        await race(configFile, 'pop-boards', 'DEV,SUP:2', 'OPS:1');
+        const [dev, sup, ops] = boards.map((board) => board.taken().length) as [number, number, number];
+
+        expect([dev + sup, ops]).toEqual([2, 1]);
+    });
+
+    it('lets groups that share a board finish, within their limits together', async () => {
+        // a pop only checks its own group, so taking from SUP also uses up room in the other group
+        const { boards, configFile } = tempBoards();
+        boards.forEach((board) => fill(board));
+
+        const results = await race(configFile, 'pop-boards', 'DEV,SUP:2', 'SUP,OPS:2');
+        const taken = boards.reduce((sum, board) => sum + board.taken().length, 0);
+
+        expect(taken).toBeGreaterThanOrEqual(2);
+        expect(taken).toBeLessThanOrEqual(4);
+        expect(results.filter((result) => result !== null)).toHaveLength(taken);
     });
 
     it('never forms a loop of blockers', async () => {
