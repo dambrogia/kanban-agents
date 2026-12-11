@@ -103,12 +103,12 @@ describe('comments and reasons', () => {
 });
 
 describe('meta.json', () => {
-    it('loads tickets from before waitUntil existed', () => {
+    it('loads tickets from before waitUntil and keywords existed', () => {
         const { board, ticket } = setup();
-        const { waitUntil, ...old } = ticket.meta;
+        const { waitUntil, keywords, ...old } = ticket.meta;
         fs.writeFileSync(join(ticket.path, 'meta.json'), JSON.stringify(old));
 
-        expect(board.ticket('DEV-1').meta.waitUntil).toBeNull();
+        expect(board.ticket('DEV-1').meta).toMatchObject({ waitUntil: null, keywords: [] });
     });
 
     it('rejects unknown fields, naming the file', () => {

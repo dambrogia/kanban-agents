@@ -6,6 +6,7 @@ type BoardArgs = { board: string; };
 type ColumnArgs = BoardArgs & { column: string; };
 type StatusArgs = ColumnArgs & { status: string; };
 type TicketArgs = BoardArgs & { ticket: string };
+type PartitionArgs = { prefix: string; partition: number };
 
 export class FileStructure {
     private root: string;
@@ -47,6 +48,11 @@ export class FileStructure {
     activity = (args: BoardArgs) => join(this.board(args), 'activity');
     activityDay = (args: BoardArgs & { at: string }) => join(this.activity(args), `${args.at.slice(0, 10)}.jsonl`);
 
+    /** One keyword index for all boards, in numbered files per board. */
+    search = () => join(this.root, 'search');
+    searchPartition = (args: PartitionArgs) => join(this.search(), `${partitionName(args)}.csv`);
+    searchLock = (args: PartitionArgs) => join(this.root, 'locks', `search-${partitionName(args)}.lock`);
+
     /** Last ticket number handed out. */
     counter = (args: BoardArgs) => join(this.board(args), 'counter');
 
@@ -57,6 +63,10 @@ export class FileStructure {
     wipLock = (args: BoardArgs) => join(this.locks(args), 'wip.lock');
     /** Shared by every board, since tickets can block each other across boards. */
     blockLock = () => join(this.root, 'locks', 'block.lock');
+}
+
+function partitionName({ prefix, partition }: PartitionArgs): string {
+    return `tickets-${prefix}-${String(partition).padStart(6, '0')}`;
 }
 
 export function childDirs(dir: string): string[] {

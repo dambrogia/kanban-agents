@@ -89,7 +89,7 @@ IDs are lowercase letters, digits and dashes. `src/config.schema.json` describes
 
 ## Commands
 
-Run `kanban board --help` or `kanban ticket --help` for the full list, and add `--help` to a command for its options.
+Run `kanban board --help`, `kanban ticket --help` or `kanban search --help` for the full list, and add `--help` to a command for its options.
 
 Output is JSON, except for `board view --table`, `board blocked --table` and `ticket view --content`. Errors go to stderr.
 
@@ -137,11 +137,18 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 
 A ticket is pulled when it goes from free to taken, by `board pop` or `ticket move --take`. An empty queue is healthy. `board activity DEV -n 20` shows the latest takes, moves and releases.
 
+**Search.** `kanban search -k login -k auth` finds tickets with either keyword on every board, archived or not. Results are grouped by board, newest first, 20 per board unless you give `-n`. `--board=DEV,SUP` limits the boards. Keywords are whole words: `auth` doesn't find `authentication`. They are lowercased, and may only have letters, digits and dashes.
+
+`kanban search terms sign` lists the keywords that contain `sign`, most used first, so agents can reuse the words that are already there.
+
+The index is in `<root>/search`, with a line for every ticket that has keywords, in files of 25,000 tickets. It is updated when a ticket's keywords change. A search reads all of it, which takes about half a second with 3 million tickets. If the index gets lost or wrong, or after an import, `kanban search build` builds it again from every ticket. That is slow, but agents can keep working in the meantime.
+
 **Archive.** `board archive` moves finished tickets out of the way, by the date of their last change. They can still be viewed and keep their number, but can't be changed.
 
 ## Files
 
 ```
+<root>/search/tickets-DEV-000001.csv           keywords of DEV-1 to DEV-25000
 <root>/boards/<board>/
   tickets/DEV-12/
     ticket.md                                  the content
@@ -174,7 +181,7 @@ Run `board health` from cron and not from the dispatcher: if the dispatcher is w
 
 The files in `activity` can be compressed or deleted when you don't need them any more. Keep at least the days that `board health` looks at.
 
-In git, ignore `columns/` and `locks/`. `board repair` creates the links again.
+In git, ignore `columns/`, the `locks/` folders and `search/`. `board repair` creates the links again, and `search build` the index.
 
 Cron has a short `PATH`, so you may need the full path to `kanban` and `node`. `board stale` only reports, so let the dispatcher run it: it decides what to do with each ticket.
 

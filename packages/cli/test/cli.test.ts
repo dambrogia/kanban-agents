@@ -150,6 +150,30 @@ describe('cli', () => {
         expect(JSON.parse(unhealthy.out)).toMatchObject({ healthy: false, problems: [expect.stringContaining('stuck')] });
     });
 
+    it('searches by keyword', () => {
+        const { run, json } = setup();
+        json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--keywords=Login, auth');
+        json('ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--keywords=sign-up');
+        json('ticket', 'edit', 'DEV-2', '--keywords=sign-up,sign-in');
+
+        const { path, ...first } = json('search', '-k', 'LOGIN', '-k', 'nope').DEV.tickets[0];
+        expect(first).toEqual({ id: 'DEV-1', title: 'a', status: 'backlog', keywords: ['login', 'auth'], archived: false });
+        expect(path).toMatch(/ticket\.md$/);
+        expect(json('search', '-k', 'auth,sign-in', '--board=DEV', '-n', '1')).toMatchObject({ DEV: { total: 2, tickets: [{ id: 'DEV-2' }] } });
+
+        expect(json('search', 'terms', 'SIGN', '-n', '1')).toEqual({ total: 2, terms: [{ term: 'sign-in', tickets: 1 }] });
+        expect(json('search', 'terms', '--board=development').total).toBe(4);
+        for (const command of [['search', 'terms', '--board=nope'], ['search', 'build', '--board', 'nope']]) {
+            expect(run(command).code).toBe(3);
+        }
+        expect(run(['search', 'build'])).toEqual({ code: 0, out: '{\n  "DEV": 2\n}\n', err: 'DEV: 2 of 2 tickets\n' });
+
+        expect(run(['search']).err).toContain('give at least one keyword');
+        expect(run(['search', '-k', 'two words']).err).toContain('must be letters, digits and dashes');
+        expect(run(['search', '-k', 'login', '--board=nope']).code).toBe(3);
+        expect(run(['ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--keywords=a|b']).code).toBe(1);
+    });
+
     it('uses a different exit code for each kind of failure', () => {
         const { board, configFile, run } = setup();
         board.createTicket({ title: 'a', priority: 1, status: 'ready' }).block({ reason: 'x' });

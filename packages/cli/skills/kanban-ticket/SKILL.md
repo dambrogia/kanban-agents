@@ -61,11 +61,20 @@ Blocking doesn't hand the ticket back, so tell whoever gave it to you.
 
 ## Create one
 
-Search first, so you don't create a duplicate. The `path` of any ticket shows you where the `tickets` folder is.
+Search first, so you don't create a duplicate. Look up which keywords are already used for the subject, then search with them:
 
 ```sh
-kanban ticket new DEV --title "Fix login" --priority 2 --tags=ui --file spec.md
+kanban search terms login              # keywords that contain "login", most used first
+kanban search -k login -k sign-in      # tickets with either one, on every board
 ```
+
+Then create it, reusing existing keywords where they fit. Give it a few: they are how the next agent finds it.
+
+```sh
+kanban ticket new DEV --title "Fix login" --priority 2 --tags=ui --keywords=login,sso --file spec.md
+```
+
+Keywords are whole words with only letters, digits and dashes, such as `sign-up`. Change them with `kanban ticket edit DEV-12 --keywords=…`, which replaces all of them.
 
 Priority 1 is the most urgent. `--status` can be any status in the start column: see `kanban board statuses DEV`.
 

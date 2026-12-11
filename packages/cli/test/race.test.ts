@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { terms } from '#src/service/search';
 import { linkedIn, tempBoard } from './support/kanban.js';
 
 const PROCESSES = 8;
@@ -55,6 +56,17 @@ describe('several processes at once', { timeout: 30_000 }, () => {
         expect(results.filter((result) => result === 'started')).toHaveLength(3);
         expect(results.filter((result) => result === 'WipLimitError')).toHaveLength(PROCESSES - 3);
         expect(board.wip()).toBe(3);
+    });
+
+    it('never loses keywords, even while the index is rebuilt', async () => {
+        const { board, configFile } = tempBoard();
+
+        expect(await race(configFile, 'keywords', '15')).toEqual(Array(PROCESSES).fill('done'));
+
+        expect(terms([board])).toEqual([
+            { term: 'race', tickets: (PROCESSES - 1) * 15 },
+            ...Array.from({ length: PROCESSES - 1 }, (_, index) => ({ term: `p${index + 2}`, tickets: 15 })),
+        ]);
     });
 
     it('never forms a loop of blockers', async () => {
