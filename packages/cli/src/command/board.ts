@@ -93,8 +93,9 @@ export function board(configFile: () => string | undefined) {
         .description('Take the next ticket, so nobody else gets it. Prints null if there is none')
         .argument('<board>')
         .option('--status <ids>', 'only these statuses, separated by commas', csv)
-        .action((id, { status }) => {
-            const ticket = find(id).pop(status);
+        .option('--max-taken <n>', 'only take one while fewer tickets than this are taken on the board', positiveInt)
+        .action((id, { status, maxTaken }) => {
+            const ticket = find(id).pop(status, { maxTaken });
             printJson(ticket === undefined ? null : summary(ticket));
         });
 

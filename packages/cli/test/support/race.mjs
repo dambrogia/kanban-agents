@@ -1,5 +1,5 @@
 // Runs from dist in its own process:
-// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop | start | block <process count> | keywords <count>
+// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop [max taken] | start | block <process count> | keywords <count>
 import { Board } from '#src/service/board';
 import { config } from '#src/service/config';
 import { buildIndex } from '#src/service/search';
@@ -15,7 +15,7 @@ const actions = {
         ticket.move(args[1], { author: `agent-${number}` });
         return 'moved';
     },
-    pop: () => board.pop()?.id ?? null,
+    pop: () => board.pop([], { maxTaken: args[0] && Number(args[0]) })?.id ?? null,
     start: () => {
         ticket.move('in-progress');
         return 'started';

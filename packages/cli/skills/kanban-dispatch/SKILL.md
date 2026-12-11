@@ -11,11 +11,13 @@ The board decides which ticket is next and where it can go. It doesn't know whic
 
 ## Hand out the next ticket
 
-1. Take it. `null` means there is nothing to do.
+1. Take it. `null` means there is nothing to do, or enough is running already.
 
    ```sh
-   kanban board pop DEV
+   kanban board pop DEV --max-taken=<limit>
    ```
+
+   Use the limit you were given for how many tickets may run at once. Several dispatchers can run at the same time: together they never go over it, as long as every ticket you start stays taken (step 2).
 
 2. Look at its `status`. Does the work happen there, or does it have to move first?
 

@@ -69,6 +69,18 @@ describe('several processes at once', { timeout: 30_000 }, () => {
         ]);
     });
 
+    it('never takes more than the limit', async () => {
+        const { board, configFile } = tempBoard();
+        for (let i = 0; i < PROCESSES; i++) {
+            board.createTicket({ title: 'a', priority: 1 });
+        }
+
+        const results = await race(configFile, 'pop', '2');
+
+        expect(results.filter((result) => result !== null)).toHaveLength(2);
+        expect(board.taken()).toHaveLength(2);
+    });
+
     it('never forms a loop of blockers', async () => {
         const { board, configFile } = tempBoard();
         for (let i = 0; i < PROCESSES; i++) {

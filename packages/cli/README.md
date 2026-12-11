@@ -116,7 +116,7 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 
 **WIP limit.** When the board is at its limit, no ticket can leave the start column, except to be dropped. Tickets that were already started can always move, forward or back, so work is never stuck halfway. Blocked tickets count too. A ticket that started work is waiting on can start despite the limit, directly or through other blockers, or a board full of blocked tickets would never move again.
 
-**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. Two things clear the mark:
+**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. With `--max-taken=2`, it only takes one while fewer than 2 tickets are taken on the board, which limits how much runs at once. Only `pop` checks the limit: `ticket move --take` doesn't. Two things clear the mark:
 
 - `ticket move`, because the work for that status is done. Add `--take` to keep the ticket taken in its new status.
 - `ticket release`, which puts the ticket back in the queue without moving it.
