@@ -43,6 +43,7 @@ describe('cli', () => {
         expect(popped).toMatchObject({ id: 'DEV-1', blocked: false, column: 'todo' });
         expect(fs.readFileSync(popped.path, 'utf8')).toBe('# Login\n');
         expect(json('board', 'pop', 'DEV')).toBeNull();
+        expect(json('board', 'pop', 'DEV', '--max-taken=1')).toBeNull();
 
         expect(json('ticket', 'status', 'DEV-1')).toMatchObject({
             current: 'ready', visits: 1, blocked: false, blockedBy: [],

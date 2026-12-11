@@ -87,6 +87,20 @@ describe('queue', () => {
         expect(ids(board.queue())).toEqual(['DEV-1']);
     });
 
+    it('only pops while fewer tickets than the limit are taken', () => {
+        const { board, tickets: [first] } = setup(3);
+        expect(board.pop([], { maxTaken: 1 })?.id).toBe('DEV-1');
+        expect(board.pop([], { maxTaken: 1 })).toBeUndefined();
+        expect(board.pop([], { maxTaken: 2 })?.id).toBe('DEV-2');
+
+        // the limit counts every taken ticket on the board, also in statuses it didn't ask for
+        expect(board.pop(['ready'], { maxTaken: 2 })).toBeUndefined();
+
+        // moved without --take, so it is free again, and closest to done
+        board.ticket(first.id).move('in-progress');
+        expect(board.pop([], { maxTaken: 2 })?.id).toBe('DEV-1');
+    });
+
     it('does not take a ticket that was taken after it was loaded', () => {
         const { board, tickets: [first] } = setup(1);
         board.pop();

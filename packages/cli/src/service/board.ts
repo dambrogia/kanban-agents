@@ -322,8 +322,26 @@ export class Board {
         return next.length > 0 && next.every((to) => this.startsWork(ticket.status, to));
     }
 
-    /** Takes the next ticket in the queue, so nobody else gets it. Its status stays the same. */
-    pop(statuses: string[] = []): Ticket | undefined {
+    /**
+     * Takes the next ticket in the queue, so nobody else gets it. Its status stays the same.
+     * With maxTaken, only while fewer tickets than that are taken on the board.
+     */
+    pop(statuses: string[] = [], { maxTaken }: { maxTaken?: number | undefined } = {}): Ticket | undefined {
+        if (maxTaken === undefined) {
+            return this.takeNext(statuses);
+        }
+
+        // two pops at once could otherwise both see room for one more
+        return withLock(this.files.popLock({ board: this.id }), () => this.taken().length < maxTaken
+            ? this.takeNext(statuses)
+            : undefined);
+    }
+
+    taken(): Ticket[] {
+        return this.tickets().filter((ticket) => ticket.meta.takenAt !== null);
+    }
+
+    private takeNext(statuses: string[]): Ticket | undefined {
         for (const ticket of this.queue(statuses)) {
             try {
                 ticket.take();
@@ -378,7 +396,7 @@ export class Board {
         const stale = this.stale().map(({ ticket }) => ticket.id);
         const looping = tickets.filter((ticket) => ticket.isLooping()).map((ticket) => ticket.id);
 
-        const taken = tickets.filter((ticket) => ticket.meta.takenAt !== null).length;
+        const taken = this.taken().length;
         const blocked = tickets.filter((ticket) => ticket.isBlocked()).length;
         const delayed = tickets.filter((ticket) => ticket.isDelayed()).length;
         const withPeople = tickets.filter((ticket) => ! this.status(ticket.status).queued && ! ticket.isBlocked()).length;
