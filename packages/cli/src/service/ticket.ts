@@ -1,115 +1,398 @@
-import * as fs from 'node:fs'
-import {FileStructure} from '#src/service/file-structure';
-import {Status} from '#src/service/status';
-import {type KanbanConfig} from '#src/service/config';
-import { title } from 'node:process';
+import * as fs from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import type { Board } from '#src/service/board';
+import { BlockedError, ConflictError, MoveError, NotFoundError } from '#src/service/errors';
+import { ignoreMissing, isLink, writeAtomic } from '#src/service/file-structure';
+import { withLock } from '#src/service/lock';
+import { appendLog, readLog, type LogEntry, type LogEvent } from '#src/service/ticket-log';
+import { readMeta, validateMeta, writeMeta, type Blocker, type TicketMeta } from '#src/service/ticket-meta';
+
+export type TicketUpdate = {
+    title?: string | undefined;
+    priority?: number | undefined;
+    tags?: string[] | undefined;
+    assignees?: string[] | undefined;
+    content?: string | undefined;
+};
+
+export type MoveOptions = {
+    author?: string | undefined;
+    comment?: string | undefined;
+    /** Who works on it next. Cleared when left out, as the old ones were for the old status. */
+    assignees?: string[] | undefined;
+    /** Work in the new status starts right away, so keep the ticket out of the queue. */
+    take?: boolean | undefined;
+};
+
+export type BlockerState = Blocker & {
+    /** Where the blocking ticket is now. Null if it isn't a ticket, or is gone. */
+    status: string | null;
+    /** False once the blocking ticket is in its end column. */
+    blocking: boolean;
+};
+
+type Write = {
+    changes?: Partial<TicketMeta>;
+    content?: string | undefined;
+    log?: LogEvent;
+};
 
 export class Ticket {
-    private fileStructure: FileStructure;
-    private config: KanbanConfig;
-    private statusService: Status;
+    public readonly board: Board;
+    private current: TicketMeta;
+    private archivePath: string | undefined;
 
-    public board: string | null = null;
-    public column: string | null = null;
-    public status: string | null = null;
-    public id: string | null = null;
-
-    constructor(
-        structure: FileStructure,
-        config: KanbanConfig,
-        status: Status
-    ) {
-        this.fileStructure = structure;
-        this.config = config;
-        this.statusService = status
+    constructor(board: Board, meta: TicketMeta, archivePath?: string) {
+        this.board = board;
+        this.current = meta;
+        this.archivePath = archivePath;
     }
 
-    private structure(fn: (fs: FileStructure) => string): string {
-        return `${this.config.root}/${fn(this.fileStructure)}`;
+    /** As of when the ticket was loaded or last written by this instance. */
+    get meta(): Readonly<TicketMeta> {
+        return this.current;
     }
 
-    private setOrFail() {
-        ['id', 'board', 'column'].forEach(prop => {
-            if (! Object.hasOwn(this, prop)) {
-                throw Error('id not set');
+    get id(): string {
+        return this.current.id;
+    }
+
+    /** The 12 in DEV-12. Numbers only go up, so a lower one is an older ticket. */
+    get number(): number {
+        return Number(this.id.slice(this.id.lastIndexOf('-') + 1));
+    }
+
+    get status(): string {
+        return this.current.status;
+    }
+
+    /** The ticket's real folder, which stays put when the ticket moves, until it is archived. */
+    get path(): string {
+        return this.archivePath ?? this.board.files.ticket(this.args);
+    }
+
+    get archived(): boolean {
+        return this.archivePath !== undefined;
+    }
+
+    get contentPath(): string {
+        return this.board.files.content(this.path);
+    }
+
+    private get args() {
+        return { board: this.board.id, ticket: this.id };
+    }
+
+    content(): string {
+        return fs.readFileSync(this.contentPath, 'utf8');
+    }
+
+    log(): LogEntry[] {
+        return readLog(this.board.files.log(this.path));
+    }
+
+    /** How many times the ticket has entered its current status. High means it keeps bouncing back. */
+    visits(): number {
+        const moves = this.log().filter((entry) => entry.type === 'move');
+        const created = moves[0]?.from ?? this.status;
+
+        return [created, ...moves.map((move) => move.to)].filter((status) => status === this.status).length;
+    }
+
+    /** The statuses this ticket can move to right now, with when to choose each. */
+    edges(): Record<string, string> {
+        const blocked = this.isBlocked();
+
+        return Object.fromEntries(
+            Object.entries(this.board.status(this.status).edges)
+                .filter(([to]) => ! blocked || this.board.isEnd(to))
+        );
+    }
+
+    blockers(): BlockerState[] {
+        return this.current.blockedBy.map((blocker) => {
+            const ticket = blocker.ticket === undefined ? undefined : this.board.findAnywhere(blocker.ticket);
+
+            return {
+                ...blocker,
+                status: ticket?.status ?? null,
+                blocking: ! ticket?.isFinished(),
+            };
+        });
+    }
+
+    isBlocked(): boolean {
+        return this.blockers().some((blocker) => blocker.blocking);
+    }
+
+    isFinished(): boolean {
+        return this.board.isEnd(this.status);
+    }
+
+    move(to: string, options: MoveOptions = {}): void {
+        const from = this.status;
+
+        this.write(() => {
+            if (! this.board.canMove(from, to)) {
+                throw new MoveError(this.id, from, to, Object.keys(this.edges()));
+            }
+
+            // a blocked ticket can still be dropped
+            if (this.isBlocked() && ! this.board.isEnd(to)) {
+                throw new BlockedError(`${this.id} is blocked by ${describeBlockers(this.blockers())}`);
+            }
+
+            return {
+                changes: {
+                    status: to,
+                    takenAt: options.take ? new Date().toISOString() : null,
+                    assignees: options.assignees ?? [],
+                },
+                log: { type: 'move', from, to, author: options.author, comment: options.comment },
+            };
+        });
+
+        if (this.isFinished() && ! this.board.isEnd(from)) {
+            this.tellBlocked(options.comment);
+        }
+    }
+
+    update({ content, ...fields }: TicketUpdate): void {
+        const changes = Object.fromEntries(
+            Object.entries(fields).filter(([, value]) => value !== undefined)
+        );
+
+        this.write(() => ({ changes, content }));
+    }
+
+    comment(author: string, comment: string): void {
+        this.write(() => ({ log: { type: 'comment', author, comment } }), { anyStatus: true });
+    }
+
+    /** Marks the ticket as being worked on. Fails if someone else got there first. */
+    take(): void {
+        this.write((latest) => {
+            if (latest.takenAt !== null) {
+                throw new ConflictError(`${this.id} was already taken at ${latest.takenAt}`);
+            }
+
+            if (this.isBlocked()) {
+                throw new ConflictError(`${this.id} is blocked by ${describeBlockers(this.blockers())}`);
+            }
+
+            return { changes: { takenAt: new Date().toISOString() }, log: { type: 'take' } };
+        });
+    }
+
+    /** Puts a taken ticket back in the queue, e.g. after its agent died. */
+    release(author?: string): void {
+        this.write((latest) => {
+            if (latest.takenAt === null) {
+                throw new Error(`${this.id} is not taken`);
+            }
+
+            return { changes: { takenAt: null }, log: { type: 'release', author } };
+        });
+    }
+
+    /** Without a ticket, the reason says what it waits on. Blocking by the same ticket again replaces the reason. */
+    block(by: { ticket?: string | undefined; reason?: string | undefined }, author?: string): void {
+        // two blocks at once could each look fine, but form a loop together
+        withLock(this.board.files.blockLock(), () => {
+            if (by.ticket !== undefined) {
+                this.checkBlocker(by.ticket);
+            }
+
+            this.write((latest) => {
+                if (this.isFinished()) {
+                    throw new Error(`${this.id} is already ${latest.status}`);
+                }
+
+                const others = latest.blockedBy.filter(
+                    (blocker) => blocker.ticket === undefined || blocker.ticket !== by.ticket
+                );
+
+                return {
+                    changes: { blockedBy: [...others, { ...by, at: new Date().toISOString() }] },
+                    log: { type: 'block', ...by, author },
+                };
+            }, { anyStatus: true });
+        });
+    }
+
+    /** Without a ticket, removes the blockers that aren't tickets. */
+    unblock(ticket?: string, author?: string): void {
+        this.write((latest) => {
+            const blockedBy = latest.blockedBy.filter((blocker) => blocker.ticket !== ticket);
+
+            if (blockedBy.length === latest.blockedBy.length) {
+                throw new NotFoundError(`${this.id} is not blocked by ${ticket ?? 'anything other than tickets'}`);
+            }
+
+            return { changes: { blockedBy }, log: { type: 'unblock', ticket, author } };
+        }, { anyStatus: true });
+    }
+
+    /** Archives the ticket if it is finished and had no activity since the cutoff. Returns whether it did. */
+    archive(cutoff: Date): boolean {
+        const files = this.board.files;
+
+        return withLock(files.ticketLock(this.args), () => {
+            const latest = readMeta(files.meta(this.path));
+
+            if (latest === undefined
+                || ! this.board.isEnd(latest.status)
+                || Date.parse(latest.updatedAt) > cutoff.getTime()
+            ) {
+                return false;
+            }
+
+            const target = files.archive({ ...this.args, updatedAt: latest.updatedAt });
+            const link = this.linkPath(latest.status);
+
+            fs.mkdirSync(dirname(target), { recursive: true });
+            fs.renameSync(this.path, target);
+
+            if (isLink(link)) {
+                fs.unlinkSync(link);
+            }
+
+            this.current = latest;
+            this.archivePath = target;
+
+            return true;
+        });
+    }
+
+    private checkBlocker(id: string): void {
+        const blocker = this.board.findAnywhere(id);
+
+        if (blocker === undefined) {
+            throw new NotFoundError(`Ticket ${id} does not exist`);
+        }
+
+        if (blocker.isFinished()) {
+            throw new Error(`${id} is already ${blocker.status}, so it can't block ${this.id}`);
+        }
+
+        // finished blockers count here too: if one is reopened, the loop would be real
+        const seen = new Set<string>();
+        const queue = [id];
+
+        for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+            if (next === this.id) {
+                throw new Error(`${id} can't block ${this.id}, because it is waiting on ${this.id} itself`);
+            }
+
+            if (! seen.has(next)) {
+                seen.add(next);
+                const blockers = this.board.findAnywhere(next)?.meta.blockedBy ?? [];
+                queue.push(...blockers.flatMap((blocker) => blocker.ticket ?? []));
+            }
+        }
+    }
+
+    /** Leaves a note on the tickets this one was blocking. It also restarts their stale clock. */
+    private tellBlocked(comment?: string): void {
+        this.board.allBoards()
+            .flatMap((board) => board.tickets())
+            .filter((ticket) => ticket.meta.blockedBy.some((blocker) => blocker.ticket === this.id))
+            .forEach((ticket) => ticket.write(() => ({
+                log: { type: 'blocker-finished', ticket: this.id, status: this.status, comment },
+            }), { anyStatus: true }));
+    }
+
+    /**
+     * Locks the ticket and re-reads it before writing: without that, two agents that
+     * both loaded it as ready could both move it to in-progress.
+     */
+    private write(fn: (latest: TicketMeta) => Write, { anyStatus = false } = {}): void {
+        const files = this.board.files;
+
+        if (this.archived) {
+            throw new Error(`${this.id} is archived, so it can't be changed`);
+        }
+
+        withLock(files.ticketLock(this.args), () => {
+            const latest = readMeta(files.meta(this.path));
+
+            if (latest === undefined) {
+                throw new NotFoundError(`Ticket ${this.id} no longer exists on board ${this.board.id}`);
+            }
+
+            if (! anyStatus && latest.status !== this.status) {
+                throw new ConflictError(`${this.id}: expected status ${this.status}, but it is now ${latest.status}`);
+            }
+
+            this.current = latest;
+
+            const { changes, content, log } = fn(latest);
+            const at = new Date().toISOString();
+            // checked up front so a bad field doesn't leave only the content written
+            const updated = validateMeta({ ...latest, ...changes, updatedAt: at });
+
+            if (content !== undefined) {
+                writeAtomic(this.contentPath, content);
+            }
+
+            // the meta decides where a ticket is; repair() fixes the link if we crash in between
+            writeMeta(files.meta(this.path), updated);
+            this.current = updated;
+
+            if (updated.status !== latest.status) {
+                this.moveLink(latest.status, updated.status);
+            }
+
+            if (log !== undefined) {
+                appendLog(files.log(this.path), { at, ...log });
             }
         });
     }
 
-    exists() {
-        this.setOrFail();
+    /** Renames the link, so the ticket is never in zero or two status folders. */
+    private moveLink(from: string, to: string): void {
+        const target = this.linkPath(to);
+        fs.mkdirSync(dirname(target), { recursive: true });
 
-        const dir = this.structure((fs) => fs.column({
-            board: this.board as string,
-            column: this.id as string
-        }));
+        const renamed = ignoreMissing(() => {
+            fs.renameSync(this.linkPath(from), target);
+            return true;
+        });
 
-        return fs.existsSync(dir);
-    }
-
-    create(args: TicketCreate) {
-        this.setOrFail();
-
-        if (this.exists()) {
-            throw Error('Ticket already exists')
+        if (! renamed) {
+            linkTo(target, this.path);
         }
-
-        const file = this.structure((fs) => fs.ticket({
-            board: this.board as string,
-            ticket: this.id as string,
-        }));
-
-        fs.writeFileSync(`${file}.md`, `${this.buildHeader(args)}\n${args.content}`);
     }
 
-    update(args: Omit<TicketCreate, 'key' | 'status'>) {
-
+    /** Links the ticket into its status folder. Returns false if it already was. */
+    link(): boolean {
+        return linkTo(this.linkPath(this.status), this.path);
     }
 
-    move(status: string): void {
-
-    }
-
-    edges(): string[] {
-        this.setOrFail();
-
-        const status = new Status(this.fileStructure, this.config);
-
-        status.board = this.board
-        status.column = this.column
-        status.id = this.status
-
-        return status.edges();
-    }
-
-    private buildHeader(args: TicketCreate): string {
-        let str = '---\n';
-
-        for (const [key, value] of Object.entries(args)) {
-            if (['key', 'status', 'priority'].includes(key)) {
-                str += `${key} | ${value}\n`;
-            } else if (key === 'meta') {
-                for (const [key, ] of Object.entries(args.meta)) {
-                    if (key === 'tags') {
-                        str += (args.meta.tags?.join(', ') || ' ') + '\n';
-                    }
-                }
-            }
-        }
-
-        return `${str}---\n`;
+    private linkPath(status: string): string {
+        return join(this.board.status(status).path, this.id);
     }
 }
 
-type TicketCreate = {
-    key: string;
-    title: string;
-    status: string;
-    priority: number;
-    meta: Record<string, string | number> & {
-        tags? : string[];
-        createdAt: string;
-        updatedAt: string;
-    },
-    content: string;
+/** The open ones, e.g. "DEV-4, waiting on the owner". */
+export function describeBlockers(blockers: BlockerState[]): string {
+    return blockers
+        .filter((blocker) => blocker.blocking)
+        .map((blocker) => blocker.ticket ?? blocker.reason)
+        .join(', ');
+}
+
+function linkTo(link: string, path: string): boolean {
+    // relative, so the links still work when the root is mounted somewhere else
+    const target = relative(dirname(link), path);
+
+    if (ignoreMissing(() => fs.readlinkSync(link)) === target) {
+        return false;
+    }
+
+    fs.mkdirSync(dirname(link), { recursive: true });
+    ignoreMissing(() => fs.unlinkSync(link));
+    fs.symlinkSync(target, link);
+
+    return true;
 }

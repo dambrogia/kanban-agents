@@ -8,15 +8,16 @@
         "statuses": {
             "description": "IDs of every status used across the boards.",
             "type": "array",
-            "items": { "$ref": "#/$defs/text" }
+            "items": { "$ref": "#/$defs/id" }
         },
         "root": {
-            "description": "Directory that holds the kanban files.",
+            "description": "Directory that holds the kanban files. Relative paths start from the config file's directory.",
             "$ref": "#/$defs/text"
         },
         "fileType": {
-            "description": "File extension used for tickets, e.g. \"md\".",
-            "$ref": "#/$defs/text"
+            "description": "File extension used for ticket content, e.g. \"md\".",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9]+$"
         },
         "boards": {
             "description": "Boards, keyed by board ID.",
@@ -30,15 +31,25 @@
             "type": "string",
             "pattern": "\\S"
         },
+        "id": {
+            "description": "Used as a folder name, so lowercase letters, digits and dashes only. Must match the key it is declared under.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+        },
         "board": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "label", "columns"],
+            "required": ["id", "label", "prefix", "columns"],
             "properties": {
-                "id": { "$ref": "#/$defs/text" },
+                "id": { "$ref": "#/$defs/id" },
                 "label": { "$ref": "#/$defs/text" },
+                "prefix": {
+                    "description": "Start of every ticket ID on this board, e.g. \"DEV\" for DEV-12. Unique across boards.",
+                    "type": "string",
+                    "pattern": "^[A-Z][A-Z0-9]*$"
+                },
                 "columns": {
-                    "description": "Columns, keyed by column ID.",
+                    "description": "Columns, keyed by column ID. Exactly one is the start column and one other is the end column.",
                     "type": "object",
                     "additionalProperties": { "$ref": "#/$defs/column" }
                 }
@@ -49,7 +60,7 @@
             "additionalProperties": false,
             "required": ["id", "label", "statuses"],
             "properties": {
-                "id": { "$ref": "#/$defs/text" },
+                "id": { "$ref": "#/$defs/id" },
                 "label": { "$ref": "#/$defs/text" },
                 "start": {
                     "description": "Whether this is a starting column. Treated as false when omitted.",
@@ -69,14 +80,20 @@
         "status": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "label", "edges"],
+            "required": ["id", "label", "staleAfterMinutes", "edges"],
             "properties": {
-                "id": { "$ref": "#/$defs/text" },
+                "id": { "$ref": "#/$defs/id" },
                 "label": { "$ref": "#/$defs/text" },
+                "staleAfterMinutes": {
+                    "description": "Minutes without a move, edit or comment before a ticket here counts as stale. Null means never.",
+                    "type": ["number", "null"],
+                    "exclusiveMinimum": 0
+                },
                 "edges": {
-                    "description": "IDs of the statuses a ticket can move to from this one.",
-                    "type": "array",
-                    "items": { "$ref": "#/$defs/text" }
+                    "description": "Statuses a ticket can move to from this one. Each key is a status ID, each value says when to choose it.",
+                    "type": "object",
+                    "propertyNames": { "$ref": "#/$defs/id" },
+                    "additionalProperties": { "$ref": "#/$defs/text" }
                 }
             }
         }

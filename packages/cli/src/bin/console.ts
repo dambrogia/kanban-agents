@@ -1,20 +1,31 @@
-// src/bin/console.ts
-import {Command} from 'commander';
+#!/usr/bin/env node
+import { createRequire } from 'node:module';
+import { Command } from '@commander-js/extra-typings';
 import commands from '#src/command/index';
-import {createRequire} from 'node:module';
-import { loadConfig } from '#src/command/hooks';
+import { BlockedError, ConfigError, ConflictError, MoveError, NotFoundError } from '#src/service/errors';
 
-(async function () {
-    const require = createRequire(import.meta.url);
-    const packageJson = require('../../package.json');
+const packageJson = createRequire(import.meta.url)('../../package.json');
 
-    const program = (new Command())
-        .description(packageJson.description)
-        .option('-c, --config <config>', 'kanban json config file', false)
-        .hook('preAction', loadConfig)
-        .version(packageJson.version);
+const program = new Command('kanban')
+    .description(packageJson.description)
+    .option('-c, --config <config>', 'kanban json config file (default: KANBAN_CONFIG, then the nearest kanban.config.json)')
+    .version(packageJson.version)
+    .addHelpText('after', '\nExit codes: 1 general, 2 move not allowed, 3 not found, 4 invalid config, 5 changed by someone else');
 
-    commands.forEach((cmd: Command) => program.addCommand(cmd));
+commands.forEach((command) => program.addCommand(command(() => program.opts().config)));
 
+try {
     await program.parseAsync();
-})();
+} catch (error) {
+    console.error(`error: ${error instanceof Error ? error.message : error}`);
+    process.exitCode = exitCode(error);
+}
+
+function exitCode(error: unknown): number {
+    if (error instanceof MoveError || error instanceof BlockedError) return 2;
+    if (error instanceof NotFoundError) return 3;
+    if (error instanceof ConfigError) return 4;
+    if (error instanceof ConflictError) return 5;
+
+    return 1;
+}

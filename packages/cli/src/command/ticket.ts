@@ -1,0 +1,137 @@
+import { Command } from '@commander-js/extra-typings';
+import { loadConfig } from '#src/command/hooks';
+import { csv, positiveInt, readContent } from '#src/command/options';
+import { printJson, summary } from '#src/command/output';
+import { Board } from '#src/service/board';
+import { ConflictError } from '#src/service/errors';
+
+export function ticket(configFile: () => string | undefined) {
+    const find = (id: string) => Board.ticket(id, loadConfig(configFile()));
+    const command = new Command('ticket').description('Create, read and change tickets');
+
+    command.command('new')
+        .description('Create a ticket')
+        .argument('<board>', 'board ID or prefix')
+        .requiredOption('--title <title>')
+        .requiredOption('--priority <n>', '1 comes first', positiveInt)
+        .option('--status <id>', 'a status in the start column (default: the first one)')
+        .option('--tags <tags>', 'separated by commas', csv)
+        .option('--assign <names>', 'who to give it to, separated by commas', csv)
+        .option('--file <path>', 'markdown for the ticket, "-" for stdin')
+        .action((id, { assign, file, ...fields }) => printJson(summary(
+            Board.find(id, loadConfig(configFile()))
+                .createTicket({ ...fields, assignees: assign, content: readContent(file) })
+        )));
+
+    command.command('view')
+        .description('Show everything about a ticket except its markdown, which is at "path"')
+        .argument('<ticket>')
+        .option('--content', 'print the markdown instead')
+        .action((id, { content }) => {
+            const ticket = find(id);
+
+            if (content) {
+                process.stdout.write(ticket.content());
+                return;
+            }
+
+            printJson({ ...summary(ticket), blockedBy: ticket.blockers(), edges: ticket.edges(), log: ticket.log() });
+        });
+
+    command.command('status')
+        .description('Show where a ticket is, where it can move to and when to choose each')
+        .argument('<ticket>')
+        .action((id) => {
+            const ticket = find(id);
+
+            printJson({
+                id: ticket.id,
+                current: ticket.status,
+                visits: ticket.visits(),
+                takenAt: ticket.meta.takenAt,
+                blocked: ticket.isBlocked(),
+                blockedBy: ticket.blockers(),
+                edges: ticket.edges(),
+            });
+        });
+
+    command.command('move')
+        .description('Move a ticket to another status. It goes back in the queue there, unless you use --take')
+        .argument('<ticket>')
+        .argument('<status>')
+        .option('--from <status>', 'fail if the ticket is no longer in this status')
+        .option('--assign <names>', 'who to give it to next, separated by commas (default: nobody)', csv)
+        .option('--take', 'work on it starts right away, so keep it out of the queue')
+        .option('--comment <text>', 'why it moved')
+        .option('--author <name>')
+        .action((id, to, { from, assign, take, comment, author }) => {
+            const ticket = find(id);
+
+            if (from !== undefined && from !== ticket.status) {
+                throw new ConflictError(`${id}: expected status ${from}, but it is now ${ticket.status}`);
+            }
+
+            ticket.move(to, { assignees: assign, take, comment, author });
+            printJson(summary(ticket));
+        });
+
+    command.command('edit')
+        .description('Change a ticket. Lists are replaced, and an empty value clears them')
+        .argument('<ticket>')
+        .option('--title <title>')
+        .option('--priority <n>', '1 comes first', positiveInt)
+        .option('--tags <tags>', 'separated by commas', csv)
+        .option('--assign <names>', 'separated by commas', csv)
+        .option('--file <path>', 'new markdown for the ticket, "-" for stdin')
+        .action((id, { assign, file, ...fields }) => {
+            const ticket = find(id);
+            ticket.update({ ...fields, assignees: assign, content: readContent(file) });
+            printJson(summary(ticket));
+        });
+
+    command.command('comment')
+        .description('Add a comment to the log')
+        .argument('<ticket>')
+        .argument('<comment>')
+        .requiredOption('--author <name>')
+        .action((id, comment, { author }) => {
+            const ticket = find(id);
+            ticket.comment(author, comment);
+            printJson(summary(ticket));
+        });
+
+    command.command('block')
+        .description('Keep a ticket out of the queue until another ticket is finished, or until it is unblocked')
+        .argument('<ticket>')
+        .option('--by <ticket>', 'the ticket to wait for')
+        .option('--reason <text>', 'required without --by')
+        .option('--author <name>')
+        .action((id, { by, reason, author }) => {
+            const ticket = find(id);
+            ticket.block({ ticket: by, reason }, author);
+            printJson(summary(ticket));
+        });
+
+    command.command('unblock')
+        .description('Remove a blocker. Finished tickets stop blocking by themselves')
+        .argument('<ticket>')
+        .option('--from <ticket>', 'the blocking ticket (default: the blockers that are not tickets)')
+        .option('--author <name>')
+        .action((id, { from, author }) => {
+            const ticket = find(id);
+            ticket.unblock(from, author);
+            printJson(summary(ticket));
+        });
+
+    command.command('release')
+        .description('Put a taken ticket back in the queue')
+        .argument('<ticket>')
+        .option('--author <name>')
+        .action((id, { author }) => {
+            const ticket = find(id);
+            ticket.release(author);
+            printJson(summary(ticket));
+        });
+
+    return command;
+}

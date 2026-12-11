@@ -1,18 +1,31 @@
-import { config } from '#src/service/config';
-import { Command } from 'commander';
 import * as fs from 'node:fs';
+import { dirname, join } from 'node:path';
+import { config, type KanbanConfig } from '#src/service/config';
+import { ConfigError } from '#src/service/errors';
 
-export async function loadConfig(thisCommand: Command, actionCommand: Command) {
-    const configFile = thisCommand.opts().config;
+const CONFIG_FILE = 'kanban.config.json';
 
-    if (configFile === false) {
-        throw Error('Missing config file provided. Use --config <file>');
+/** Uses --config, then KANBAN_CONFIG, then the nearest kanban.config.json going up from here. */
+export function loadConfig(file: string | undefined): KanbanConfig {
+    const configFile = file ?? process.env.KANBAN_CONFIG ?? nearestConfig(process.cwd());
+
+    if (configFile === undefined) {
+        throw new ConfigError(`No ${CONFIG_FILE} found. Use --config <file> or set KANBAN_CONFIG`);
     }
 
     if (! fs.existsSync(configFile)) {
-        throw Error('Config file does not exist: ' + configFile);
+        throw new ConfigError(`Config file does not exist: ${configFile}`);
     }
 
-    // take the file and set as the config value into the command
-    actionCommand.setOptionValue('config', config(configFile));
+    return config(configFile);
+}
+
+function nearestConfig(dir: string): string | undefined {
+    const file = join(dir, CONFIG_FILE);
+
+    if (fs.existsSync(file)) {
+        return file;
+    }
+
+    return dirname(dir) === dir ? undefined : nearestConfig(dirname(dir));
 }

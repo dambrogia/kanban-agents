@@ -1,81 +1,31 @@
-import { type KanbanConfig } from './config.js';
-import {FileStructure} from './file-structure.js';
-import * as fs from 'node:fs'
+import type { Board } from '#src/service/board';
+import type { ColumnConfig } from '#src/service/config';
+import { Status } from '#src/service/status';
+import type { Ticket } from '#src/service/ticket';
 
 export class Column {
-    private fileStructure: FileStructure;
-    private config: KanbanConfig;
+    public readonly id: string;
+    public readonly label: string;
+    public readonly board: Board;
+    public readonly start: boolean;
+    public readonly end: boolean;
 
-    public board: string | null = null;
-    public id: string | null = null;
+    private config: ColumnConfig;
 
-    factory = (): Column => new Column(this.fileStructure, this.config);
-
-    constructor(structure: FileStructure, config: KanbanConfig) {
-        this.fileStructure = structure;
+    constructor(board: Board, config: ColumnConfig) {
+        this.board = board;
         this.config = config;
+        this.id = config.id;
+        this.label = config.label;
+        this.start = config.start ?? false;
+        this.end = config.end ?? false;
     }
 
-    private structure(fn: (fs: FileStructure) => string): string {
-        return `${this.config.root}/${fn(this.fileStructure)}`;
+    statuses(): Status[] {
+        return Object.values(this.config.statuses).map((status) => new Status(this, status));
     }
 
-    private setOrFail() {
-        if (this.id === null) {
-            throw Error('id not set');
-        }
-
-        if (this.board === null) {
-            throw Error('board not set');
-        }
-    }
-
-    exists() {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.column({
-            board: this.board as string,
-            column: this.id as string
-        }));
-
-        return fs.existsSync(dir);
-    }
-
-    statuses(): string[] {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.column({
-            board: this.board as string,
-            column: this.id as string
-        }));
-
-        return this.fileStructure.childDirs(dir);
-    }
-
-    create(): void {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.column({
-            board: this.board as string,
-            column: this.id as string
-        }));
-
-        fs.mkdir(dir, {recursive: true}, () => undefined)
-    }
-
-    start(): boolean {
-        this.setOrFail();
-
-        return  this.config.boards[this.board || '']
-            ?.columns[this.id || '']
-            ?.start || false;
-    }
-
-    end(): boolean {
-        this.setOrFail();
-
-        return  this.config.boards[this.board || '']
-            ?.columns[this.id || '']
-            ?.end || false;
+    tickets(): Ticket[] {
+        return this.statuses().flatMap((status) => status.tickets());
     }
 }

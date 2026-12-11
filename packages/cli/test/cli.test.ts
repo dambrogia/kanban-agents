@@ -1,0 +1,148 @@
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { tempBoard } from './support/kanban.js';
+
+const bin = fileURLToPath(new URL('../dist/bin/console.js', import.meta.url));
+
+/** Runs the built CLI from a folder below the config file. */
+function setup() {
+    const { board, configFile, dir } = tempBoard();
+    const cwd = join(dir, 'some/folder');
+    fs.mkdirSync(cwd, { recursive: true });
+
+    const { KANBAN_CONFIG, ...env } = process.env;
+    const run = (args: string[], options: { input?: string; env?: NodeJS.ProcessEnv; cwd?: string } = {}) => {
+        const result = spawnSync(process.execPath, [bin, ...args], {
+            cwd: options.cwd ?? cwd, encoding: 'utf8', env: { ...env, ...options.env }, input: options.input ?? '',
+        });
+        return { code: result.status, out: result.stdout, err: result.stderr };
+    };
+    const json = (...args: string[]) => {
+        const result = run(args);
+        expect(result).toMatchObject({ code: 0, err: '' });
+        return JSON.parse(result.out);
+    };
+
+    return { board, configFile, run, json };
+}
+
+describe('cli', () => {
+    it('takes a ticket from new to done', () => {
+        const { run, json } = setup();
+        const created = run(
+            ['ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready', '--tags', 'light, ui', '--file', '-'],
+            { input: '# Login\n' }
+        );
+        expect(JSON.parse(created.out)).toMatchObject({ id: 'DEV-1', status: 'ready', tags: ['light', 'ui'] });
+
+        expect(json('board', 'peek', 'DEV')).toMatchObject([{ id: 'DEV-1', takenAt: null }]);
+        const popped = json('board', 'pop', 'development');
+        expect(popped).toMatchObject({ id: 'DEV-1', blocked: false, column: 'todo' });
+        expect(fs.readFileSync(popped.path, 'utf8')).toBe('# Login\n');
+        expect(json('board', 'pop', 'DEV')).toBeNull();
+
+        expect(json('ticket', 'status', 'DEV-1')).toMatchObject({
+            current: 'ready', visits: 1, blocked: false, blockedBy: [],
+            edges: { backlog: 'Spec needs more work', 'in-progress': 'Work is starting', cancelled: 'No longer needed' },
+        });
+        expect(json('ticket', 'move', 'DEV-1', 'in-progress', '--assign=builder', '--take')).toMatchObject({
+            assignees: ['builder'], takenAt: expect.any(String),
+        });
+        expect(json('board', 'pop', 'DEV')).toBeNull();
+        json('ticket', 'comment', 'DEV-1', 'halfway', '--author', 'builder');
+        json('ticket', 'move', 'DEV-1', 'in-review', '--comment', 'ready', '--author', 'builder');
+        json('ticket', 'move', 'DEV-1', 'done');
+
+        expect(json('ticket', 'view', 'DEV-1').log.map((entry: { type: string }) => entry.type))
+            .toEqual(['take', 'move', 'comment', 'move', 'move']);
+        expect(run(['ticket', 'view', 'DEV-1', '--content']).out).toBe('# Login\n');
+    });
+
+    it('edits only what it is given, and clears lists with an empty value', () => {
+        const { board, json } = setup();
+        board.createTicket({ title: 'a', priority: 1, tags: ['x'], assignees: ['pm'], content: 'body' });
+
+        expect(json('ticket', 'edit', 'DEV-1', '--title', 'b', '--tags=')).toMatchObject({
+            title: 'b', priority: 1, tags: [], assignees: ['pm'],
+        });
+        expect(board.ticket('DEV-1').content()).toBe('body');
+    });
+
+    it('draws the board', () => {
+        const { board, run, json } = setup();
+        board.createTicket({ title: 'A title that is | far too long', priority: 1 });
+        board.createTicket({ title: 'b', priority: 2 }).take();
+        board.createTicket({ title: 'c', priority: 3 });
+        board.createTicket({ title: 'd', priority: 4, status: 'ready' }).move('in-progress');
+
+        expect(run(['board', 'view', 'DEV', '--rows', '2', '--table']).out).toBe([
+            '| To Do                                  | Active                | Review | Complete |',
+            '| -------------------------------------- | --------------------- | ------ | -------- |',
+            '| DEV-1 A title that is \\| fa… (backlog) | DEV-4 d (in-progress) |        |          |',
+            '| DEV-2 b (backlog, taken)               |                       |        |          |',
+            '| +1 more                                |                       |        |          |',
+            '',
+        ].join('\n'));
+        expect(json('board', 'view', 'DEV', '--rows', '2')[0]).toMatchObject({
+            id: 'todo', total: 3, tickets: [{ id: 'DEV-1' }, { id: 'DEV-2' }],
+        });
+    });
+
+    it('shows blocked tickets with all their blockers', () => {
+        const { board, run, json } = setup();
+        [1, 2, 3].forEach((priority) => board.createTicket({ title: 'a', priority }));
+        json('ticket', 'block', 'DEV-1', '--by=DEV-2', '--reason=Needs the API');
+        json('ticket', 'block', 'DEV-1', '--by=DEV-3');
+        json('ticket', 'block', 'DEV-3', '--reason=Waiting on the owner');
+
+        expect(run(['board', 'blocked', 'DEV', '--table']).out).toBe([
+            '| Ticket | Blocked by           |',
+            '| ------ | -------------------- |',
+            '| DEV-1  | DEV-2, DEV-3         |',
+            '| DEV-3  | Waiting on the owner |',
+            '',
+        ].join('\n'));
+
+        json('ticket', 'unblock', 'DEV-3');
+        json('ticket', 'unblock', 'DEV-1', '--from=DEV-2');
+        expect(json('board', 'blocked', 'DEV')).toMatchObject([{ id: 'DEV-1', blockedBy: [{ ticket: 'DEV-3' }] }]);
+    });
+
+    it('lists boards and statuses, and runs the housekeeping', () => {
+        const { json } = setup();
+
+        expect(json('board', 'list')).toEqual([{ id: 'development', prefix: 'DEV', label: 'Development' }]);
+        expect(json('board', 'statuses', 'DEV')).toHaveLength(6);
+        expect(json('board', 'statuses', 'DEV', '--column', 'active')).toMatchObject([
+            { id: 'in-progress', column: 'active', start: false, end: false, staleAfterMinutes: 240 },
+        ]);
+        expect(json('board', 'stale', 'DEV')).toEqual([]);
+        expect(json('board', 'archive', '--days=30')).toEqual([]);
+        expect(json('board', 'repair', 'DEV')).toEqual([]);
+    });
+
+    it('uses a different exit code for each kind of failure', () => {
+        const { board, configFile, run } = setup();
+        board.createTicket({ title: 'a', priority: 1, status: 'ready' }).block({ reason: 'x' });
+        board.createTicket({ title: 'b', priority: 1, status: 'ready' });
+
+        expect(run(['ticket', 'move', 'DEV-2', 'done'])).toEqual({
+            code: 2, out: '', err: 'error: DEV-2: ready -> done is not allowed; allowed: backlog, in-progress, cancelled\n',
+        });
+        expect(run(['ticket', 'move', 'DEV-1', 'in-progress']).code).toBe(2);
+        expect(run(['ticket', 'view', 'DEV-9']).code).toBe(3);
+        expect(run(['ticket', 'view', 'OPS-1']).code).toBe(3);
+        expect(run(['board', 'view', 'nope']).code).toBe(3);
+        expect(run(['ticket', 'move', 'DEV-2', 'in-progress', '--from', 'backlog']).code).toBe(5);
+        expect(run(['ticket', 'new', 'DEV', '--title', 'a', '--priority', 'high']).code).toBe(1);
+
+        expect(run(['board', 'list'], { cwd: '/' }).code).toBe(4);
+        expect(run(['board', 'list'], { cwd: '/', env: { KANBAN_CONFIG: configFile } }).code).toBe(0);
+        expect(run(['-c', configFile, 'board', 'list'], { cwd: '/' }).code).toBe(0);
+        fs.writeFileSync(configFile, '{}');
+        expect(run(['board', 'list']).code).toBe(4);
+    });
+});

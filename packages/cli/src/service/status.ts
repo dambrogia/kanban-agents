@@ -1,77 +1,36 @@
-import { type KanbanConfig } from './config.js';
-import {FileStructure} from './file-structure.js';
-import * as fs from 'node:fs'
+import type { Column } from '#src/service/column';
+import type { StatusConfig } from '#src/service/config';
+import { childLinks } from '#src/service/file-structure';
+import type { Ticket } from '#src/service/ticket';
 
 export class Status {
-    private fileStructure: FileStructure;
-    private config: KanbanConfig;
+    public readonly id: string;
+    public readonly label: string;
+    public readonly column: Column;
+    public readonly staleAfterMinutes: number | null;
+    /** Statuses a ticket can move to from this one, with when to choose each. */
+    public readonly edges: Readonly<Record<string, string>>;
 
-    public board: string | null = null;
-    public column: string | null = null;
-    public id: string | null = null;
-
-    factory = (): Status => new Status(this.fileStructure, this.config);
-
-    constructor(structure: FileStructure, config: KanbanConfig) {
-        this.fileStructure = structure;
-        this.config = config;
+    constructor(column: Column, config: StatusConfig) {
+        this.column = column;
+        this.id = config.id;
+        this.label = config.label;
+        this.staleAfterMinutes = config.staleAfterMinutes;
+        this.edges = config.edges;
     }
 
-    private structure(fn: (fs: FileStructure) => string): string {
-        return `${this.config.root}/${fn(this.fileStructure)}`;
+    get path(): string {
+        const board = this.column.board;
+        return board.files.status({ board: board.id, column: this.column.id, status: this.id });
     }
 
-    private setOrFail() {
-        ['id', 'board', 'column'].forEach(prop => {
-            if (! Object.hasOwn(this, prop)) {
-                throw Error('id not set');
-            }
-        });
-    }
-
-    exists() {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.column({
-            board: this.board as string,
-            column: this.id as string
-        }));
-
-        return fs.existsSync(dir);
-    }
-
-    tickets(): string[] {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.tickets({
-            board: this.board as string,
-            column: this.column as string,
-            status: this.id as string
-        }));
-
-        return this.fileStructure.childDirs(dir);
-    }
-
-    edges(): string[] {
-        if (! this.exists()) {
-            return [];
-        }
-
-        return this.config.boards[this.board || '']
-            ?.columns[this.column || '']
-            ?.statuses[this.id || '']
-            ?.edges || [];
-    }
-
-    create() {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.status({
-            board: this.board as string,
-            column: this.column as string,
-            status: this.id as string
-        }));
-
-        fs.mkdir(dir, { recursive: true }, () => undefined)
+    /** Highest priority (lowest number) first, then oldest. */
+    tickets(): Ticket[] {
+        return childLinks(this.path)
+            .map((id) => this.column.board.findActive(id))
+            // a link can briefly lag behind the meta while a ticket is moving
+            .filter((ticket) => ticket !== undefined)
+            .filter((ticket) => ticket.status === this.id)
+            .sort((a, b) => a.meta.priority - b.meta.priority || a.number - b.number);
     }
 }

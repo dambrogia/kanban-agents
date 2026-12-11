@@ -1,0 +1,70 @@
+import * as fs from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { config, validateConfig } from '#src/service/config';
+import { exampleConfig, tempBoard } from './support/kanban.js';
+
+type Config = ReturnType<typeof exampleConfig>;
+
+describe('config', () => {
+    it('accepts the example', () => {
+        expect(validateConfig(exampleConfig())).toEqual(exampleConfig());
+    });
+
+    it('resolves root from the config file, not the current directory', () => {
+        const { configFile, dir } = tempBoard();
+
+        expect(config(configFile).root).toBe(join(dir, 'kanban'));
+    });
+
+    it('names the file when it is invalid', () => {
+        const { configFile } = tempBoard();
+        fs.writeFileSync(configFile, '{}');
+
+        expect(() => config(configFile)).toThrow(`Invalid config file ${configFile}`);
+    });
+
+    it('allows the same status on more than one board', () => {
+        const value = exampleConfig();
+        value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
+
+        expect(() => validateConfig(value)).not.toThrow();
+    });
+
+    const invalid: [string, (config: Config, board: Config) => void, RegExp][] = [
+        ['a missing prefix', (_, board) => { delete board.prefix; }, /prefix/],
+        ['a lowercase prefix', (_, board) => { board.prefix = 'dev'; }, /uppercase/],
+        ['a prefix used twice', (config, board) => { config.boards.other = { ...board, id: 'other' }; }, /already used by board/],
+        ['an ID that is not folder-safe', (config) => { config.statuses.push('../up'); }, /must be lowercase/],
+        ['a file type with a path in it', (config) => { config.fileType = '/md'; }, /extension without the dot/],
+        ['a board ID that differs from its key', (_, board) => { board.id = 'dev'; }, /must match its key "development"/],
+        ['a column ID that differs from its key', (_, board) => { board.columns.todo.id = 'other'; }, /must match its key "todo"/],
+        ['a status ID that differs from its key', (_, board) => { board.columns.todo.statuses.ready.id = 'other'; }, /must match its key "ready"/],
+        ['an undeclared status', (config) => { config.statuses.shift(); }, /missing from the top-level statuses/],
+        ['a status in two columns of one board', (_, board) => {
+            board.columns.active.statuses.ready = board.columns.todo.statuses.ready;
+        }, /already in column "todo"/],
+        ['an edge to a status the board lacks', (_, board) => { board.columns.todo.statuses.ready.edges.nope = 'x'; }, /"nope" is not a status on this board/],
+        ['an edge without a description', (_, board) => { board.columns.todo.statuses.ready.edges.backlog = ''; }, /edges/],
+        ['a status without a stale limit', (_, board) => { delete board.columns.todo.statuses.ready.staleAfterMinutes; }, /staleAfterMinutes/],
+        ['a stale limit of zero', (_, board) => { board.columns.todo.statuses.ready.staleAfterMinutes = 0; }, /staleAfterMinutes/],
+        ['no start column', (_, board) => { delete board.columns.todo.start; }, /exactly one start column, found 0/],
+        ['two start columns', (_, board) => { board.columns.active.start = true; }, /exactly one start column, found 2/],
+        ['no end column', (_, board) => { delete board.columns.complete.end; }, /exactly one end column, found 0/],
+        ['two end columns', (_, board) => { board.columns.active.end = true; }, /exactly one end column, found 2/],
+        ['one column as both start and end', (_, board) => {
+            board.columns.todo.end = true;
+            delete board.columns.complete.end;
+        }, /both the start and the end/],
+        ['a start column without statuses', (_, board) => { board.columns.todo.statuses = {}; }, /needs a status for new tickets/],
+    ];
+
+    it.each(invalid)('rejects %s', (_, change, message) => {
+        const { configFile } = tempBoard();
+        const value = exampleConfig();
+        change(value, value.boards.development);
+        fs.writeFileSync(configFile, JSON.stringify(value));
+
+        expect(() => config(configFile)).toThrow(message);
+    });
+});

@@ -1,0 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { InvalidArgumentError } from '@commander-js/extra-typings';
+
+/** An empty value gives an empty list, which clears the field. */
+export function csv(value: string): string[] {
+    return value.split(',').map((item) => item.trim()).filter((item) => item !== '');
+}
+
+export function positiveInt(value: string): number {
+    if (! /^[1-9]\d*$/.test(value)) {
+        throw new InvalidArgumentError('Must be a whole number, 1 or higher.');
+    }
+
+    return Number(value);
+}
+
+/** Stdin has to be asked for with "-": waiting on it by default would hang agents that leave it open. */
+export function readContent(file: string | undefined): string | undefined {
+    return file === undefined ? undefined : readFileSync(file === '-' ? 0 : file, 'utf8');
+}
