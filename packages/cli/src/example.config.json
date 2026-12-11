@@ -1,0 +1,74 @@
+{
+    "statuses": ["backlog", "ready", "in-progress", "blocked", "in-review", "done", "cancelled"],
+    "root": "./kanban",
+    "fileType": "md",
+    "boards": {
+        "development": {
+            "id": "development",
+            "label": "Development",
+            "columns": {
+                "todo": {
+                    "id": "todo",
+                    "label": "To Do",
+                    "start": true,
+                    "statuses": {
+                        "backlog": {
+                            "id": "backlog",
+                            "label": "Backlog",
+                            "edges": ["ready", "cancelled"]
+                        },
+                        "ready": {
+                            "id": "ready",
+                            "label": "Ready",
+                            "edges": ["backlog", "in-progress", "cancelled"]
+                        }
+                    }
+                },
+                "active": {
+                    "id": "active",
+                    "label": "Active",
+                    "statuses": {
+                        "in-progress": {
+                            "id": "in-progress",
+                            "label": "In Progress",
+                            "edges": ["ready", "blocked", "in-review", "cancelled"]
+                        },
+                        "blocked": {
+                            "id": "blocked",
+                            "label": "Blocked",
+                            "edges": ["in-progress", "cancelled"]
+                        }
+                    }
+                },
+                "review": {
+                    "id": "review",
+                    "label": "Review",
+                    "statuses": {
+                        "in-review": {
+                            "id": "in-review",
+                            "label": "In Review",
+                            "edges": ["in-progress", "done", "cancelled"]
+                        }
+                    }
+                },
+                "complete": {
+                    "id": "complete",
+                    "label": "Complete",
+                    "end": true,
+                    "statuses": {
+                        "done": {
+                            "id": "done",
+                            "label": "Done",
+                            "edges": []
+                        },
+                        "cancelled": {
+                            "id": "cancelled",
+                            "label": "Cancelled",
+                            "edges": ["backlog"]
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

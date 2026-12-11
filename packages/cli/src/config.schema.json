@@ -1,0 +1,84 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Kanban CLI config",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["statuses", "root", "fileType", "boards"],
+    "properties": {
+        "statuses": {
+            "description": "IDs of every status used across the boards.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/text" }
+        },
+        "root": {
+            "description": "Directory that holds the kanban files.",
+            "$ref": "#/$defs/text"
+        },
+        "fileType": {
+            "description": "File extension used for tickets, e.g. \"md\".",
+            "$ref": "#/$defs/text"
+        },
+        "boards": {
+            "description": "Boards, keyed by board ID.",
+            "type": "object",
+            "additionalProperties": { "$ref": "#/$defs/board" }
+        }
+    },
+    "$defs": {
+        "text": {
+            "description": "A string with at least one non-whitespace character.",
+            "type": "string",
+            "pattern": "\\S"
+        },
+        "board": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "columns"],
+            "properties": {
+                "id": { "$ref": "#/$defs/text" },
+                "label": { "$ref": "#/$defs/text" },
+                "columns": {
+                    "description": "Columns, keyed by column ID.",
+                    "type": "object",
+                    "additionalProperties": { "$ref": "#/$defs/column" }
+                }
+            }
+        },
+        "column": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "statuses"],
+            "properties": {
+                "id": { "$ref": "#/$defs/text" },
+                "label": { "$ref": "#/$defs/text" },
+                "start": {
+                    "description": "Whether this is a starting column. Treated as false when omitted.",
+                    "type": "boolean"
+                },
+                "end": {
+                    "description": "Whether this is an ending column. Treated as false when omitted.",
+                    "type": "boolean"
+                },
+                "statuses": {
+                    "description": "Statuses in this column, keyed by status ID.",
+                    "type": "object",
+                    "additionalProperties": { "$ref": "#/$defs/status" }
+                }
+            }
+        },
+        "status": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "edges"],
+            "properties": {
+                "id": { "$ref": "#/$defs/text" },
+                "label": { "$ref": "#/$defs/text" },
+                "edges": {
+                    "description": "IDs of the statuses a ticket can move to from this one.",
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/text" }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,34 @@
+{
+    "name": "@dambrogia/kanban-cli",
+    "description": "node console tool to manage work in kanban board",
+    "keywords": [
+        "node",
+        "kanban",
+        "todo",
+        "console",
+        "cli",
+        "agentic"
+    ],
+    "version": "0.0.1",
+    "type": "module",
+    "files": [
+        "dist"
+    ],
+    "imports": {
+        "#src/*": "./dist/*.js"
+    },
+    "scripts": {
+        "build": "tsc",
+        "watch": "tsc --watch",
+        "typecheck": "tsc --noEmit",
+        "console": "node dist/bin/console.js"
+    },
+    "devDependencies": {
+        "@commander-js/extra-typings": "^15.1.0",
+        "@types/node": "^24.19.5",
+        "typescript": "^7.0.2"
+    },
+    "dependencies": {
+        "zod": "^4.6.7"
+    }
+}
