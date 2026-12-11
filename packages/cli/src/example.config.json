@@ -1,11 +1,12 @@
 {
-    "statuses": ["backlog", "ready", "in-progress", "blocked", "in-review", "done", "cancelled"],
+    "statuses": ["backlog", "ready", "in-progress", "in-review", "done", "cancelled"],
     "root": "./kanban",
     "fileType": "md",
     "boards": {
         "development": {
             "id": "development",
             "label": "Development",
+            "prefix": "DEV",
             "columns": {
                 "todo": {
                     "id": "todo",
@@ -15,12 +16,21 @@
                         "backlog": {
                             "id": "backlog",
                             "label": "Backlog",
-                            "edges": ["ready", "cancelled"]
+                            "staleAfterMinutes": null,
+                            "edges": {
+                                "ready": "Spec is complete",
+                                "cancelled": "No longer needed"
+                            }
                         },
                         "ready": {
                             "id": "ready",
                             "label": "Ready",
-                            "edges": ["backlog", "in-progress", "cancelled"]
+                            "staleAfterMinutes": 1440,
+                            "edges": {
+                                "backlog": "Spec needs more work",
+                                "in-progress": "Work is starting",
+                                "cancelled": "No longer needed"
+                            }
                         }
                     }
                 },
@@ -31,12 +41,12 @@
                         "in-progress": {
                             "id": "in-progress",
                             "label": "In Progress",
-                            "edges": ["ready", "blocked", "in-review", "cancelled"]
-                        },
-                        "blocked": {
-                            "id": "blocked",
-                            "label": "Blocked",
-                            "edges": ["in-progress", "cancelled"]
+                            "staleAfterMinutes": 240,
+                            "edges": {
+                                "ready": "Work stopped before it was finished",
+                                "in-review": "Work is finished and tested",
+                                "cancelled": "No longer needed"
+                            }
                         }
                     }
                 },
@@ -47,7 +57,12 @@
                         "in-review": {
                             "id": "in-review",
                             "label": "In Review",
-                            "edges": ["in-progress", "done", "cancelled"]
+                            "staleAfterMinutes": 240,
+                            "edges": {
+                                "in-progress": "Review failed",
+                                "done": "Review passed",
+                                "cancelled": "No longer needed"
+                            }
                         }
                     }
                 },
@@ -59,12 +74,16 @@
                         "done": {
                             "id": "done",
                             "label": "Done",
-                            "edges": []
+                            "staleAfterMinutes": null,
+                            "edges": {}
                         },
                         "cancelled": {
                             "id": "cancelled",
                             "label": "Cancelled",
-                            "edges": ["backlog"]
+                            "staleAfterMinutes": null,
+                            "edges": {
+                                "backlog": "Needed after all"
+                            }
                         }
                     }
                 }

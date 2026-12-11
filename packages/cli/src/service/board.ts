@@ -1,55 +1,324 @@
-import { type KanbanConfig } from './config.js';
-import {FileStructure} from './file-structure.js';
-import * as fs from 'node:fs'
+import * as fs from 'node:fs';
+import { join } from 'node:path';
+import { Column } from '#src/service/column';
+import type { BoardConfig, KanbanConfig } from '#src/service/config';
+import { ConflictError, NotFoundError } from '#src/service/errors';
+import { childDirs, childLinks, FileStructure, ignoreMissing, isLink, writeAtomic } from '#src/service/file-structure';
+import { withLock } from '#src/service/lock';
+import type { Status } from '#src/service/status';
+import { Ticket } from '#src/service/ticket';
+import { readMeta, validateMeta, writeMeta } from '#src/service/ticket-meta';
+
+export type TicketCreate = {
+    title: string;
+    /** Ascending: 1 comes first. */
+    priority: number;
+    /** Must be in the start column. Defaults to the first status there. */
+    status?: string | undefined;
+    tags?: string[] | undefined;
+    assignees?: string[] | undefined;
+    content?: string | undefined;
+};
+
+export type StaleTicket = { ticket: Ticket; idleMinutes: number };
 
 export class Board {
-    private fileStructure: FileStructure;
-    private config: KanbanConfig;
+    public readonly id: string;
+    public readonly label: string;
+    public readonly prefix: string;
+    public readonly files: FileStructure;
 
-    public id: string | null = null;
+    private config: BoardConfig;
+    private kanban: KanbanConfig;
 
-    factory = (): Board => new Board(this.fileStructure, this.config);
-
-    constructor(structure: FileStructure, config: KanbanConfig) {
-        this.fileStructure = structure;
-        this.config = config;
+    static all(config: KanbanConfig): Board[] {
+        return Object.keys(config.boards).map((id) => new Board(id, config));
     }
 
+    /** Finds a board by its ID or its prefix. */
+    static find(idOrPrefix: string, config: KanbanConfig): Board {
+        const board = Board.all(config).find(({ id, prefix }) => [id, prefix].includes(idOrPrefix));
 
-
-
-    private structure(fn: (fs: FileStructure) => string): string {
-        return `${this.config.root}/${fn(this.fileStructure)}`;
-    }
-
-    private setOrFail() {
-        if (this.id === null) {
-            throw Error('id not set');
+        if (board === undefined) {
+            throw new NotFoundError(`Board ${idOrPrefix} is not in the config`);
         }
+
+        return board;
     }
 
-    exists() {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.board({board: this.id as string}));
-        return fs.existsSync(dir);
+    /** Finds a ticket on any board, going by its prefix. */
+    static ticket(id: string, config: KanbanConfig): Ticket {
+        return Board.find(id.split('-')[0]!, config).ticket(id);
     }
 
-    all(): string[] {
-        const dir = this.structure((fs) => fs.boards());
-        return this.fileStructure.childDirs(dir);
+    constructor(id: string, config: KanbanConfig) {
+        const board = Object.values(config.boards).find((board) => board.id === id);
+
+        if (board === undefined) {
+            throw new NotFoundError(`Board ${id} is not in the config`);
+        }
+
+        this.id = board.id;
+        this.label = board.label;
+        this.prefix = board.prefix;
+        this.config = board;
+        this.kanban = config;
+        this.files = new FileStructure(config.root, config.fileType);
     }
 
-    columns(): string[] {
-        this.setOrFail();
-
-        const dir = this.structure((fs) => fs.columns({board: this.id as string}));
-        return this.fileStructure.childDirs(dir);
+    allBoards(): Board[] {
+        return Board.all(this.kanban);
     }
 
-    create(): void {
-        this.setOrFail();
-        const dir = this.structure((fs) => fs.columns({board: this.id as string}));
-        fs.mkdir(dir, {recursive: true}, () => undefined)
+    /** Creates any missing folders. Safe to run again after a config change. */
+    init(): void {
+        fs.mkdirSync(this.files.tickets({ board: this.id }), { recursive: true });
+        this.statuses().forEach((status) => fs.mkdirSync(status.path, { recursive: true }));
+    }
+
+    columns(): Column[] {
+        return Object.values(this.config.columns).map((column) => new Column(this, column));
+    }
+
+    column(id: string): Column {
+        const column = this.columns().find((column) => column.id === id);
+
+        if (column === undefined) {
+            throw new NotFoundError(`Column ${id} is not on board ${this.id}`);
+        }
+
+        return column;
+    }
+
+    statuses(): Status[] {
+        return this.columns().flatMap((column) => column.statuses());
+    }
+
+    status(id: string): Status {
+        const status = this.statuses().find((status) => status.id === id);
+
+        if (status === undefined) {
+            throw new NotFoundError(`Status ${id} is not on board ${this.id}`);
+        }
+
+        return status;
+    }
+
+    columnOf(status: string): Column {
+        return this.status(status).column;
+    }
+
+    isStart(status: string): boolean {
+        return this.columnOf(status).start;
+    }
+
+    isEnd(status: string): boolean {
+        return this.columnOf(status).end;
+    }
+
+    canMove(from: string, to: string): boolean {
+        return Object.hasOwn(this.status(from).edges, this.status(to).id);
+    }
+
+    createTicket(args: TicketCreate): Ticket {
+        const status = args.status ?? this.statuses().find((status) => status.column.start)!.id;
+
+        if (! this.isStart(status)) {
+            throw new Error(`New tickets must be in the start column, but ${status} is not`);
+        }
+
+        const at = new Date().toISOString();
+        const meta = {
+            id: '',
+            title: args.title,
+            status,
+            priority: args.priority,
+            tags: args.tags ?? [],
+            assignees: args.assignees ?? [],
+            takenAt: null,
+            blockedBy: [],
+            createdAt: at,
+            updatedAt: at,
+        };
+
+        // checked before a number is used up
+        validateMeta(meta);
+        this.init();
+
+        const ticket = new Ticket(this, { ...meta, id: this.nextId() });
+        const files = { board: this.id, ticket: ticket.id };
+
+        withLock(this.files.ticketLock(files), () => {
+            // not recursive: fails rather than overwriting an existing ticket
+            fs.mkdirSync(ticket.path);
+            fs.writeFileSync(ticket.contentPath, args.content ?? '');
+            // the ticket exists once its meta does
+            writeMeta(this.files.meta(ticket.path), ticket.meta);
+            ticket.link();
+        });
+
+        return ticket;
+    }
+
+    ticket(id: string): Ticket {
+        const ticket = this.findTicket(id);
+
+        if (ticket === undefined) {
+            throw new NotFoundError(`Ticket ${id} is not on board ${this.id}`);
+        }
+
+        return ticket;
+    }
+
+    /** Looks in the archives too. */
+    findTicket(id: string): Ticket | undefined {
+        return this.findActive(id) ?? this.findArchived(id);
+    }
+
+    findActive(id: string): Ticket | undefined {
+        if (! this.isTicketId(id)) {
+            return undefined;
+        }
+
+        const meta = readMeta(this.files.meta(this.files.ticket({ board: this.id, ticket: id })));
+
+        return meta && new Ticket(this, meta);
+    }
+
+    private findArchived(id: string): Ticket | undefined {
+        if (! this.isTicketId(id)) {
+            return undefined;
+        }
+
+        const subDirs = (dir: string) => childDirs(dir).map((name) => join(dir, name));
+        const days = subDirs(this.files.archives({ board: this.id })).flatMap(subDirs).flatMap(subDirs);
+        const path = days.map((day) => join(day, id)).find((path) => fs.existsSync(path));
+        const meta = path && readMeta(this.files.meta(path));
+
+        return meta ? new Ticket(this, meta, path) : undefined;
+    }
+
+    /** Archives finished tickets without activity for this many days. Returns the ones it archived. */
+    archive(days: number): Ticket[] {
+        const cutoff = new Date(Date.now() - days * 24 * 3_600_000);
+
+        return this.columns()
+            .filter((column) => column.end)
+            .flatMap((column) => column.tickets())
+            .filter((ticket) => ticket.archive(cutoff));
+    }
+
+    /** Like findTicket, but the ticket can be on another board. */
+    findAnywhere(id: string): Ticket | undefined {
+        return this.allBoards().map((board) => board.findTicket(id)).find((ticket) => ticket !== undefined);
+    }
+
+    /** Unfinished tickets: by priority (lowest number first), then closest to done, then oldest. */
+    tickets(): Ticket[] {
+        return this.columns()
+            .filter((column) => ! column.end)
+            .flatMap((column, position) => column.tickets().map((ticket) => ({ ticket, position })))
+            .sort((a, b) => a.ticket.meta.priority - b.ticket.meta.priority
+                || b.position - a.position
+                || a.ticket.number - b.ticket.number)
+            .map(({ ticket }) => ticket);
+    }
+
+    /** Tickets that are waiting for someone to work on them, next one first. */
+    queue(statuses: string[] = []): Ticket[] {
+        const wanted = statuses.map((id) => this.status(id).id);
+
+        return this.tickets()
+            .filter((ticket) => wanted.length === 0 || wanted.includes(ticket.status))
+            .filter((ticket) => ticket.meta.takenAt === null && ! ticket.isBlocked());
+    }
+
+    /** Takes the next ticket in the queue, so nobody else gets it. Its status stays the same. */
+    pop(statuses: string[] = []): Ticket | undefined {
+        for (const ticket of this.queue(statuses)) {
+            try {
+                ticket.take();
+                return ticket;
+            } catch (error) {
+                // someone else got to this one first, so try the next
+                if (! (error instanceof ConflictError || error instanceof NotFoundError)) {
+                    throw error;
+                }
+            }
+        }
+
+        return undefined;
+    }
+
+    blocked(): Ticket[] {
+        return this.tickets().filter((ticket) => ticket.isBlocked());
+    }
+
+    /** Tickets without activity for longer than their status allows, longest idle first. */
+    stale(): StaleTicket[] {
+        return this.tickets()
+            .map((ticket) => ({
+                ticket,
+                idleMinutes: (Date.now() - Date.parse(ticket.meta.updatedAt)) / 60_000,
+            }))
+            .filter(({ ticket, idleMinutes }) => idleMinutes > (this.status(ticket.status).staleAfterMinutes ?? Infinity))
+            // blocked tickets are waiting on purpose
+            .filter(({ ticket }) => ! ticket.isBlocked())
+            .sort((a, b) => b.idleMinutes - a.idleMinutes);
+    }
+
+    /**
+     * Makes the links match each ticket's meta, e.g. after a crash halfway through a move.
+     * Returns the IDs of the tickets whose links were wrong.
+     */
+    repair(): string[] {
+        const tickets = childDirs(this.files.tickets({ board: this.id }));
+        const links = this.statuses().flatMap((status) => childLinks(status.path));
+        const ids = new Set([...tickets, ...links].filter((id) => this.isTicketId(id)));
+
+        return [...ids].filter((id) => withLock(
+            this.files.ticketLock({ board: this.id, ticket: id }),
+            () => this.repairLinks(id)
+        ));
+    }
+
+    private repairLinks(id: string): boolean {
+        const ticket = this.findActive(id);
+        // linked first, so a reader never finds the ticket in no folder at all
+        let repaired = ticket?.link() ?? false;
+
+        for (const status of this.statuses()) {
+            const link = join(status.path, id);
+
+            if (status.id !== ticket?.status && isLink(link)) {
+                fs.unlinkSync(link);
+                repaired = true;
+            }
+        }
+
+        return repaired;
+    }
+
+    private isTicketId(id: string): boolean {
+        const [prefix, number, ...rest] = id.split('-');
+
+        return prefix === this.prefix && /^[1-9]\d*$/.test(number ?? '') && rest.length === 0;
+    }
+
+    /** Counted rather than scanned for, so archived tickets' numbers aren't reused. */
+    private nextId(): string {
+        const file = this.files.counter({ board: this.id });
+
+        return withLock(this.files.boardLock({ board: this.id }), () => {
+            const last = Number(ignoreMissing(() => fs.readFileSync(file, 'utf8')) ?? 0);
+
+            if (! Number.isSafeInteger(last) || last < 0) {
+                throw new Error(`Invalid ticket counter ${file}`);
+            }
+
+            writeAtomic(file, `${last + 1}\n`);
+
+            return `${this.prefix}-${last + 1}`;
+        });
     }
 }

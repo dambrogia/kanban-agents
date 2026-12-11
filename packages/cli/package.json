@@ -11,6 +11,9 @@
     ],
     "version": "0.0.1",
     "type": "module",
+    "bin": {
+        "kanban": "dist/bin/console.js"
+    },
     "files": [
         "dist"
     ],
@@ -20,15 +23,18 @@
     "scripts": {
         "build": "tsc",
         "watch": "tsc --watch",
-        "typecheck": "tsc --noEmit",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "test": "npm run build && vitest run",
         "console": "node dist/bin/console.js"
     },
     "devDependencies": {
-        "@commander-js/extra-typings": "^15.1.0",
         "@types/node": "^24.19.5",
-        "typescript": "^7.0.2"
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.2"
     },
     "dependencies": {
+        "@commander-js/extra-typings": "^15.1.0",
+        "commander": "^15.1.0",
         "zod": "^4.6.7"
     }
 }
