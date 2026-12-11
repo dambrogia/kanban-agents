@@ -9,8 +9,10 @@ const slug = z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, d
 const id = z.strictObject({ id: slug, label: text });
 
 const status = id.extend({
-    /** Minutes without activity before a ticket here counts as stale. Null means never. */
+    /** Minutes without activity before a waiting ticket here counts as stale. Null means never. */
     staleAfterMinutes: z.number().positive().nullable(),
+    /** The same for a taken ticket here, whose agent probably died. */
+    takenStaleAfterMinutes: z.number().positive().nullable(),
     /** Statuses a ticket can move to from this one, with when to choose each. */
     edges: z.record(z.string(), text),
 });
@@ -18,11 +20,15 @@ const status = id.extend({
 const column = id.extend({
     start: z.exactOptional(z.boolean()),
     end: z.exactOptional(z.boolean()),
+    /** Set to false for columns where tickets mostly sit and wait. Counts when left out. */
+    countsTowardWip: z.exactOptional(z.boolean()),
     statuses: z.record(z.string(), status),
 });
 
 const board = id.extend({
     prefix: z.string().regex(/^[A-Z][A-Z0-9]*$/, 'must be uppercase letters and digits'),
+    /** Most tickets that can be started but not finished. No limit when left out. */
+    wipLimit: z.exactOptional(z.int().positive()),
     columns: z.record(z.string(), column),
 });
 
@@ -81,6 +87,10 @@ function checkColumns(
 
         if (column.start && column.end) {
             issue(path, 'cannot be both the start and the end column');
+        }
+
+        if (column.countsTowardWip !== undefined && (column.start || column.end)) {
+            issue([...path, 'countsTowardWip'], 'is only for columns between the start and the end');
         }
 
         if (column.start && Object.keys(column.statuses).length === 0) {

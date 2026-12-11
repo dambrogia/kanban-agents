@@ -20,12 +20,13 @@ export type TicketCreate = {
     content?: string | undefined;
 };
 
-export type StaleTicket = { ticket: Ticket; idleMinutes: number };
+export type StaleTicket = { ticket: Ticket; idleMinutes: number; limitMinutes: number };
 
 export class Board {
     public readonly id: string;
     public readonly label: string;
     public readonly prefix: string;
+    public readonly wipLimit: number | undefined;
     public readonly files: FileStructure;
 
     private config: BoardConfig;
@@ -61,6 +62,7 @@ export class Board {
         this.id = board.id;
         this.label = board.label;
         this.prefix = board.prefix;
+        this.wipLimit = board.wipLimit;
         this.config = board;
         this.kanban = config;
         this.files = new FileStructure(config.root, config.fileType);
@@ -118,6 +120,47 @@ export class Board {
 
     canMove(from: string, to: string): boolean {
         return Object.hasOwn(this.status(from).edges, this.status(to).id);
+    }
+
+    /** How many tickets are started but not finished, going by the columns that count. */
+    wip(): number {
+        return this.columns()
+            .filter((column) => column.countsTowardWip)
+            .flatMap((column) => column.tickets())
+            .length;
+    }
+
+    /** Only for tickets in the start column: once started, a ticket can always move on. */
+    startsWork(from: string, to: string): boolean {
+        return this.isStart(from) && this.columnOf(to).countsTowardWip;
+    }
+
+    isFull(): boolean {
+        return this.wipLimit !== undefined && this.wip() >= this.wipLimit;
+    }
+
+    /**
+     * IDs of the tickets that started work is waiting on, directly or through other blockers.
+     * They may start despite the WIP limit: otherwise a board full of blocked tickets would never move again.
+     */
+    neededByStartedWork(): Set<string> {
+        const needed = new Set<string>();
+        const waiting = this.allBoards()
+            .flatMap((board) => board.tickets())
+            .filter((ticket) => ! ticket.board.isStart(ticket.status));
+
+        for (let ticket = waiting.pop(); ticket !== undefined; ticket = waiting.pop()) {
+            for (const blocker of ticket.blockers()) {
+                if (blocker.ticket === undefined || ! blocker.blocking || needed.has(blocker.ticket)) {
+                    continue;
+                }
+
+                needed.add(blocker.ticket);
+                waiting.push(...[this.findAnywhere(blocker.ticket)].filter((found) => found !== undefined));
+            }
+        }
+
+        return needed;
     }
 
     createTicket(args: TicketCreate): Ticket {
@@ -227,10 +270,20 @@ export class Board {
     /** Tickets that are waiting for someone to work on them, next one first. */
     queue(statuses: string[] = []): Ticket[] {
         const wanted = statuses.map((id) => this.status(id).id);
+        const full = this.isFull();
+        const needed = full ? this.neededByStartedWork() : new Set<string>();
 
         return this.tickets()
             .filter((ticket) => wanted.length === 0 || wanted.includes(ticket.status))
-            .filter((ticket) => ticket.meta.takenAt === null && ! ticket.isBlocked());
+            .filter((ticket) => ticket.meta.takenAt === null && ! ticket.isBlocked())
+            .filter((ticket) => ! full || needed.has(ticket.id) || ! this.isWaitingToStart(ticket));
+    }
+
+    /** Whether leaving the start column is the only way forward for this ticket. */
+    private isWaitingToStart(ticket: Ticket): boolean {
+        const next = Object.keys(this.status(ticket.status).edges).filter((to) => ! this.isStart(to) && ! this.isEnd(to));
+
+        return next.length > 0 && next.every((to) => this.startsWork(ticket.status, to));
     }
 
     /** Takes the next ticket in the queue, so nobody else gets it. Its status stays the same. */
@@ -254,14 +307,22 @@ export class Board {
         return this.tickets().filter((ticket) => ticket.isBlocked());
     }
 
-    /** Tickets without activity for longer than their status allows, longest idle first. */
+    /**
+     * Tickets without activity for too long, longest idle first. Each status has one limit
+     * for waiting tickets and one for taken tickets.
+     */
     stale(): StaleTicket[] {
         return this.tickets()
-            .map((ticket) => ({
-                ticket,
-                idleMinutes: (Date.now() - Date.parse(ticket.meta.updatedAt)) / 60_000,
-            }))
-            .filter(({ ticket, idleMinutes }) => idleMinutes > (this.status(ticket.status).staleAfterMinutes ?? Infinity))
+            .map((ticket) => {
+                const { staleAfterMinutes, takenStaleAfterMinutes } = this.status(ticket.status);
+
+                return {
+                    ticket,
+                    idleMinutes: (Date.now() - Date.parse(ticket.meta.updatedAt)) / 60_000,
+                    limitMinutes: (ticket.meta.takenAt === null ? staleAfterMinutes : takenStaleAfterMinutes) ?? Infinity,
+                };
+            })
+            .filter(({ idleMinutes, limitMinutes }) => idleMinutes > limitMinutes)
             // blocked tickets are waiting on purpose
             .filter(({ ticket }) => ! ticket.isBlocked())
             .sort((a, b) => b.idleMinutes - a.idleMinutes);

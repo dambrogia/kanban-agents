@@ -1,0 +1,140 @@
+# kanban
+
+Kanban boards for agents, stored as plain files. Each ticket is a folder with a markdown file. Tickets move between statuses, but only along the edges that the config allows.
+
+## Setup
+
+Needs Node 22.12 or later.
+
+```sh
+npm install
+npm run build
+npm link          # makes `kanban` available everywhere
+```
+
+Copy `src/example.config.json` to a `kanban.config.json`, adjust it, and check it with `kanban board list`.
+
+The CLI uses `--config`, then the `KANBAN_CONFIG` variable, then the nearest `kanban.config.json` going up from the current folder. All agents have to share one kanban folder: locks and ticket numbers don't work across copies.
+
+To give agents the skills, link them into a project:
+
+```sh
+mkdir -p <project>/.claude/skills
+ln -s "$PWD/skills/kanban-ticket" "$PWD/skills/kanban-dispatch" <project>/.claude/skills/
+```
+
+`kanban-ticket` is for every agent. `kanban-dispatch` is only for the one that hands out work.
+
+## Config
+
+| Field | |
+|---|---|
+| `root` | Folder for the kanban files. A relative path starts from the config file's folder |
+| `fileType` | Extension of the ticket content, e.g. `md` |
+| `statuses` | Every status ID used on the boards |
+| `boards` | Boards by ID |
+
+**Board**
+
+| Field | |
+|---|---|
+| `id`, `label` | The ID has to match the key. The same goes for columns and statuses |
+| `prefix` | Start of the ticket IDs, e.g. `DEV` for `DEV-12`. Unique across boards |
+| `wipLimit` | Optional. Most tickets that can be started but not finished |
+| `columns` | Columns by ID, in the order of the workflow |
+
+**Column**
+
+| Field | |
+|---|---|
+| `start`, `end` | Exactly one column is the start, and another is the end. New tickets go in the start column, and tickets in the end column are finished |
+| `countsTowardWip` | Optional. Set it to `false` if tickets here shouldn't count toward the board's `wipLimit`, for example while a release is being watched. The start and end columns never count |
+| `statuses` | Statuses by ID. A status can be on several boards, but only once per board |
+
+**Status**
+
+| Field | |
+|---|---|
+| `staleAfterMinutes` | When a ticket that waits here counts as stale. `null` for never |
+| `takenStaleAfterMinutes` | When a taken ticket here counts as stale, because its agent probably died. `null` for never. Make it longer than an agent normally works here without commenting |
+| `edges` | Where a ticket can move to from here. The key is the status, the value tells agents when to choose it |
+
+IDs are lowercase letters, digits and dashes. `src/config.schema.json` describes the format for editors. The rules that span several fields, such as having one start column, are only checked by the CLI.
+
+## Commands
+
+Run `kanban board --help` or `kanban ticket --help` for the full list, and add `--help` to a command for its options.
+
+Output is JSON, except for `board view --table`, `board blocked --table` and `ticket view --content`. Errors go to stderr.
+
+```sh
+kanban board view DEV --table
+kanban ticket new DEV --title "Fix login" --priority 1 --status ready --file spec.md
+kanban board peek DEV -n 3 | jq -r '.[].id'
+```
+
+Use `npm run -s console -- <command>` to run it without linking. Without `-s`, npm adds its own lines to the output.
+
+| Exit code | |
+|---|---|
+| 1 | General, including wrong options |
+| 2 | Move not allowed: no edge, blocked, or the board is at its WIP limit |
+| 3 | Board, column, status or ticket not found |
+| 4 | Invalid or missing config |
+| 5 | Someone else changed the ticket first |
+
+## How it works
+
+**Queue.** `board peek` and `board pop` offer unfinished tickets that aren't taken or blocked. The order is priority (1 first), then closest to the end column, then oldest. While the board is at its WIP limit, tickets that are ready to start are left out.
+
+**WIP limit.** When the board is at its limit, no ticket can leave the start column, except to be dropped. Tickets that were already started can always move, forward or back, so work is never stuck halfway. Blocked tickets count too. A ticket that started work is waiting on can start despite the limit, directly or through other blockers, or a board full of blocked tickets would never move again.
+
+**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. Moving it clears the mark, unless you use `ticket move --take`. So does `ticket release`.
+
+**Assignees.** Names that the board stores but doesn't interpret. A move replaces them with those in `--assign`, or clears them.
+
+**Blockers.** A blocked ticket can only move to the end column. A blocking ticket stops counting once it is in its end column, and the tickets it blocked get a note in their log. Tickets can block each other across boards.
+
+**Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change made through the CLI, including comments. Editing `ticket.md` directly doesn't count. Blocked tickets are never stale.
+
+**Archive.** `board archive` moves finished tickets out of the way, by the date of their last change. They can still be viewed and keep their number, but can't be changed.
+
+## Files
+
+```
+<root>/boards/<board>/
+  tickets/DEV-12/
+    ticket.md                                  the content
+    meta.json                                  title, status, priority and so on
+    log.jsonl                                  moves, comments, blocks and takes
+  columns/<column>/statuses/<status>/DEV-12    link to the ticket
+  archives/2026/12/11/DEV-13/
+  counter                                      last ticket number
+  locks/
+```
+
+`ticket.md` can be edited directly. Change everything else through the CLI, which locks the files. Reading them is always fine, for example to search:
+
+```sh
+grep -ril "login" <root>/boards/*/tickets
+```
+
+If `meta.json` and a link disagree, for example after a crash, `meta.json` is right and `kanban board repair <board>` fixes the link.
+
+## Housekeeping
+
+```cron
+0 3 * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board archive --days=30
+5 3 * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board repair DEV
+```
+
+Cron has a short `PATH`, so you may need the full path to `kanban` and `node`. `board stale` only reports, so let the dispatcher run it: it decides what to do with each ticket.
+
+## Development
+
+```sh
+npm test            # builds first, because some tests run the built CLI
+npm run typecheck   # includes the tests
+```
+
+Set `KANBAN_TEST_DIR` to run the tests on another filesystem.

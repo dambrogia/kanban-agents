@@ -7,6 +7,7 @@
             "id": "development",
             "label": "Development",
             "prefix": "DEV",
+            "wipLimit": 3,
             "columns": {
                 "todo": {
                     "id": "todo",
@@ -17,6 +18,7 @@
                             "id": "backlog",
                             "label": "Backlog",
                             "staleAfterMinutes": null,
+                            "takenStaleAfterMinutes": 60,
                             "edges": {
                                 "ready": "Spec is complete",
                                 "cancelled": "No longer needed"
@@ -26,6 +28,7 @@
                             "id": "ready",
                             "label": "Ready",
                             "staleAfterMinutes": 1440,
+                            "takenStaleAfterMinutes": 60,
                             "edges": {
                                 "backlog": "Spec needs more work",
                                 "in-progress": "Work is starting",
@@ -42,6 +45,7 @@
                             "id": "in-progress",
                             "label": "In Progress",
                             "staleAfterMinutes": 240,
+                            "takenStaleAfterMinutes": 120,
                             "edges": {
                                 "ready": "Work stopped before it was finished",
                                 "in-review": "Work is finished and tested",
@@ -58,6 +62,7 @@
                             "id": "in-review",
                             "label": "In Review",
                             "staleAfterMinutes": 240,
+                            "takenStaleAfterMinutes": 60,
                             "edges": {
                                 "in-progress": "Review failed",
                                 "done": "Review passed",
@@ -75,12 +80,14 @@
                             "id": "done",
                             "label": "Done",
                             "staleAfterMinutes": null,
+                            "takenStaleAfterMinutes": null,
                             "edges": {}
                         },
                         "cancelled": {
                             "id": "cancelled",
                             "label": "Cancelled",
                             "staleAfterMinutes": null,
+                            "takenStaleAfterMinutes": null,
                             "edges": {
                                 "backlog": "Needed after all"
                             }

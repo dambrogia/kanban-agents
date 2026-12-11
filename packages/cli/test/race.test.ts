@@ -43,6 +43,19 @@ describe('several processes at once', { timeout: 30_000 }, () => {
         expect(results.filter((result) => result === null)).toHaveLength(1);
     });
 
+    it('never goes over a WIP limit', async () => {
+        const { board, configFile } = tempBoard();
+        for (let i = 0; i < PROCESSES; i++) {
+            board.createTicket({ title: 'a', priority: 1, status: 'ready' });
+        }
+
+        const results = await race(configFile, 'start');
+
+        expect(results.filter((result) => result === 'started')).toHaveLength(3);
+        expect(results.filter((result) => result === 'WipLimitError')).toHaveLength(PROCESSES - 3);
+        expect(board.wip()).toBe(3);
+    });
+
     it('never forms a loop of blockers', async () => {
         const { board, configFile } = tempBoard();
         for (let i = 0; i < PROCESSES; i++) {

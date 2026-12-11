@@ -1,11 +1,12 @@
 // Runs from dist in its own process:
-// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop | block <process count>
+// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop | start | block <process count>
 import { Board } from '#src/service/board';
 import { config } from '#src/service/config';
 
 const [configFile, startAt, number, action, ...args] = process.argv.slice(2);
 const board = new Board('development', config(configFile));
-const ticket = { move: () => board.ticket(args[0]), block: () => board.ticket(`DEV-${number}`) }[action]?.();
+const own = () => board.ticket(`DEV-${number}`);
+const ticket = { move: () => board.ticket(args[0]), block: own, start: own }[action]?.();
 
 const actions = {
     create: () => Array.from({ length: Number(args[0]) }, () => board.createTicket({ title: 'race', priority: 1 }).id),
@@ -14,6 +15,10 @@ const actions = {
         return 'moved';
     },
     pop: () => board.pop()?.id ?? null,
+    start: () => {
+        ticket.move('in-progress');
+        return 'started';
+    },
     block: () => {
         ticket.block({ ticket: `DEV-${Number(number) % Number(args[0]) + 1}` });
         return 'blocked';

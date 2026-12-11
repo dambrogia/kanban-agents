@@ -15,7 +15,8 @@
         "kanban": "dist/bin/console.js"
     },
     "files": [
-        "dist"
+        "dist",
+        "skills"
     ],
     "imports": {
         "#src/*": "./dist/*.js"

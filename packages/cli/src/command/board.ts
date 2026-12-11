@@ -13,9 +13,15 @@ export function board(configFile: () => string | undefined) {
     const command = new Command('board').description('Look at boards and take work from them. <board> is an ID or a prefix');
 
     command.command('list')
-        .description('List the boards')
+        .description('List the boards, and how much work is in progress on each')
         .action(() => printJson(
-            Board.all(loadConfig(configFile())).map(({ id, prefix, label }) => ({ id, prefix, label }))
+            Board.all(loadConfig(configFile())).map((board) => ({
+                id: board.id,
+                prefix: board.prefix,
+                label: board.label,
+                wip: board.wip(),
+                wipLimit: board.wipLimit ?? null,
+            }))
         ));
 
     command.command('view')
@@ -24,7 +30,8 @@ export function board(configFile: () => string | undefined) {
         .option('--rows <n>', 'most tickets to show per column', positiveInt, 10)
         .option('--table', 'print a table instead')
         .action((id, { rows, table }) => {
-            const columns = find(id).columns().map((column) => ({ column, tickets: inViewOrder(column) }));
+            const board = find(id);
+            const columns = board.columns().map((column) => ({ column, tickets: inViewOrder(column) }));
 
             if (! table) {
                 printJson(columns.map(({ column, tickets }) => ({
@@ -46,6 +53,10 @@ export function board(configFile: () => string | undefined) {
                 columns.map(({ column }) => column.label),
                 Array.from({ length: height }, (_, row) => cells.map((column) => column[row] ?? ''))
             );
+
+            if (board.wipLimit !== undefined) {
+                console.log(`\nWork in progress: ${board.wip()} of ${board.wipLimit}`);
+            }
         });
 
     command.command('statuses')
@@ -63,6 +74,7 @@ export function board(configFile: () => string | undefined) {
                 start: status.column.start,
                 end: status.column.end,
                 staleAfterMinutes: status.staleAfterMinutes,
+                takenStaleAfterMinutes: status.takenStaleAfterMinutes,
                 edges: status.edges,
             })));
         });
@@ -84,19 +96,17 @@ export function board(configFile: () => string | undefined) {
         });
 
     command.command('stale')
-        .description('List tickets that had no activity for longer than their status allows')
+        .description('List tickets that had no activity for too long. With a takenAt, its agent probably died')
         .argument('<board>')
         .action((id) => {
-            const board = find(id);
-
-            printJson(board.stale().map(({ ticket, idleMinutes }) => ({
+            printJson(find(id).stale().map(({ ticket, idleMinutes, limitMinutes }) => ({
                 id: ticket.id,
                 title: ticket.meta.title,
                 status: ticket.status,
                 assignees: ticket.meta.assignees,
                 takenAt: ticket.meta.takenAt,
                 idleMinutes: Math.floor(idleMinutes),
-                staleAfterMinutes: board.status(ticket.status).staleAfterMinutes,
+                limitMinutes,
             })));
         });
 

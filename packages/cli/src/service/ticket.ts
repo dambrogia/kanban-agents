@@ -1,10 +1,10 @@
 import * as fs from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import type { Board } from '#src/service/board';
-import { BlockedError, ConflictError, MoveError, NotFoundError } from '#src/service/errors';
+import { BlockedError, ConflictError, MoveError, NotFoundError, WipLimitError } from '#src/service/errors';
 import { ignoreMissing, isLink, writeAtomic } from '#src/service/file-structure';
 import { withLock } from '#src/service/lock';
-import { appendLog, readLog, type LogEntry, type LogEvent } from '#src/service/ticket-log';
+import { appendLog, checkLogEvent, readLog, type LogEntry, type LogEvent } from '#src/service/ticket-log';
 import { readMeta, validateMeta, writeMeta, type Blocker, type TicketMeta } from '#src/service/ticket-meta';
 
 export type TicketUpdate = {
@@ -102,11 +102,23 @@ export class Ticket {
     /** The statuses this ticket can move to right now, with when to choose each. */
     edges(): Record<string, string> {
         const blocked = this.isBlocked();
+        const full = this.fullEdges();
 
         return Object.fromEntries(
             Object.entries(this.board.status(this.status).edges)
-                .filter(([to]) => ! blocked || this.board.isEnd(to))
+                .filter(([to]) => (! blocked || this.board.isEnd(to)) && ! full.includes(to))
         );
+    }
+
+    /** The statuses this ticket could move to if the board wasn't at its WIP limit. */
+    fullEdges(): string[] {
+        const edges = Object.keys(this.board.status(this.status).edges).filter((to) => this.board.startsWork(this.status, to));
+
+        if (edges.length === 0 || ! this.board.isFull() || this.board.neededByStartedWork().has(this.id)) {
+            return [];
+        }
+
+        return edges;
     }
 
     blockers(): BlockerState[] {
@@ -131,7 +143,21 @@ export class Ticket {
 
     move(to: string, options: MoveOptions = {}): void {
         const from = this.status;
+        const limited = this.board.wipLimit !== undefined && this.board.startsWork(from, to);
+        const write = () => this.writeMove(from, to, options);
 
+        if (limited) {
+            withLock(this.board.files.wipLock(this.args), write);
+        } else {
+            write();
+        }
+
+        if (this.isFinished() && ! this.board.isEnd(from)) {
+            this.tellBlocked(options.comment);
+        }
+    }
+
+    private writeMove(from: string, to: string, options: MoveOptions): void {
         this.write(() => {
             if (! this.board.canMove(from, to)) {
                 throw new MoveError(this.id, from, to, Object.keys(this.edges()));
@@ -140,6 +166,12 @@ export class Ticket {
             // a blocked ticket can still be dropped
             if (this.isBlocked() && ! this.board.isEnd(to)) {
                 throw new BlockedError(`${this.id} is blocked by ${describeBlockers(this.blockers())}`);
+            }
+
+            if (this.fullEdges().includes(to)) {
+                throw new WipLimitError(
+                    `${this.id} can't start yet: board ${this.board.id} is at its limit of ${this.board.wipLimit} unfinished tickets`
+                );
             }
 
             return {
@@ -151,10 +183,6 @@ export class Ticket {
                 log: { type: 'move', from, to, author: options.author, comment: options.comment },
             };
         });
-
-        if (this.isFinished() && ! this.board.isEnd(from)) {
-            this.tellBlocked(options.comment);
-        }
     }
 
     update({ content, ...fields }: TicketUpdate): void {
@@ -328,7 +356,10 @@ export class Ticket {
 
             const { changes, content, log } = fn(latest);
             const at = new Date().toISOString();
-            // checked up front so a bad field doesn't leave only the content written
+            // checked up front so a bad field doesn't leave only part of it written
+            if (log !== undefined) {
+                checkLogEvent(log);
+            }
             const updated = validateMeta({ ...latest, ...changes, updatedAt: at });
 
             if (content !== undefined) {

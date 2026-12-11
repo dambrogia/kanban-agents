@@ -16,6 +16,11 @@ export class BlockedError extends Error {
     override name = 'BlockedError';
 }
 
+/** The board has too much unfinished work to start the ticket. */
+export class WipLimitError extends Error {
+    override name = 'WipLimitError';
+}
+
 /** Someone else changed the ticket after it was loaded. */
 export class ConflictError extends Error {
     override name = 'ConflictError';
