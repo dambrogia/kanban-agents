@@ -43,6 +43,10 @@ export class FileStructure {
         args.ticket
     );
 
+    /** Takes, moves and releases of every ticket, in one file per UTC day so old ones are easy to clean up. */
+    activity = (args: BoardArgs) => join(this.board(args), 'activity');
+    activityDay = (args: BoardArgs & { at: string }) => join(this.activity(args), `${args.at.slice(0, 10)}.jsonl`);
+
     /** Last ticket number handed out. */
     counter = (args: BoardArgs) => join(this.board(args), 'counter');
 
@@ -57,6 +61,10 @@ export class FileStructure {
 
 export function childDirs(dir: string): string[] {
     return children(dir, (entry) => entry.isDirectory());
+}
+
+export function childFiles(dir: string): string[] {
+    return children(dir, (entry) => entry.isFile());
 }
 
 export function childLinks(dir: string): string[] {

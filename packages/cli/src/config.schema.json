@@ -103,6 +103,20 @@
                     "type": ["number", "null"],
                     "exclusiveMinimum": 0
                 },
+                "queued": {
+                    "description": "Set to false when people do the work in this status, so peek and pop don't offer its tickets to agents. Treated as true when omitted.",
+                    "type": "boolean"
+                },
+                "loopingAfterVisits": {
+                    "description": "How many times a ticket can enter this status before it is reported as looping. The visit that reaches this number counts. Never when omitted.",
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "delayMinutes": {
+                    "description": "Minutes that a ticket stays out of the queue after it enters this status, unless --delay-minutes says otherwise. Not allowed in the end column.",
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
                 "edges": {
                     "description": "Statuses a ticket can move to from this one. Each key is a status ID, each value says when to choose it.",
                     "type": "object",

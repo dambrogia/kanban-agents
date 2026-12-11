@@ -41,6 +41,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
         // one process too many, so exactly one comes back empty
         expect(new Set(results).size).toBe(PROCESSES);
         expect(results.filter((result) => result === null)).toHaveLength(1);
+        expect(board.activity().filter((entry) => entry.pulled)).toHaveLength(PROCESSES - 1);
     });
 
     it('never goes over a WIP limit', async () => {

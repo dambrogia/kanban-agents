@@ -46,6 +46,7 @@
                             "label": "In Progress",
                             "staleAfterMinutes": 240,
                             "takenStaleAfterMinutes": 120,
+                            "loopingAfterVisits": 3,
                             "edges": {
                                 "ready": "Work stopped before it was finished",
                                 "in-review": "Work is finished and tested",

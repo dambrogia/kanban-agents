@@ -10,6 +10,7 @@ export function summary(ticket: Ticket) {
         ...ticket.meta,
         column: ticket.board.columnOf(ticket.status).id,
         blocked: ticket.isBlocked(),
+        looping: ticket.isLooping(),
         archived: ticket.archived,
         path: ticket.contentPath,
     };

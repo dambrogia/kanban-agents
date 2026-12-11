@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import { join } from 'node:path';
+import { readActivity, type Activity } from '#src/service/activity';
 import { Column } from '#src/service/column';
 import type { BoardConfig, KanbanConfig } from '#src/service/config';
 import { ConflictError, NotFoundError } from '#src/service/errors';
@@ -7,7 +8,7 @@ import { childDirs, childLinks, FileStructure, ignoreMissing, isLink, writeAtomi
 import { withLock } from '#src/service/lock';
 import type { Status } from '#src/service/status';
 import { Ticket } from '#src/service/ticket';
-import { readMeta, validateMeta, writeMeta } from '#src/service/ticket-meta';
+import { minutesFromNow, readMeta, validateMeta, writeMeta } from '#src/service/ticket-meta';
 
 export type TicketCreate = {
     title: string;
@@ -17,7 +18,18 @@ export type TicketCreate = {
     status?: string | undefined;
     tags?: string[] | undefined;
     assignees?: string[] | undefined;
+    /** Keeps it out of the queue for this long. The default comes from the status. */
+    delayMinutes?: number | undefined;
     content?: string | undefined;
+};
+
+export type HealthOptions = {
+    /** How far back to look. Longer than the time between two pulls, or it fails in between. */
+    minutes: number;
+    /** Tickets that should be pulled in that time, if any were waiting. */
+    minPulled: number;
+    /** With this many tickets taken, the board counts as busy even without new pulls. */
+    minTaken?: number | undefined;
 };
 
 export type StaleTicket = { ticket: Ticket; idleMinutes: number; limitMinutes: number };
@@ -179,6 +191,7 @@ export class Board {
             tags: args.tags ?? [],
             assignees: args.assignees ?? [],
             takenAt: null,
+            waitUntil: minutesFromNow(args.delayMinutes ?? this.status(status).delayMinutes),
             blockedBy: [],
             createdAt: at,
             updatedAt: at,
@@ -275,7 +288,8 @@ export class Board {
 
         return this.tickets()
             .filter((ticket) => wanted.length === 0 || wanted.includes(ticket.status))
-            .filter((ticket) => ticket.meta.takenAt === null && ! ticket.isBlocked())
+            .filter((ticket) => this.status(ticket.status).queued)
+            .filter((ticket) => ticket.meta.takenAt === null && ! ticket.isDelayed() && ! ticket.isBlocked())
             .filter((ticket) => ! full || needed.has(ticket.id) || ! this.isWaitingToStart(ticket));
     }
 
@@ -318,7 +332,7 @@ export class Board {
 
                 return {
                     ticket,
-                    idleMinutes: (Date.now() - Date.parse(ticket.meta.updatedAt)) / 60_000,
+                    idleMinutes: (Date.now() - ticket.idleSince()) / 60_000,
                     limitMinutes: (ticket.meta.takenAt === null ? staleAfterMinutes : takenStaleAfterMinutes) ?? Infinity,
                 };
             })
@@ -326,6 +340,64 @@ export class Board {
             // blocked tickets are waiting on purpose
             .filter(({ ticket }) => ! ticket.isBlocked())
             .sort((a, b) => b.idleMinutes - a.idleMinutes);
+    }
+
+    /** Takes, moves and releases on this board, oldest first. */
+    activity(options: { since?: Date | undefined; last?: number | undefined } = {}): Activity[] {
+        return readActivity(this.files.activity({ board: this.id }), options);
+    }
+
+    /** Whether work gets done, with the numbers behind it. */
+    health({ minutes, minPulled, minTaken }: HealthOptions) {
+        const since = new Date(Date.now() - minutes * 60_000);
+        const tickets = this.tickets();
+        const queue = this.queue();
+        const activity = this.activity({ since });
+        const stale = this.stale().map(({ ticket }) => ticket.id);
+        const looping = tickets.filter((ticket) => ticket.isLooping()).map((ticket) => ticket.id);
+
+        const taken = tickets.filter((ticket) => ticket.meta.takenAt !== null).length;
+        const blocked = tickets.filter((ticket) => ticket.isBlocked()).length;
+        const delayed = tickets.filter((ticket) => ticket.isDelayed()).length;
+        const withPeople = tickets.filter((ticket) => ! this.status(ticket.status).queued && ! ticket.isBlocked()).length;
+        const pulled = activity.filter((entry) => entry.pulled).length;
+        const moved = activity.filter((entry) => entry.type === 'move').length;
+
+        // a ticket that only just arrived can't have been pulled yet
+        const waiting = queue.filter((ticket) => ticket.idleSince() <= since.getTime()).length;
+        const busy = minTaken !== undefined && taken >= minTaken;
+        const problems: string[] = [];
+
+        if (waiting > 0 && pulled < minPulled && ! busy) {
+            problems.push(`pulled ${pulled} of at least ${minPulled} in ${minutes} minutes, while ${waiting} waited in the queue all that time`);
+        }
+
+        if (tickets.length > 0 && queue.length + taken + delayed + withPeople === 0) {
+            problems.push(`stuck: none of the ${tickets.length} unfinished tickets can be worked on, ${blocked} are blocked`);
+        }
+
+        if (stale.length > 0) {
+            problems.push(`stale: ${stale.join(', ')}`);
+        }
+
+        if (looping.length > 0) {
+            problems.push(`looping: ${looping.join(', ')}`);
+        }
+
+        return {
+            healthy: problems.length === 0,
+            problems,
+            minutes,
+            pulled,
+            moved,
+            queue: queue.length,
+            taken,
+            delayed,
+            blocked,
+            withPeople,
+            stale,
+            looping,
+        };
     }
 
     /**

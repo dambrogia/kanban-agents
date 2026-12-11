@@ -23,6 +23,8 @@ const ticketMeta = z.strictObject({
     assignees: z.array(z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes')),
     /** Set while someone works on it in its current status, which keeps it out of the queue. */
     takenAt: date.nullable(),
+    /** Keeps the ticket out of the queue until then. Tickets from before this field existed don't have it. */
+    waitUntil: date.nullable().default(null),
     blockedBy: z.array(blocker),
     createdAt: date,
     updatedAt: date,
@@ -30,6 +32,10 @@ const ticketMeta = z.strictObject({
 
 export type Blocker = z.infer<typeof blocker>;
 export type TicketMeta = z.infer<typeof ticketMeta>;
+
+export function minutesFromNow(minutes: number | undefined): string | null {
+    return minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
+}
 
 /** Returns undefined when there is no such ticket. */
 export function readMeta(file: string): TicketMeta | undefined {

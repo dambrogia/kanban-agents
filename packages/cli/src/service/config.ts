@@ -13,6 +13,12 @@ const status = id.extend({
     staleAfterMinutes: z.number().positive().nullable(),
     /** The same for a taken ticket here, whose agent probably died. */
     takenStaleAfterMinutes: z.number().positive().nullable(),
+    /** Set to false for statuses where people do the work, so agents don't get these tickets. */
+    queued: z.exactOptional(z.boolean()),
+    /** Tickets that enter this status this many times are going in circles. */
+    loopingAfterVisits: z.exactOptional(z.int().positive()),
+    /** Keeps tickets out of the queue for this long after they enter this status. */
+    delayMinutes: z.exactOptional(z.number().positive()),
     /** Statuses a ticket can move to from this one, with when to choose each. */
     edges: z.record(z.string(), text),
 });
@@ -106,6 +112,10 @@ function checkColumns(
 
             if (! declared.includes(statusKey)) {
                 issue(statusPath, 'is missing from the top-level statuses list');
+            }
+
+            if (column.end && status.delayMinutes !== undefined) {
+                issue([...statusPath, 'delayMinutes'], 'is not for the end column, where nothing is left to do');
             }
 
             // edges only name a status, so it has to point to one column on the board

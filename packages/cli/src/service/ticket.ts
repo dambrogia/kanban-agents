@@ -1,17 +1,20 @@
 import * as fs from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import type { Board } from '#src/service/board';
+import { appendActivity } from '#src/service/activity';
 import { BlockedError, ConflictError, MoveError, NotFoundError, WipLimitError } from '#src/service/errors';
 import { ignoreMissing, isLink, writeAtomic } from '#src/service/file-structure';
 import { withLock } from '#src/service/lock';
 import { appendLog, checkLogEvent, readLog, type LogEntry, type LogEvent } from '#src/service/ticket-log';
-import { readMeta, validateMeta, writeMeta, type Blocker, type TicketMeta } from '#src/service/ticket-meta';
+import { minutesFromNow, readMeta, validateMeta, writeMeta, type Blocker, type TicketMeta } from '#src/service/ticket-meta';
 
 export type TicketUpdate = {
     title?: string | undefined;
     priority?: number | undefined;
     tags?: string[] | undefined;
     assignees?: string[] | undefined;
+    /** Keeps it out of the queue for this long from now. Zero ends the wait. */
+    delayMinutes?: number | undefined;
     content?: string | undefined;
 };
 
@@ -22,6 +25,8 @@ export type MoveOptions = {
     assignees?: string[] | undefined;
     /** Work in the new status starts right away, so keep the ticket out of the queue. */
     take?: boolean | undefined;
+    /** Keeps it out of the queue for this long. The default comes from the new status. */
+    delayMinutes?: number | undefined;
 };
 
 export type BlockerState = Blocker & {
@@ -99,6 +104,23 @@ export class Ticket {
         return [created, ...moves.map((move) => move.to)].filter((status) => status === this.status).length;
     }
 
+    /** Whether it keeps coming back to its current status, going by the limit of that status. */
+    isLooping(): boolean {
+        const limit = this.board.status(this.status).loopingAfterVisits;
+
+        return limit !== undefined && this.visits() >= limit;
+    }
+
+    /** Whether it is kept out of the queue until later. */
+    isDelayed(): boolean {
+        return Date.parse(this.current.waitUntil ?? '') > Date.now();
+    }
+
+    /** When the ticket was last active, or became available after a delay. */
+    idleSince(): number {
+        return Math.max(Date.parse(this.current.updatedAt), Date.parse(this.current.waitUntil ?? this.current.updatedAt));
+    }
+
     /** The statuses this ticket can move to right now, with when to choose each. */
     edges(): Record<string, string> {
         const blocked = this.isBlocked();
@@ -146,6 +168,14 @@ export class Ticket {
         const limited = this.board.wipLimit !== undefined && this.board.startsWork(from, to);
         const write = () => this.writeMove(from, to, options);
 
+        if (options.delayMinutes && options.take) {
+            throw new Error(`${this.id} can't be taken and delayed at the same time`);
+        }
+
+        if (options.delayMinutes && this.board.isEnd(to)) {
+            throw new Error(`${this.id} can't be delayed in ${to}, because it is finished there`);
+        }
+
         if (limited) {
             withLock(this.board.files.wipLock(this.args), write);
         } else {
@@ -178,6 +208,9 @@ export class Ticket {
                 changes: {
                     status: to,
                     takenAt: options.take ? new Date().toISOString() : null,
+                    waitUntil: options.take
+                        ? null
+                        : minutesFromNow(options.delayMinutes ?? this.board.status(to).delayMinutes),
                     assignees: options.assignees ?? [],
                 },
                 log: { type: 'move', from, to, author: options.author, comment: options.comment },
@@ -185,9 +218,12 @@ export class Ticket {
         });
     }
 
-    update({ content, ...fields }: TicketUpdate): void {
+    update({ content, delayMinutes, ...fields }: TicketUpdate): void {
         const changes = Object.fromEntries(
-            Object.entries(fields).filter(([, value]) => value !== undefined)
+            Object.entries({
+                ...fields,
+                waitUntil: delayMinutes === undefined ? undefined : minutesFromNow(delayMinutes),
+            }).filter(([, value]) => value !== undefined)
         );
 
         this.write(() => ({ changes, content }));
@@ -206,6 +242,10 @@ export class Ticket {
 
             if (this.isBlocked()) {
                 throw new ConflictError(`${this.id} is blocked by ${describeBlockers(this.blockers())}`);
+            }
+
+            if (this.isDelayed()) {
+                throw new ConflictError(`${this.id} has to wait until ${latest.waitUntil}`);
             }
 
             return { changes: { takenAt: new Date().toISOString() }, log: { type: 'take' } };
@@ -376,6 +416,18 @@ export class Ticket {
 
             if (log !== undefined) {
                 appendLog(files.log(this.path), { at, ...log });
+            }
+
+            if (log?.type === 'take' || log?.type === 'move' || log?.type === 'release') {
+                appendActivity(files.activityDay({ ...this.args, at }), {
+                    at,
+                    ticket: this.id,
+                    type: log.type,
+                    from: latest.status,
+                    to: updated.status,
+                    pulled: latest.takenAt === null && updated.takenAt !== null,
+                    author: log.author,
+                });
             }
         });
     }

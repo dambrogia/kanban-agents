@@ -1,6 +1,6 @@
 import { Command } from '@commander-js/extra-typings';
 import { loadConfig } from '#src/command/hooks';
-import { csv, positiveInt, readContent } from '#src/command/options';
+import { csv, positiveInt, readContent, wholeNumber } from '#src/command/options';
 import { printJson, summary } from '#src/command/output';
 import { Board } from '#src/service/board';
 import { ConflictError } from '#src/service/errors';
@@ -17,6 +17,7 @@ export function ticket(configFile: () => string | undefined) {
         .option('--status <id>', 'a status in the start column (default: the first one)')
         .option('--tags <tags>', 'separated by commas', csv)
         .option('--assign <names>', 'who to give it to, separated by commas', csv)
+        .option('--delay-minutes <n>', 'keep it out of the queue for this long (default: set by the status)', wholeNumber)
         .option('--file <path>', 'markdown for the ticket, "-" for stdin')
         .action((id, { assign, file, ...fields }) => printJson(summary(
             Board.find(id, loadConfig(configFile()))
@@ -48,7 +49,9 @@ export function ticket(configFile: () => string | undefined) {
                 id: ticket.id,
                 current: ticket.status,
                 visits: ticket.visits(),
+                looping: ticket.isLooping(),
                 takenAt: ticket.meta.takenAt,
+                waitUntil: ticket.meta.waitUntil,
                 blocked: ticket.isBlocked(),
                 blockedBy: ticket.blockers(),
                 edges: ticket.edges(),
@@ -63,16 +66,17 @@ export function ticket(configFile: () => string | undefined) {
         .option('--from <status>', 'fail if the ticket is no longer in this status')
         .option('--assign <names>', 'who to give it to next, separated by commas (default: nobody)', csv)
         .option('--take', 'work on it starts right away, so keep it out of the queue')
+        .option('--delay-minutes <n>', 'keep it out of the queue for this long (default: set by the status)', wholeNumber)
         .option('--comment <text>', 'why it moved')
         .option('--author <name>')
-        .action((id, to, { from, assign, take, comment, author }) => {
+        .action((id, to, { from, assign, ...options }) => {
             const ticket = find(id);
 
             if (from !== undefined && from !== ticket.status) {
                 throw new ConflictError(`${id}: expected status ${from}, but it is now ${ticket.status}`);
             }
 
-            ticket.move(to, { assignees: assign, take, comment, author });
+            ticket.move(to, { ...options, assignees: assign });
             printJson(summary(ticket));
         });
 
@@ -83,6 +87,7 @@ export function ticket(configFile: () => string | undefined) {
         .option('--priority <n>', '1 comes first', positiveInt)
         .option('--tags <tags>', 'separated by commas', csv)
         .option('--assign <names>', 'separated by commas', csv)
+        .option('--delay-minutes <n>', 'keep it out of the queue for this long from now, 0 to stop waiting', wholeNumber)
         .option('--file <path>', 'new markdown for the ticket, "-" for stdin')
         .action((id, { assign, file, ...fields }) => {
             const ticket = find(id);

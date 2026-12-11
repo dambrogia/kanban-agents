@@ -1,6 +1,6 @@
 import { Command } from '@commander-js/extra-typings';
 import { loadConfig } from '#src/command/hooks';
-import { csv, positiveInt } from '#src/command/options';
+import { csv, positiveInt, wholeNumber } from '#src/command/options';
 import { printJson, printTable, summary } from '#src/command/output';
 import { Board } from '#src/service/board';
 import type { Column } from '#src/service/column';
@@ -75,6 +75,9 @@ export function board(configFile: () => string | undefined) {
                 end: status.column.end,
                 staleAfterMinutes: status.staleAfterMinutes,
                 takenStaleAfterMinutes: status.takenStaleAfterMinutes,
+                queued: status.queued,
+                loopingAfterVisits: status.loopingAfterVisits ?? null,
+                delayMinutes: status.delayMinutes ?? null,
                 edges: status.edges,
             })));
         });
@@ -108,6 +111,31 @@ export function board(configFile: () => string | undefined) {
                 idleMinutes: Math.floor(idleMinutes),
                 limitMinutes,
             })));
+        });
+
+    command.command('activity')
+        .description('Show the latest takes, moves and releases on the board, newest last')
+        .argument('<board>')
+        .option('-n, --count <n>', 'how many', positiveInt, 20)
+        .option('--minutes <n>', 'only from the last n minutes', positiveInt)
+        .action((id, { count, minutes }) => printJson(find(id).activity({
+            last: count,
+            since: minutes === undefined ? undefined : new Date(Date.now() - minutes * 60_000),
+        })));
+
+    command.command('health')
+        .description('Check that work gets done. Exits with code 6 if there is a problem')
+        .argument('<board>')
+        .option('--minutes <n>', 'how far back to look, longer than the time between two pulls', positiveInt, 60)
+        .option('--min-pulled <n>', 'tickets that should be pulled in that time, if any were waiting', wholeNumber, 1)
+        .option('--min-taken <n>', 'with this many tickets taken, the board is busy enough without new pulls', positiveInt)
+        .action((id, options) => {
+            const health = find(id).health(options);
+            printJson(health);
+
+            if (! health.healthy) {
+                process.exitCode = 6;
+            }
         });
 
     command.command('blocked')
@@ -163,6 +191,7 @@ function cell(ticket: Ticket): string {
     const marks = [
         ticket.status,
         ...(ticket.meta.takenAt === null ? [] : ['taken']),
+        ...(ticket.isDelayed() ? ['delayed'] : []),
         ...(! ticket.isFinished() && ticket.isBlocked() ? ['blocked'] : []),
     ];
 

@@ -128,6 +128,28 @@ describe('cli', () => {
         expect(json('board', 'repair', 'DEV')).toEqual([]);
     });
 
+    it('delays tickets, and reports the activity and health of the board', () => {
+        const { board, run, json } = setup();
+        board.createTicket({ title: 'a', priority: 1, status: 'ready' });
+
+        expect(json('ticket', 'move', 'DEV-1', 'in-progress', '--delay-minutes=15')).toMatchObject({
+            waitUntil: expect.any(String), looping: false,
+        });
+        expect(json('board', 'peek', 'DEV')).toEqual([]);
+        expect(json('board', 'health', 'DEV', '--minutes=30')).toMatchObject({ healthy: true, moved: 1, delayed: 1 });
+        expect(run(['board', 'view', 'DEV', '--table']).out).toContain('DEV-1 a (in-progress, delayed)');
+
+        json('ticket', 'edit', 'DEV-1', '--delay-minutes=0');
+        json('board', 'pop', 'DEV');
+        expect(json('board', 'activity', 'DEV', '-n', '1', '--minutes=5')).toMatchObject([{ ticket: 'DEV-1', type: 'take', pulled: true }]);
+
+        json('ticket', 'release', 'DEV-1');
+        json('ticket', 'block', 'DEV-1', '--reason=x');
+        const unhealthy = run(['board', 'health', 'DEV']);
+        expect(unhealthy.code).toBe(6);
+        expect(JSON.parse(unhealthy.out)).toMatchObject({ healthy: false, problems: [expect.stringContaining('stuck')] });
+    });
+
     it('uses a different exit code for each kind of failure', () => {
         const { board, configFile, run } = setup();
         board.createTicket({ title: 'a', priority: 1, status: 'ready' }).block({ reason: 'x' });
