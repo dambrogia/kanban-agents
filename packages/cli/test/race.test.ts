@@ -76,6 +76,15 @@ describe('several processes at once', { timeout: 30_000 }, () => {
         ]);
     });
 
+    it('keeps every tag when several are added at once', async () => {
+        const { board, configFile } = tempBoard();
+        board.createTicket({ title: 'a', priority: 1 });
+
+        expect(await race(configFile, 'tag')).toEqual(Array(PROCESSES).fill('tagged'));
+        expect(Object.keys(board.ticket('DEV-1').meta.tags).sort())
+            .toEqual(Array.from({ length: PROCESSES }, (_, index) => `p${index + 1}`).sort());
+    });
+
     it('never takes more than the limit', async () => {
         const { board, configFile } = tempBoard();
         for (let i = 0; i < PROCESSES; i++) {

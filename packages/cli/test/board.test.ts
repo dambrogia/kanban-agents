@@ -37,13 +37,13 @@ describe('board', () => {
 describe('creating tickets', () => {
     it('writes the meta, the content and a relative link', () => {
         const { board, dir } = tempBoard();
-        const ticket = board.createTicket({ title: 'First', priority: 2, tags: ['api'], content: '# Hello\n' });
+        const ticket = board.createTicket({ title: 'First', priority: 2, tags: { area: 'api' }, content: '# Hello\n' });
         const root = join(dir, 'kanban/boards/development');
 
         expect(ticket.id).toBe('DEV-1');
         expect(fs.readFileSync(join(root, 'tickets/DEV-1/ticket.md'), 'utf8')).toBe('# Hello\n');
         expect(JSON.parse(fs.readFileSync(join(root, 'tickets/DEV-1/meta.json'), 'utf8'))).toMatchObject({
-            id: 'DEV-1', title: 'First', status: 'backlog', priority: 2, tags: ['api'], keywords: [], assignees: [], takenAt: null, waitUntil: null, blockedBy: [],
+            id: 'DEV-1', title: 'First', status: 'backlog', priority: 2, tags: { area: 'api' }, keywords: [], assignees: [], takenAt: null, waitUntil: null, blockedBy: [],
         });
         expect(fs.readlinkSync(join(root, 'columns/todo/statuses/backlog/DEV-1'))).toBe('../../../../tickets/DEV-1');
         expect(fs.readFileSync(join(root, 'columns/todo/statuses/backlog/DEV-1/ticket.md'), 'utf8')).toBe('# Hello\n');

@@ -9,6 +9,10 @@ const text = z.string().trim().min(1);
 export const keyword = z.string().trim().toLowerCase()
     .regex(/^[a-z0-9][a-z0-9-]*$/, 'must be letters, digits and dashes, such as sign-up');
 
+/** Tag names and values. No separators, so name:value on the command line can't be misread. */
+export const TAG_PART = /^[A-Za-z0-9_-]+$/;
+const tagPart = z.string().regex(TAG_PART, 'must be letters, digits, dashes and underscores');
+
 const blocker = z.strictObject({
     /** Missing when the ticket waits on something that isn't a ticket. The reason says what. */
     ticket: z.string().optional(),
@@ -22,7 +26,8 @@ const ticketMeta = z.strictObject({
     status: z.string(),
     /** Ascending: 1 comes first. */
     priority: z.int().min(1),
-    tags: z.array(text),
+    /** One value per name. Changed one at a time, so agents never overwrite each other's tags. */
+    tags: z.record(tagPart, tagPart),
     /** For finding the ticket. Tickets from before this field existed don't have it. */
     keywords: z.array(keyword).transform((keywords) => [...new Set(keywords)]).default([]),
     /** Who to give the ticket to in its current status. The board doesn't interpret these. */

@@ -147,6 +147,17 @@ A held ticket is also taken, so if its holder dies, it shows up in `board stale`
 
 **Delays.** A ticket with a `waitUntil` stays out of the queue until that time. It comes from `delayMinutes` on the status, or from `--delay-minutes` on `ticket new`, `move` or `edit`, which goes first. The delay counts from the moment the ticket enters the status. The next move ends it, and so does `ticket edit --delay-minutes=0`.
 
+**Editing.** `ticket edit` changes only the options it is given: title, priority, assignees, delay and the markdown. `--assign` replaces the assignees, and `--assign=` clears them.
+
+**Tags.** A ticket has at most one value per tag name, such as `project:dga`. Names and values may only have letters, digits, dashes and underscores. Tags are changed one at a time, so two agents never undo each other's tags:
+
+```sh
+kanban ticket new OPS --title "Deploy" --priority 1 --tag project:dga,env:prod
+kanban ticket tag add OPS-3 --tag needs --value human      # fails if it has a needs tag already, unless --overwrite
+kanban ticket tag remove OPS-3 --tag needs
+kanban board view OPS --tag project:dga                    # only tickets with all of these tags
+```
+
 **Assignees.** Names that the board stores but doesn't interpret. `ticket move` removes them, so name the new ones with `--assign` every time you move a ticket, even if they stay the same.
 
 **Blockers.** A blocked ticket can only move to the end column. A blocking ticket stops counting once it is in its end column, and the tickets it blocked get a note in their log. Tickets can block each other across boards.
@@ -161,7 +172,7 @@ A held ticket is also taken, so if its holder dies, it shows up in `board stale`
 
 A ticket is pulled when it goes from free to taken, by `board pop` or `ticket move --take`. An empty queue is healthy. `board activity DEV -n 20` shows the latest takes, moves and releases.
 
-**Search.** `kanban search -k login -k auth` finds tickets with either keyword on every board, archived or not. Results are grouped by board, newest first, 20 per board unless you give `-n`. `--board=DEV,SUP` limits the boards. Keywords are whole words: `auth` doesn't find `authentication`. They are lowercased, and may only have letters, digits and dashes.
+**Search.** `kanban search -k login -k auth` finds tickets with either keyword on every board, archived or not. Results are grouped by board, newest first, 20 per board unless you give `-n`. `--board=DEV,SUP` limits the boards. Keywords are whole words: `auth` doesn't find `authentication`. They are lowercased, and may only have letters, digits and dashes. `ticket keyword add DEV-12 login,sso` and `ticket keyword remove DEV-12 sso` change them one at a time, like tags.
 
 `kanban search terms sign` lists the keywords that contain `sign`, most used first, so agents can reuse the words that are already there.
 

@@ -12,8 +12,6 @@ import { minutesFromNow, readMeta, validateMeta, writeMeta, type Blocker, type T
 export type TicketUpdate = {
     title?: string | undefined;
     priority?: number | undefined;
-    tags?: string[] | undefined;
-    keywords?: string[] | undefined;
     assignees?: string[] | undefined;
     /** Keeps it out of the queue for this long from now. Zero ends the wait. */
     delayMinutes?: number | undefined;
@@ -298,6 +296,46 @@ export class Ticket {
         );
 
         this.write(() => ({ changes, content }));
+    }
+
+    /** Fails if the ticket already has a tag with this name, unless overwrite is set. */
+    addTag(name: string, value: string, { overwrite = false } = {}): void {
+        this.write((latest) => {
+            if (! overwrite && Object.hasOwn(latest.tags, name)) {
+                throw new ConflictError(`${this.id} already has the tag ${name}:${latest.tags[name]}. Use --overwrite to replace it`);
+            }
+
+            return { changes: { tags: { ...latest.tags, [name]: value } } };
+        }, { anyStatus: true });
+    }
+
+    removeTag(name: string): void {
+        this.write((latest) => {
+            if (! Object.hasOwn(latest.tags, name)) {
+                throw new NotFoundError(`${this.id} has no tag ${name}`);
+            }
+
+            const { [name]: _removed, ...tags } = latest.tags;
+            return { changes: { tags } };
+        }, { anyStatus: true });
+    }
+
+    /** Keywords it has already are kept once. */
+    addKeywords(keywords: string[]): void {
+        this.write((latest) => ({ changes: { keywords: [...latest.keywords, ...keywords] } }), { anyStatus: true });
+    }
+
+    /** Keywords it doesn't have are ignored. */
+    removeKeywords(keywords: string[]): void {
+        const removed = new Set(keywords.map((keyword) => keyword.trim().toLowerCase()));
+        this.write((latest) => ({
+            changes: { keywords: latest.keywords.filter((keyword) => ! removed.has(keyword)) },
+        }), { anyStatus: true });
+    }
+
+    /** True if the ticket has every one of these tags, with the same value. */
+    hasTags(tags: Record<string, string>): boolean {
+        return Object.entries(tags).every(([name, value]) => Object.hasOwn(this.meta.tags, name) && this.meta.tags[name] === value);
     }
 
     comment(author: string, comment: string): void {

@@ -57,7 +57,8 @@ describe('search', () => {
         const { board } = tempBoard();
         const ticket = create(board, 'login');
         create(board, 'login');
-        ticket.update({ keywords: ['auth'] });
+        ticket.removeKeywords(['login']);
+        ticket.addKeywords(['auth']);
         expect([found(board, 'login'), found(board, 'auth')]).toEqual([['DEV-2'], ['DEV-1']]);
 
         const { mtimeMs, ino } = fs.statSync(board.files.searchPartition({ prefix: 'DEV', partition: 1 }));
@@ -65,7 +66,7 @@ describe('search', () => {
         ticket.update({ title: 'b' });
         expect(fs.statSync(board.files.searchPartition({ prefix: 'DEV', partition: 1 }))).toMatchObject({ mtimeMs, ino });
 
-        ticket.update({ keywords: [] });
+        ticket.removeKeywords(['auth']);
         expect(index(board)).toBe('DEV-2,|login|\n');
     });
 
@@ -149,8 +150,9 @@ describe('build', () => {
 
             if (path.endsWith('DEV-3')) {
                 spy.mockRestore();
-                changed.update({ keywords: ['new'] });
-                cleared.update({ keywords: [] });
+                changed.removeKeywords(['old']);
+                changed.addKeywords(['new']);
+                cleared.removeKeywords(['old']);
                 create(board, 'added');
             }
 

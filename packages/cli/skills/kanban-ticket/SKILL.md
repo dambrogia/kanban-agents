@@ -72,10 +72,22 @@ kanban search -k login -k sign-in      # tickets with either one, on every board
 Then create it, reusing existing keywords where they fit. Give it a few: they are how the next agent finds it.
 
 ```sh
-kanban ticket new DEV --title "Fix login" --priority 2 --tags=ui --keywords=login,sso --file spec.md
+kanban ticket new DEV --title "Fix login" --priority 2 --tag area:ui --keywords=login,sso --file spec.md
 ```
 
-Keywords are whole words with only letters, digits and dashes, such as `sign-up`. Change them with `kanban ticket edit DEV-12 --keywords=…`, which replaces all of them.
+Keywords are whole words with only letters, digits and dashes, such as `sign-up`. Tags are `name:value` pairs with letters, digits, dashes and underscores, and a ticket has one value per name.
+
+## Change it
+
+```sh
+kanban ticket edit DEV-12 --title "Fix SSO login" --priority 1   # only what you give changes
+kanban ticket keyword add DEV-12 sso,saml
+kanban ticket keyword remove DEV-12 login
+kanban ticket tag add DEV-12 --tag needs --value human           # fails if it has a needs tag, unless --overwrite
+kanban ticket tag remove DEV-12 --tag needs
+```
+
+Change tags and keywords only with these commands, one at a time. Then you never undo what another agent added.
 
 Priority 1 is the most urgent. `--status` can be any status in the start column: see `kanban board statuses DEV`.
 

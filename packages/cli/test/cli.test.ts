@@ -33,10 +33,10 @@ describe('cli', () => {
     it('takes a ticket from new to done', () => {
         const { run, json } = setup();
         const created = run(
-            ['ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready', '--tags', 'light, ui', '--file', '-'],
+            ['ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready', '--tag', 'size:light, area:ui', '--file', '-'],
             { input: '# Login\n' }
         );
-        expect(JSON.parse(created.out)).toMatchObject({ id: 'DEV-1', status: 'ready', tags: ['light', 'ui'] });
+        expect(JSON.parse(created.out)).toMatchObject({ id: 'DEV-1', status: 'ready', tags: { size: 'light', area: 'ui' } });
 
         expect(json('board', 'peek', 'DEV')).toMatchObject([{ id: 'DEV-1', takenAt: null }]);
         const popped = json('board', 'pop', 'development');
@@ -63,13 +63,73 @@ describe('cli', () => {
     });
 
     it('edits only what it is given, and clears lists with an empty value', () => {
-        const { board, json } = setup();
-        board.createTicket({ title: 'a', priority: 1, tags: ['x'], assignees: ['pm'], content: 'body' });
+        const { board, json, run } = setup();
+        board.createTicket({ title: 'a', priority: 1, tags: { area: 'ui' }, assignees: ['pm'], content: 'body' });
 
-        expect(json('ticket', 'edit', 'DEV-1', '--title', 'b', '--tags=')).toMatchObject({
-            title: 'b', priority: 1, tags: [], assignees: ['pm'],
+        expect(json('ticket', 'edit', 'DEV-1', '--title', 'b')).toMatchObject({
+            title: 'b', priority: 1, tags: { area: 'ui' }, assignees: ['pm'],
         });
+        expect(json('ticket', 'edit', 'DEV-1', '--assign=')).toMatchObject({ title: 'b', assignees: [] });
         expect(board.ticket('DEV-1').content()).toBe('body');
+        expect(run(['ticket', 'edit', 'DEV-1', '--tags=x']).code).toBe(1);
+        expect(run(['ticket', 'edit', 'DEV-1', '--keywords=x']).code).toBe(1);
+    });
+
+    it('adds and removes tags one at a time', () => {
+        const { run, json } = setup();
+        json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--tag', 'project:dga', '--tag=env:prod');
+
+        expect(json('ticket', 'tag', 'add', 'DEV-1', '--tag', 'needs', '--value', 'human').tags)
+            .toEqual({ project: 'dga', env: 'prod', needs: 'human' });
+
+        const again = run(['ticket', 'tag', 'add', 'DEV-1', '--tag', 'project', '--value', 'gs']);
+        expect(again.code).toBe(5);
+        expect(again.err).toContain('already has the tag project:dga');
+        expect(json('ticket', 'tag', 'add', 'DEV-1', '--tag', 'project', '--value', 'gs', '--overwrite').tags.project).toBe('gs');
+
+        expect(json('ticket', 'tag', 'remove', 'DEV-1', '--tag', 'env').tags).toEqual({ project: 'gs', needs: 'human' });
+        expect(run(['ticket', 'tag', 'remove', 'DEV-1', '--tag', 'env']).code).toBe(3);
+        expect(run(['ticket', 'tag', 'remove', 'DEV-1', '--tag', 'constructor']).code).toBe(3);
+
+        for (const bad of [
+            ['ticket', 'tag', 'add', 'DEV-1', '--tag', 'needs'],
+            ['ticket', 'tag', 'add', 'DEV-1', '--value', 'human'],
+            ['ticket', 'tag', 'add', 'DEV-1', '--tag', 'a b', '--value', 'c'],
+            ['ticket', 'tag', 'add', 'DEV-1', '--tag', 'a', '--value', 'b:c'],
+            ['ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--tag', 'needs-human'],
+            ['ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--tag', 'a:b:c'],
+            ['ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--tag', 'a:b,a:c'],
+        ]) {
+            expect(run(bad).code).toBe(1);
+        }
+        // none of the refused tickets were created
+        expect(json('board', 'peek', 'DEV', '-n', '5')).toHaveLength(1);
+    });
+
+    it('adds and removes keywords', () => {
+        const { json } = setup();
+        json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--keywords=login');
+
+        expect(json('ticket', 'keyword', 'add', 'DEV-1', 'Auth, login').keywords).toEqual(['login', 'auth']);
+        expect(json('ticket', 'keyword', 'remove', 'DEV-1', 'LOGIN,nope').keywords).toEqual(['auth']);
+        expect(json('search', '-k', 'auth').DEV.total).toBe(1);
+        expect(json('search', '-k', 'login').DEV.total).toBe(0);
+    });
+
+    it('shows only the tickets with all of the given tags', () => {
+        const { board, json } = setup();
+        board.createTicket({ title: 'a', priority: 1, tags: { project: 'dga', env: 'prod' } });
+        board.createTicket({ title: 'b', priority: 1, tags: { project: 'dga' } });
+        board.createTicket({ title: 'c', priority: 1, tags: { project: 'gs' } });
+
+        const ids = (...tags: string[]) => json('board', 'view', 'DEV', ...tags)
+            .flatMap((column: { tickets: { id: string }[] }) => column.tickets.map((ticket) => ticket.id));
+
+        expect(ids('--tag', 'project:dga')).toEqual(['DEV-1', 'DEV-2']);
+        expect(ids('--tag', 'project:dga,env:prod')).toEqual(['DEV-1']);
+        expect(ids('--tag', 'project:dga', '--tag', 'env:dev')).toEqual([]);
+        expect(json('board', 'view', 'DEV', '--tag', 'project:gs')[0].total).toBe(1);
+        expect(ids()).toHaveLength(3);
     });
 
     it('draws the board', () => {
@@ -155,7 +215,7 @@ describe('cli', () => {
         const { run, json } = setup();
         json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--keywords=Login, auth');
         json('ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--keywords=sign-up');
-        json('ticket', 'edit', 'DEV-2', '--keywords=sign-up,sign-in');
+        json('ticket', 'keyword', 'add', 'DEV-2', 'sign-in');
 
         const { path, ...first } = json('search', '-k', 'LOGIN', '-k', 'nope').DEV.tickets[0];
         expect(first).toEqual({ id: 'DEV-1', title: 'a', status: 'backlog', keywords: ['login', 'auth'], archived: false });

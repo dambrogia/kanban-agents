@@ -1,6 +1,6 @@
 import { Command } from '@commander-js/extra-typings';
 import { loadConfig } from '#src/command/hooks';
-import { csv, positiveInt, readContent, wholeNumber } from '#src/command/options';
+import { csv, positiveInt, readContent, tagPart, tags, wholeNumber } from '#src/command/options';
 import { printJson, summary } from '#src/command/output';
 import { Board } from '#src/service/board';
 import { ConflictError } from '#src/service/errors';
@@ -15,14 +15,14 @@ export function ticket(configFile: () => string | undefined) {
         .requiredOption('--title <title>')
         .requiredOption('--priority <n>', '1 comes first', positiveInt)
         .option('--status <id>', 'a status in the start column (default: the first one)')
-        .option('--tags <tags>', 'separated by commas', csv)
+        .option('--tag <name:value>', 'name:value pairs separated by commas, or repeat the option', tags)
         .option('--keywords <keywords>', 'for finding the ticket, separated by commas', csv)
         .option('--assign <names>', 'who to give it to, separated by commas', csv)
         .option('--delay-minutes <n>', 'keep it out of the queue for this long (default: set by the status)', wholeNumber)
         .option('--file <path>', 'markdown for the ticket, "-" for stdin')
-        .action((id, { assign, file, ...fields }) => printJson(summary(
+        .action((id, { assign, file, tag, ...fields }) => printJson(summary(
             Board.find(id, loadConfig(configFile()))
-                .createTicket({ ...fields, assignees: assign, content: readContent(file) })
+                .createTicket({ ...fields, tags: tag, assignees: assign, content: readContent(file) })
         )));
 
     command.command('view')
@@ -84,18 +84,62 @@ export function ticket(configFile: () => string | undefined) {
         });
 
     command.command('edit')
-        .description('Change a ticket. Lists are replaced, and an empty value clears them')
+        .description('Change a ticket. Only the options given change. Tags and keywords have their own commands')
         .argument('<ticket>')
         .option('--title <title>')
         .option('--priority <n>', '1 comes first', positiveInt)
-        .option('--tags <tags>', 'separated by commas', csv)
-        .option('--keywords <keywords>', 'for finding the ticket, separated by commas', csv)
-        .option('--assign <names>', 'separated by commas', csv)
+        .option('--assign <names>', 'replaces the assignees, separated by commas. An empty value clears them', csv)
         .option('--delay-minutes <n>', 'keep it out of the queue for this long from now, 0 to stop waiting', wholeNumber)
         .option('--file <path>', 'new markdown for the ticket, "-" for stdin')
         .action((id, { assign, file, ...fields }) => {
             const ticket = find(id);
             ticket.update({ ...fields, assignees: assign, content: readContent(file) });
+            printJson(summary(ticket));
+        });
+
+    const tag = command.command('tag').description('Add or remove a tag. A ticket has at most one value per tag name');
+
+    tag.command('add')
+        .description('Add a tag. Fails if the ticket already has one with that name, unless you use --overwrite')
+        .argument('<ticket>')
+        .requiredOption('--tag <name>', 'letters, digits, dashes and underscores', tagPart)
+        .requiredOption('--value <value>', 'letters, digits, dashes and underscores', tagPart)
+        .option('--overwrite', 'replace the value if the tag is there already')
+        .action((id, { tag: name, value, overwrite }) => {
+            const ticket = find(id);
+            ticket.addTag(name, value, { overwrite });
+            printJson(summary(ticket));
+        });
+
+    tag.command('remove')
+        .description('Remove a tag. Fails if the ticket has no tag with that name')
+        .argument('<ticket>')
+        .requiredOption('--tag <name>', 'the name of the tag', tagPart)
+        .action((id, { tag: name }) => {
+            const ticket = find(id);
+            ticket.removeTag(name);
+            printJson(summary(ticket));
+        });
+
+    const keyword = command.command('keyword').description('Add or remove keywords, which are how tickets are found with search');
+
+    keyword.command('add')
+        .description('Add keywords. Ones the ticket has already are kept once')
+        .argument('<ticket>')
+        .argument('<keywords>', 'separated by commas', csv)
+        .action((id, keywords) => {
+            const ticket = find(id);
+            ticket.addKeywords(keywords);
+            printJson(summary(ticket));
+        });
+
+    keyword.command('remove')
+        .description('Remove keywords. Ones the ticket doesn\'t have are ignored')
+        .argument('<ticket>')
+        .argument('<keywords>', 'separated by commas', csv)
+        .action((id, keywords) => {
+            const ticket = find(id);
+            ticket.removeKeywords(keywords);
             printJson(summary(ticket));
         });
 

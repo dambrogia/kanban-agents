@@ -1,5 +1,5 @@
 // Runs from dist in its own process:
-// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop [max taken] | pop-boards <boards,…:max taken> <boards,…:max taken> | start | block <process count> | keywords <count>
+// race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop [max taken] | pop-boards <boards,…:max taken> <boards,…:max taken> | start | block <process count> | keywords <count> | tag
 import { Board } from '#src/service/board';
 import { config } from '#src/service/config';
 import { popFrom } from '#src/service/queue';
@@ -32,10 +32,17 @@ const actions = {
             if (number === '1') {
                 buildIndex(board);
             } else {
-                board.createTicket({ title: 'race', priority: 1, keywords: ['race', 'old'] }).update({ keywords: ['race', `p${number}`] });
+                const created = board.createTicket({ title: 'race', priority: 1, keywords: ['race', 'old'] });
+                created.removeKeywords(['old']);
+                created.addKeywords([`p${number}`]);
             }
         }
         return 'done';
+    },
+    // every process adds its own tag to the same ticket
+    tag: () => {
+        board.ticket('DEV-1').addTag(`p${number}`, 'x');
+        return 'tagged';
     },
     block: () => {
         ticket.block({ ticket: `DEV-${Number(number) % Number(args[0]) + 1}` });

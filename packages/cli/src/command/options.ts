@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { InvalidArgumentError } from '@commander-js/extra-typings';
+import { TAG_PART } from '#src/service/ticket-meta';
 
 /** An empty value gives an empty list, which clears the field. */
 export function csv(value: string): string[] {
@@ -25,4 +26,34 @@ export function wholeNumber(value: string): number {
 /** Stdin has to be asked for with "-": waiting on it by default would hang agents that leave it open. */
 export function readContent(file: string | undefined): string | undefined {
     return file === undefined ? undefined : readFileSync(file === '-' ? 0 : file, 'utf8');
+}
+
+/** A tag name or value on its own. */
+export function tagPart(value: string): string {
+    if (! TAG_PART.test(value)) {
+        throw new InvalidArgumentError('Must be letters, digits, dashes and underscores.');
+    }
+
+    return value;
+}
+
+/** name:value pairs separated by commas. The option can be repeated. */
+export function tags(value: string, previous: Record<string, string> = {}): Record<string, string> {
+    const result = { ...previous };
+
+    for (const pair of csv(value)) {
+        const [name, tagValue, ...rest] = pair.split(':');
+
+        if (rest.length > 0 || ! TAG_PART.test(name ?? '') || ! TAG_PART.test(tagValue ?? '')) {
+            throw new InvalidArgumentError(`"${pair}" must be name:value, each with only letters, digits, dashes and underscores.`);
+        }
+
+        if (Object.hasOwn(result, name!)) {
+            throw new InvalidArgumentError(`The tag ${name} is given twice.`);
+        }
+
+        result[name!] = tagValue!;
+    }
+
+    return result;
 }

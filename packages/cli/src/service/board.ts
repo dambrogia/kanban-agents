@@ -18,7 +18,7 @@ export type TicketCreate = {
     priority: number;
     /** Must be in the start column. Defaults to the first status there. */
     status?: string | undefined;
-    tags?: string[] | undefined;
+    tags?: Record<string, string> | undefined;
     keywords?: string[] | undefined;
     assignees?: string[] | undefined;
     /** Keeps it out of the queue for this long. The default comes from the status. */
@@ -203,7 +203,7 @@ export class Board {
             title: args.title,
             status,
             priority: args.priority,
-            tags: args.tags ?? [],
+            tags: args.tags ?? {},
             keywords: args.keywords ?? [],
             assignees: args.assignees ?? [],
             takenAt: null,

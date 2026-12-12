@@ -1,6 +1,6 @@
 import { Command } from '@commander-js/extra-typings';
 import { loadConfig } from '#src/command/hooks';
-import { csv, positiveInt, wholeNumber } from '#src/command/options';
+import { csv, positiveInt, tags, wholeNumber } from '#src/command/options';
 import { printJson, printTable, summary } from '#src/command/output';
 import { Board } from '#src/service/board';
 import type { Column } from '#src/service/column';
@@ -29,10 +29,14 @@ export function board(configFile: () => string | undefined) {
         .description('Show the tickets in each column')
         .argument('<board>')
         .option('--rows <n>', 'most tickets to show per column', positiveInt, 10)
+        .option('--tag <name:value>', 'only tickets with all of these tags, name:value pairs separated by commas, or repeat the option', tags)
         .option('--table', 'print a table instead')
-        .action((id, { rows, table }) => {
+        .action((id, { rows, tag, table }) => {
             const board = find(id);
-            const columns = board.columns().map((column) => ({ column, tickets: inViewOrder(column) }));
+            const columns = board.columns().map((column) => ({
+                column,
+                tickets: inViewOrder(column).filter((ticket) => tag === undefined || ticket.hasTags(tag)),
+            }));
 
             if (! table) {
                 printJson(columns.map(({ column, tickets }) => ({
