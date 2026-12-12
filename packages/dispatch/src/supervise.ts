@@ -1,6 +1,6 @@
 import type { Config } from '#src/config';
 import { runAgent } from '#src/agent';
-import { addWorktree, branchOf, commitAll, deleteBranch, merge, removeWorktree } from '#src/git';
+import { addWorktree, branchOf, commitAll, deleteBranch, fetch, merge, removeWorktree } from '#src/git';
 import { notify, runHook } from '#src/hooks';
 import { KanbanError } from '#src/errors';
 import { Kanban, type Ticket } from '#src/kanban';
@@ -42,7 +42,11 @@ export async function supervise(config: Config, id: string, runId: string): Prom
         KANBAN_RUN_LOG: log,
     };
 
-    addWorktree(config.repo, worktree, branch, config.baseBranch);
+    if (config.remote !== undefined) {
+        await withLock(paths(config).lock('merge'), () => fetch(config.repo, config.remote!, config.baseBranch));
+    }
+
+    addWorktree(config.repo, worktree, branch, config.baseBranch, config.remote);
 
     const setup = runHook(config, 'setup', worktree, env);
     const result = setup === 0
@@ -68,7 +72,7 @@ export async function supervise(config: Config, id: string, runId: string): Prom
 
     // a rejected run is not merged, but its branch stays until the next run of this ticket resets it
     const merged = after === 0 && setup === 0
-        ? await withLock(paths(config).lock('merge'), () => merge(config.repo, branch, config.baseBranch, `Merge ${branch}: ${ticket.status} (run ${runId})`))
+        ? await withLock(paths(config).lock('merge'), () => merge(config.repo, branch, config.baseBranch, `Merge ${branch}: ${ticket.status} (run ${runId})`, config.remote))
         : undefined;
 
     if (merged !== undefined && ! merged.merged && 'conflicts' in merged) {

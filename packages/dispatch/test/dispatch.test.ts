@@ -1,7 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { classify } from '#src/agent';
+import { loadConfig } from '#src/config';
+import { holder } from '#src/kanban';
 import { paths, readRecord, writeRecord } from '#src/state';
 import { tick } from '#src/tick';
 import { hooks, product } from './support/product.js';
@@ -107,7 +110,7 @@ describe('a run that fails', () => {
 
     it('keeps the merged work but not the move when the move no longer fits', async () => {
         // the board fills up while the run is going: the after hook starts three other tickets
-        const p = product({ groups: [{ boards: ['DEV'], maxTaken: 1 }] });
+        const p = product({ groups: [{ boards: ['DEV'], maxTaken: 1 }], conflicts: { board: 'DEV', status: 'ready' } });
         p.hook('after', 'for t in DEV-2 DEV-3 DEV-4; do kanban ticket move $t in-progress > /dev/null; done');
         for (const priority of [1, 2, 2, 2]) {
             p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', String(priority), '--status', 'ready');
@@ -213,6 +216,80 @@ describe('merge conflicts', () => {
     });
 });
 
+describe('a remote shared with another dispatcher', () => {
+    const pushFromOther = (other: (...args: string[]) => string, otherDir: string, file: string) => {
+        fs.writeFileSync(join(otherDir, file), 'other\n');
+        other('add', file);
+        other('commit', '-qm', `other: ${file}`);
+        other('push', '-q', 'origin', 'main');
+    };
+
+    it('starts runs from the remote and pushes every merge', async () => {
+        const p = product();
+        const { other, otherDir } = p.addRemote();
+        pushFromOther(other, otherDir, 'before.txt');
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+
+        await run(p);
+
+        expect(p.cli('ticket', 'view', 'DEV-1').status).toBe('in-progress');
+        other('pull', '-q', 'origin', 'main');
+        expect(fs.readFileSync(join(otherDir, 'work.txt'), 'utf8')).toBe('done\n');
+        expect(other('log', '--format=%s', '-1').trim()).toMatch(/^Merge kanban\/DEV-1: ready/);
+        expect(p.git('rev-parse', 'main')).toBe(p.git('rev-parse', 'origin/main'));
+    });
+
+    it('merges again on top, when the other dispatcher pushed first', async () => {
+        const p = product();
+        const { other, otherDir } = p.addRemote();
+        // the other dispatcher pushes right before this one does, once
+        const hook = join(p.repo, '.git/hooks/pre-push');
+        fs.writeFileSync(hook, [
+            '#!/bin/sh',
+            `[ -e ${otherDir}/pushed ] && exit 0`,
+            `touch ${otherDir}/pushed`,
+            `cd ${otherDir} && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE`,
+            'echo other > meanwhile.txt && git add meanwhile.txt && git commit -qm meanwhile && git push -q origin main',
+            '',
+        ].join('\n'), { mode: 0o755 });
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+
+        await run(p);
+
+        expect(p.cli('ticket', 'view', 'DEV-1').status).toBe('in-progress');
+        other('pull', '-q', 'origin', 'main');
+        expect(fs.existsSync(join(otherDir, 'work.txt'))).toBe(true);
+        expect(fs.existsSync(join(p.repo, 'meanwhile.txt'))).toBe(true);
+        expect(p.git('rev-parse', 'main')).toBe(p.git('rev-parse', 'origin/main'));
+    });
+
+    it('keeps the work on its branch when it can not push', async () => {
+        const p = product();
+        const { origin } = p.addRemote();
+        fs.writeFileSync(join(p.repo, '.git/hooks/pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        const before = p.git('rev-parse', 'main');
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+
+        await run(p);
+
+        expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'ready', hold: null, pendingMove: null });
+        expect(hooks(p).find((line) => line.startsWith('notify error'))).toMatch(/could not push main to origin after 3 tries/);
+        expect(p.git('rev-parse', 'main')).toBe(before);
+        expect(execFileSync('git', ['rev-parse', 'main'], { cwd: origin, encoding: 'utf8' })).toBe(before);
+        expect(p.git('branch', '--list', 'kanban/DEV-1').trim()).toBe('kanban/DEV-1');
+    });
+});
+
+describe('the config', () => {
+    it('needs the conflicts board to be one this dispatcher runs', () => {
+        const p = product();
+        const settings = JSON.parse(fs.readFileSync(p.config.file, 'utf8'));
+        fs.writeFileSync(p.config.file, JSON.stringify({ ...settings, groups: [{ boards: ['DEV'], maxTaken: 1 }] }));
+
+        expect(() => loadConfig(p.config.file)).toThrow(/conflicts\.board must be one of the boards in groups/);
+    });
+});
+
 describe('the tick', () => {
     it('starts no more runs than a group allows', async () => {
         const p = product({ groups: [{ boards: ['DEV'], maxTaken: 1 }, { boards: ['OPS'], maxTaken: 1 }] });
@@ -228,7 +305,7 @@ describe('the tick', () => {
         const p = product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         p.cli('board', 'pop', 'DEV');
-        p.cli('ticket', 'hold', 'DEV-1', '--by', 'kanban-dispatch:gone');
+        p.cli('ticket', 'hold', 'DEV-1', '--by', holder('gone'));
         writeRecord(p.config, {
             ticket: 'DEV-1', attempts: {}, conflicts: [],
             run: { id: 'gone', pid: 999_999, status: 'ready', worktree: paths(p.config).worktree('DEV-1', 'gone'), startedAt: new Date().toISOString() },

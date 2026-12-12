@@ -15,6 +15,11 @@ const schema = z.strictObject({
     repo: text.default('.'),
     /** The branch that runs start from and merge back into. */
     baseBranch: text.default('main'),
+    /**
+     * The remote that shares the base branch with other dispatchers, such as origin. Runs start from its base
+     * branch, and every merge is pushed to it. Without it, merges stay in the main checkout.
+     */
+    remote: text.optional(),
     /** Run records, logs and worktrees. Keep it out of git. */
     stateDir: text.default('.kanban-dispatch'),
     /** Each group pops from its boards, up to its own limit. Don't put a board in two groups. */
@@ -48,7 +53,10 @@ const schema = z.strictObject({
     retryDelayMinutes: minutes.default(10),
     /** How long the queue pauses after a usage limit or an expired login. */
     backoffMinutes: minutes.default(60),
-});
+}).refine(
+    (config) => config.groups.some((group) => group.boards.includes(config.conflicts.board)),
+    { message: 'conflicts.board must be one of the boards in groups: the conflict is resolved in this dispatcher\'s checkout', path: ['conflicts', 'board'] },
+);
 
 /** The config with every path made absolute. */
 export type Config = z.infer<typeof schema> & { file: string };

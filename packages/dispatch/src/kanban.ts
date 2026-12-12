@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { userInfo } from 'node:os';
 import type { Config } from '#src/config';
 import { KanbanError } from '#src/errors';
 
@@ -19,8 +20,8 @@ export type Ticket = {
 
 export const AUTHOR = 'kanban-dispatch';
 
-/** Who holds a ticket during a run, so recovery can tell its own holds from anyone else's. */
-export const holder = (run: string) => `${AUTHOR}:${run}`;
+/** Who holds a ticket during a run, so recovery can tell its own holds from anyone else's, and the log shows which user ran it. */
+export const holder = (run: string) => `${AUTHOR}:${userInfo().username}:${run}`;
 
 /** Calls the kanban CLI that the product installed, through its JSON output and exit codes. */
 export class Kanban {

@@ -25,6 +25,11 @@ export type Product = {
     cli: (...args: string[]) => any;
     /** Changes hooks in the config file, which the supervisors read themselves. */
     hook: (name: string, command: string) => void;
+    /**
+     * Shares main through a bare origin, and returns a second clone of it that stands in for the other user's dispatcher.
+     * other() runs git there.
+     */
+    addRemote: () => { origin: string; otherDir: string; other: (...args: string[]) => string };
 };
 
 /**
@@ -77,12 +82,32 @@ export function product(settings: Record<string, unknown> = {}): Product {
         env: { ...process.env, KANBAN_CONFIG: config.kanbanConfig },
     }));
 
-    const result: Product = { config, kanban: new Kanban(config), repo, hookLog, prompt, git, cli, hook: (name, command) => {
+    const change = (fn: (settings: any) => void) => {
         const settings = JSON.parse(fs.readFileSync(config.file, 'utf8'));
-        settings.hooks[name] = command;
+        fn(settings);
         fs.writeFileSync(config.file, JSON.stringify(settings, null, 2));
         result.config = loadConfig(config.file);
-    } };
+    };
+
+    const result: Product = {
+        config, kanban: new Kanban(config), repo, hookLog, prompt, git, cli,
+        hook: (name, command) => change((settings) => { settings.hooks[name] = command; }),
+        addRemote: () => {
+            const origin = join(dir, 'origin.git');
+            const otherDir = join(dir, 'other');
+            execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+            git('remote', 'add', 'origin', origin);
+            git('push', '-q', 'origin', 'main');
+            execFileSync('git', ['clone', '-q', origin, otherDir]);
+
+            const other = (...args: string[]) => execFileSync('git', args, { cwd: otherDir, encoding: 'utf8' });
+            other('config', 'user.email', 'other@example.com');
+            other('config', 'user.name', 'other');
+            change((settings) => { settings.remote = 'origin'; });
+
+            return { origin, otherDir, other };
+        },
+    };
 
     return result;
 }

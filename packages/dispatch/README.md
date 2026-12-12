@@ -27,6 +27,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 ```json
 {
     "kanbanConfig": "./kanban.config.json",
+    "remote": "origin",
     "groups": [
         { "boards": ["AB", "DGA"], "maxTaken": 2 },
         { "boards": ["OPS"], "maxTaken": 1 }
@@ -35,7 +36,6 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
     "hooks": {
         "setup": "pnpm install --frozen-lockfile --offline",
         "after": "bin/check-run",
-        "afterMerge": "git push -q",
         "notify": "bin/alert \"$KANBAN_NOTIFY_LEVEL\" dispatch \"$KANBAN_NOTIFY_MESSAGE\""
     },
     "conflicts": { "board": "OPS", "status": "merge-conflict", "priority": 1 }
@@ -47,11 +47,12 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 | `kanbanConfig` | | The board config. Its `root` should be an absolute path, because worktrees don't contain git-ignored files |
 | `repo` | `.` | The main checkout. It has to stay on `baseBranch` |
 | `baseBranch` | `main` | Runs start from it and merge back into it |
+| `remote` | none | Shares the base branch with other dispatchers, such as one per user, each with its own clone. Runs start from the remote's base branch, and every merge is pushed. Without it, merges stay in `repo` |
 | `stateDir` | `.kanban-dispatch` | Run records, logs and worktrees |
 | `groups` | | Boards that share a limit of taken tickets. **Don't put a board in two groups**: see `kanban board pop --help` |
 | `workflows` | | The prompt folder per board prefix |
 | `hooks` | none | See below |
-| `conflicts` | | Where merge conflicts are filed as tickets |
+| `conflicts` | | Where merge conflicts are filed as tickets. The board has to be in `groups`, because the conflict is resolved in this dispatcher's checkout |
 | `runner` | `claude -p --output-format json --permission-mode bypassPermissions` | `{ "command": …, "args": […] }`. The prompt goes in on stdin |
 | `timeoutMinutes` | 45 | Unless the prompt sets its own |
 | `heartbeatMinutes` | 15 | How often a run sends a heartbeat to its ticket, so it doesn't look stale |
@@ -79,9 +80,9 @@ A ticket in a status without a prompt is blocked, with the path that was expecte
 ## A run
 
 1. `tick` recovers runs whose supervisor died, then pops tickets until each group is at its limit. It holds each one (`kanban ticket hold`) and starts a supervisor for it in the background.
-2. The supervisor creates a worktree on `kanban/<ticket>` from the base branch, and runs the `setup` hook in it.
+2. The supervisor creates a worktree on `kanban/<ticket>` from the base branch, after fetching it from `remote` if there is one, and runs the `setup` hook in it.
 3. It runs the agent, with a timeout for the whole process group, and sends `kanban ticket heartbeat` every `heartbeatMinutes`. Because the ticket is held, the agent's `kanban ticket move` is checked but only recorded: the ticket stays in its status, and taken.
-4. It runs the `after` hook in the worktree, commits whatever is left, and merges the branch into the base branch, one merge at a time. Then it runs `afterMerge` in the main checkout, and removes the worktree.
+4. It runs the `after` hook in the worktree, commits whatever is left, and merges the branch into the base branch, one merge at a time. With `remote`, it first brings the base branch up to date, and pushes after the merge. If another dispatcher pushed in between, it undoes its merge and does it again on top, up to 3 times before it counts as a failed merge. Then it runs `afterMerge` in the main checkout, and removes the worktree.
 5. It ends the hold:
    - **The work is merged and the agent moved the ticket:** `commit` applies the move. If the move no longer fits, for example because the board reached its WIP limit meanwhile, the hold is aborted without counting an attempt. The work stays merged.
    - **The agent blocked the ticket:** the hold is aborted, and the block stays.
@@ -103,7 +104,7 @@ Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANB
 |---|---|---|
 | `setup` | In the new worktree, before the agent | Installing dependencies. Failing counts as a failed run |
 | `after` | In the worktree after the agent, with `KANBAN_RUN_EXIT` | Checks, such as reverting changes the run wasn't allowed to make. Failing stops the merge |
-| `afterMerge` | In the main checkout after a merge | Pushing |
+| `afterMerge` | In the main checkout after a merge, and after the push with `remote` | Anything that should follow new work on the base branch |
 | `notify` | When something needs a person, with `KANBAN_NOTIFY_LEVEL` (`info`, `warn`, `error`, `critical`) and `KANBAN_NOTIFY_MESSAGE` | Alerts |
 
 ## Merge conflicts
@@ -116,7 +117,8 @@ Once the conflict ticket is finished, the original ticket runs again in the same
 
 ## Known limits
 
-- **One machine.** Locks and run records are files in `stateDir`, and the board has to be on the same machine.
+- **One machine.** Locks and run records are files in `stateDir`, and the board has to be on the same machine. Several dispatchers, such as one per user, each need their own config, `stateDir` and clone, and `remote` to share their merges.
+- **Holds name the user.** A ticket held by a run shows `kanban-dispatch:<user>:<run>`, and each dispatcher only recovers its own.
 - **A crash between `pop` and `hold`** leaves a ticket taken without a run. `kanban board stale` reports it once `takenStaleAfterMinutes` have passed, and `kanban ticket release` puts it back.
 
 ## Development

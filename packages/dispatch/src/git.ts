@@ -10,9 +10,17 @@ export type MergeResult =
 
 export const branchOf = (ticket: string) => `kanban/${ticket}`;
 
-/** A fresh worktree on the ticket's branch, starting from the base branch. */
-export function addWorktree(repo: string, path: string, branch: string, base: string): void {
-    git(repo, ['worktree', 'add', '-q', '-B', branch, path, base]);
+/** Tries to push before giving up, when another dispatcher keeps pushing first. */
+const PUSH_ATTEMPTS = 3;
+
+/** A fresh worktree on the ticket's branch, starting from the base branch, or from the remote's when there is one. */
+export function addWorktree(repo: string, path: string, branch: string, base: string, remote?: string): void {
+    git(repo, ['worktree', 'add', '-q', '-B', branch, path, remote === undefined ? base : `${remote}/${base}`]);
+}
+
+/** Brings the remote's base branch up to date locally. */
+export function fetch(repo: string, remote: string, base: string): void {
+    git(repo, ['fetch', '-q', remote, base]);
 }
 
 export function removeWorktree(repo: string, path: string): void {
@@ -35,32 +43,69 @@ export function commitAll(dir: string, message: string): boolean {
     return true;
 }
 
-/** Merges the branch into the base branch, in the main checkout. A conflict is aborted, never left half done. */
-export function merge(repo: string, branch: string, base: string, message: string): MergeResult {
+/**
+ * Merges the branch into the base branch, in the main checkout. A conflict is aborted, never left half done.
+ * With a remote, the base branch is brought up to date first and pushed after. If someone else pushed in
+ * between, the merge is undone and done again on top of theirs.
+ */
+export function merge(repo: string, branch: string, base: string, message: string, remote?: string): MergeResult {
     if (current(repo) !== base) {
         throw new Error(`The main checkout ${repo} is on ${current(repo)}, not ${base}`);
     }
 
-    if (git(repo, ['merge-base', '--is-ancestor', branch, base], true).status === 0) {
-        return { merged: false, empty: true };
+    let pushError = '';
+
+    for (let attempt = 1; attempt <= (remote === undefined ? 1 : PUSH_ATTEMPTS); attempt++) {
+        if (remote !== undefined) {
+            const updated = run(repo, ['fetch', '-q', remote, base]) ?? run(repo, ['merge', '--ff-only', '-q', `${remote}/${base}`]);
+
+            if (updated !== undefined) {
+                return { merged: false, error: `${base} could not be updated from ${remote}: ${updated}` };
+            }
+        }
+
+        if (git(repo, ['merge-base', '--is-ancestor', branch, base], true).status === 0) {
+            return { merged: false, empty: true };
+        }
+
+        const before = git(repo, ['rev-parse', 'HEAD']).stdout.trim();
+        const result = git(repo, ['merge', '--no-ff', '-q', '-m', message, branch], true);
+
+        if (result.status !== 0) {
+            const conflicts = git(repo, ['diff', '--name-only', '--diff-filter=U']).stdout.split('\n').filter(Boolean);
+            git(repo, ['merge', '--abort'], true);
+
+            return conflicts.length > 0
+                ? { merged: false, conflicts }
+                : { merged: false, error: (result.stderr || result.stdout).trim() };
+        }
+
+        if (remote === undefined) {
+            return { merged: true };
+        }
+
+        const pushed = run(repo, ['push', '-q', remote, base]);
+
+        if (pushed === undefined) {
+            return { merged: true };
+        }
+
+        // keeps the base branch equal to the remote's, so the next try starts from theirs
+        git(repo, ['reset', '-q', '--keep', before]);
+        pushError = pushed;
     }
 
-    const result = git(repo, ['merge', '--no-ff', '-q', '-m', message, branch], true);
-
-    if (result.status === 0) {
-        return { merged: true };
-    }
-
-    const conflicts = git(repo, ['diff', '--name-only', '--diff-filter=U']).stdout.split('\n').filter(Boolean);
-    git(repo, ['merge', '--abort'], true);
-
-    return conflicts.length > 0
-        ? { merged: false, conflicts }
-        : { merged: false, error: (result.stderr || result.stdout).trim() };
+    return { merged: false, error: `could not push ${base} to ${remote} after ${PUSH_ATTEMPTS} tries: ${pushError}` };
 }
 
 export function deleteBranch(repo: string, branch: string): void {
     git(repo, ['branch', '-q', '-D', branch], true);
+}
+
+/** Undefined if it worked, otherwise what git said. */
+function run(dir: string, args: string[]): string | undefined {
+    const result = git(dir, args, true);
+    return result.status === 0 ? undefined : (result.stderr || result.stdout).trim() || `git ${args[0]} failed`;
 }
 
 function current(repo: string): string {
