@@ -1,0 +1,91 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { onTestFinished } from 'vitest';
+import { loadConfig, type Config } from '#src/config';
+import { Kanban } from '#src/kanban';
+
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const kanbanCli = here('../../node_modules/@dambrogia/kanban-cli');
+
+// the dispatcher and the fake agent both find kanban on the PATH, as they would in a product
+process.env.PATH = `${here('../../node_modules/.bin')}:${process.env.PATH}`;
+
+export type Product = {
+    config: Config;
+    kanban: Kanban;
+    repo: string;
+    hookLog: string;
+    /** Sets what the agent does in a status, as "DO:" lines. */
+    prompt: (column: string, status: string, ...lines: string[]) => void;
+    git: (...args: string[]) => string;
+    /** Runs kanban as a person would, outside the dispatcher. */
+    cli: (...args: string[]) => any;
+    /** Changes hooks in the config file, which the supervisors read themselves. */
+    hook: (name: string, command: string) => void;
+};
+
+/**
+ * A product repo with boards DEV and OPS on the example workflow, prompts per status, hooks that log to a file,
+ * and the fake agent instead of claude.
+ */
+export function product(settings: Record<string, unknown> = {}): Product {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'kanban-dispatch-'));
+    onTestFinished(() => process.env.KEEP_TEST_DIR ? console.log(dir) : fs.rmSync(dir, { recursive: true, force: true }));
+
+    const repo = join(dir, 'repo');
+    const hookLog = join(dir, 'hooks.log');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+
+    fs.mkdirSync(repo);
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'test');
+
+    const board = JSON.parse(fs.readFileSync(join(kanbanCli, 'src/example.config.json'), 'utf8'));
+    board.root = join(dir, 'board');
+    board.boards.ops = { ...board.boards.development, id: 'ops', prefix: 'OPS' };
+    fs.writeFileSync(join(repo, 'kanban.config.json'), JSON.stringify(board, null, 2));
+    fs.writeFileSync(join(repo, '.gitignore'), '.kanban-dispatch/\n');
+    fs.writeFileSync(join(repo, 'shared.txt'), 'base\n');
+
+    const prompt = (column: string, status: string, ...lines: string[]) => {
+        fs.mkdirSync(join(repo, 'workflow', column), { recursive: true });
+        fs.writeFileSync(join(repo, 'workflow', column, `${status}.md`), [`Ticket {{TICKET}} on {{BOARD}} in {{STATUS}}.`, ...lines, ''].join('\n'));
+    };
+    prompt('todo', 'ready', 'DO: write work.txt done', 'DO: move in-progress');
+
+    const log = (name: string) => `echo "${name} $KANBAN_TICKET $KANBAN_STATUS \${KANBAN_RUN_EXIT:-}" >> ${hookLog}`;
+    fs.writeFileSync(join(repo, 'kanban-dispatch.json'), JSON.stringify({
+        kanbanConfig: './kanban.config.json',
+        groups: [{ boards: ['DEV', 'OPS'], maxTaken: 2 }],
+        workflows: { DEV: './workflow', OPS: './workflow' },
+        hooks: { setup: log('setup'), after: log('after'), afterMerge: log('afterMerge'), notify: `echo "notify $KANBAN_NOTIFY_LEVEL $KANBAN_NOTIFY_MESSAGE" >> ${hookLog}` },
+        conflicts: { board: 'OPS', status: 'ready' },
+        runner: { command: process.execPath, args: [here('./fake-claude.mjs')] },
+        ...settings,
+    }, null, 2));
+
+    git('add', '-A');
+    git('commit', '-q', '-m', 'start');
+
+    const config = loadConfig(join(repo, 'kanban-dispatch.json'));
+    const cli = (...args: string[]) => JSON.parse(execFileSync('kanban', args, {
+        encoding: 'utf8',
+        env: { ...process.env, KANBAN_CONFIG: config.kanbanConfig },
+    }));
+
+    const result: Product = { config, kanban: new Kanban(config), repo, hookLog, prompt, git, cli, hook: (name, command) => {
+        const settings = JSON.parse(fs.readFileSync(config.file, 'utf8'));
+        settings.hooks[name] = command;
+        fs.writeFileSync(config.file, JSON.stringify(settings, null, 2));
+        result.config = loadConfig(config.file);
+    } };
+
+    return result;
+}
+
+export const hooks = (product: Product) =>
+    fs.existsSync(product.hookLog) ? fs.readFileSync(product.hookLog, 'utf8').trim().split('\n').map((line) => line.trim()) : [];

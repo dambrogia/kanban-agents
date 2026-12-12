@@ -1,0 +1,92 @@
+import { spawnSync } from 'node:child_process';
+import type { Config } from '#src/config';
+import { KanbanError } from '#src/errors';
+
+/** What kanban-cli prints for a ticket. Only the fields the dispatcher uses. */
+export type Ticket = {
+    id: string;
+    title: string;
+    status: string;
+    column: string;
+    priority: number;
+    takenAt: string | null;
+    hold: { by: string; at: string } | null;
+    /** The agent's move, recorded while the dispatcher holds the ticket. */
+    pendingMove: { to: string } | null;
+    blocked: boolean;
+    path: string;
+};
+
+export const AUTHOR = 'kanban-dispatch';
+
+/** Who holds a ticket during a run, so recovery can tell its own holds from anyone else's. */
+export const holder = (run: string) => `${AUTHOR}:${run}`;
+
+/** Calls the kanban CLI that the product installed, through its JSON output and exit codes. */
+export class Kanban {
+    constructor(private config: Config) {}
+
+    pop(boards: string[], maxTaken: number): Ticket | null {
+        return this.json(['board', 'pop', ...boards, `--max-taken=${maxTaken}`]);
+    }
+
+    view(id: string): Ticket {
+        return this.json(['ticket', 'view', id]);
+    }
+
+    release(id: string): void {
+        this.json(['ticket', 'release', id, '--author', AUTHOR]);
+    }
+
+    hold(id: string, by: string): void {
+        this.json(['ticket', 'hold', id, '--by', by]);
+    }
+
+    /** Applies the agent's move. Throws a KanbanError with code 2 if it no longer fits. */
+    commit(id: string): void {
+        this.json(['ticket', 'commit', id, '--author', AUTHOR]);
+    }
+
+    /** Discards the agent's move and releases the ticket. */
+    abort(id: string, reason: string): void {
+        this.json(['ticket', 'abort', id, `--reason=${reason}`, '--author', AUTHOR]);
+    }
+
+    heartbeat(id: string): void {
+        this.json(['ticket', 'heartbeat', id, '--author', AUTHOR]);
+    }
+
+    delay(id: string, minutes: number): void {
+        this.json(['ticket', 'edit', id, `--delay-minutes=${Math.ceil(minutes)}`]);
+    }
+
+    block(id: string, by: { ticket?: string; reason?: string }): void {
+        this.json(['ticket', 'block', id, '--author', AUTHOR,
+            ...(by.ticket ? [`--by=${by.ticket}`] : []), ...(by.reason ? [`--reason=${by.reason}`] : [])]);
+    }
+
+    create(board: string, ticket: { title: string; priority: number; status: string; content: string; keywords?: string[] }): Ticket {
+        return this.json([
+            'ticket', 'new', board, '--title', ticket.title, `--priority=${ticket.priority}`, `--status=${ticket.status}`,
+            ...(ticket.keywords ? [`--keywords=${ticket.keywords.join(',')}`] : []), '--file', '-',
+        ], ticket.content);
+    }
+
+    private json<T>(args: string[], input = ''): T {
+        const result = spawnSync(process.env.KANBAN_BIN ?? 'kanban', args, {
+            encoding: 'utf8',
+            input,
+            env: { ...process.env, KANBAN_CONFIG: this.config.kanbanConfig },
+        });
+
+        if (result.error) {
+            throw new KanbanError(`Could not run kanban: ${result.error.message}`, 1);
+        }
+
+        if (result.status !== 0) {
+            throw new KanbanError(`kanban ${args.slice(0, 3).join(' ')}: ${result.stderr.trim()}`, result.status ?? 1);
+        }
+
+        return JSON.parse(result.stdout) as T;
+    }
+}

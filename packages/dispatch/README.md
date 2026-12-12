@@ -1,0 +1,129 @@
+# kanban-dispatch
+
+Turns [kanban](../../README.md) tickets into agent runs. Every minute, it takes as many tickets as each group of boards allows, and runs the prompt for each ticket's status in its own git worktree. When the agent is done, it merges the work into the base branch.
+
+The product decides the workflow: the boards, statuses and edges, a prompt per status, and its own agents and skills. This package only runs it.
+
+## Setup
+
+In the product repo, with Node 22.12 or later:
+
+```sh
+npm i -D github:dambrogia/kanban-cli#<tag> github:dambrogia/kanban-dispatch#<tag>
+```
+
+Add `.kanban-dispatch/` to `.gitignore`, write `kanban-dispatch.json` (below), and run it from cron as the user the agents should run as:
+
+```cron
+* * * * * cd /path/to/product && flock -n /tmp/kanban-dispatch.lock npx kanban-dispatch tick >> .kanban-dispatch/tick.log 2>&1
+```
+
+Cron's `PATH` has to include `node`, `git` and `claude`.
+
+## Config
+
+`kanban-dispatch.json`, found through `--config`, `KANBAN_DISPATCH_CONFIG`, or by searching up from the current folder. Paths are relative to it.
+
+```json
+{
+    "kanbanConfig": "./kanban.config.json",
+    "groups": [
+        { "boards": ["AB", "DGA"], "maxTaken": 2 },
+        { "boards": ["OPS"], "maxTaken": 1 }
+    ],
+    "workflows": { "AB": "./workflow/business", "DGA": "./workflow/business", "OPS": "./workflow/ops" },
+    "hooks": {
+        "setup": "pnpm install --frozen-lockfile --offline",
+        "after": "bin/check-run",
+        "afterMerge": "git push -q",
+        "notify": "bin/alert \"$KANBAN_NOTIFY_LEVEL\" dispatch \"$KANBAN_NOTIFY_MESSAGE\""
+    },
+    "conflicts": { "board": "OPS", "status": "merge-conflict", "priority": 1 }
+}
+```
+
+| Field | Default | |
+|---|---|---|
+| `kanbanConfig` | | The board config. Its `root` should be an absolute path, because worktrees don't contain git-ignored files |
+| `repo` | `.` | The main checkout. It has to stay on `baseBranch` |
+| `baseBranch` | `main` | Runs start from it and merge back into it |
+| `stateDir` | `.kanban-dispatch` | Run records, logs and worktrees |
+| `groups` | | Boards that share a limit of taken tickets. **Don't put a board in two groups**: see `kanban board pop --help` |
+| `workflows` | | The prompt folder per board prefix |
+| `hooks` | none | See below |
+| `conflicts` | | Where merge conflicts are filed as tickets |
+| `runner` | `claude -p --output-format json --permission-mode bypassPermissions` | `{ "command": …, "args": […] }`. The prompt goes in on stdin |
+| `timeoutMinutes` | 45 | Unless the prompt sets its own |
+| `heartbeatMinutes` | 15 | How often a run sends a heartbeat to its ticket, so it doesn't look stale |
+| `maxAttempts` | 2 | Failed runs in one status before the ticket is blocked for a person |
+| `retryDelayMinutes` | 10 | Wait before a retry, times the number of the attempt |
+| `backoffMinutes` | 60 | Pause after a usage limit or an expired login |
+
+## Prompts
+
+`<workflow>/<column>/<status>.md`, for every status that agents work on. `{{TICKET}}`, `{{BOARD}}`, `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown) and `{{DATE}}` are filled in. Frontmatter can set `model`, `maxTurns` and `timeoutMinutes`:
+
+```markdown
+---
+model: claude-opus-5-5
+maxTurns: 60
+timeoutMinutes: 45
+---
+Build ticket {{TICKET}}. Its spec is in {{TICKET_PATH}}. When done, move it with `kanban ticket move {{TICKET}} <status>`.
+```
+
+The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS` and `KANBAN_CONFIG`, so `kanban` commands work without options.
+
+A ticket in a status without a prompt is blocked, with the path that was expected.
+
+## A run
+
+1. `tick` recovers runs whose supervisor died, then pops tickets until each group is at its limit. It holds each one (`kanban ticket hold`) and starts a supervisor for it in the background.
+2. The supervisor creates a worktree on `kanban/<ticket>` from the base branch, and runs the `setup` hook in it.
+3. It runs the agent, with a timeout for the whole process group, and sends `kanban ticket heartbeat` every `heartbeatMinutes`. Because the ticket is held, the agent's `kanban ticket move` is checked but only recorded: the ticket stays in its status, and taken.
+4. It runs the `after` hook in the worktree, commits whatever is left, and merges the branch into the base branch, one merge at a time. Then it runs `afterMerge` in the main checkout, and removes the worktree.
+5. It ends the hold:
+   - **The work is merged and the agent moved the ticket:** `commit` applies the move. If the move no longer fits, for example because the board reached its WIP limit meanwhile, the hold is aborted without counting an attempt. The work stays merged.
+   - **The agent blocked the ticket:** the hold is aborted, and the block stays.
+   - **Anything else** (no move, a failed hook, a timeout, a failed merge): `abort` discards the move and releases the ticket, with the reason in its log, and a delay before the next try. Partial work that was merged stays, so the next run builds on it. After `maxAttempts`, the ticket is blocked with the reason, and `notify` runs.
+   - **Usage limit or expired login:** the hold is aborted without counting an attempt, the queue pauses for `backoffMinutes`, and `notify` runs.
+   - **Merge conflict:** see below.
+
+So a ticket only moves on once its work is in the base branch, and nothing can pick it up while that is happening.
+
+**Logs:** the ticket's own log shows the hold, the recorded move, heartbeats and the commit or abort with its reason. Each run's output is in `.kanban-dispatch/logs/<date>/<ticket>-<run>.json`, and the supervisors' own output in `.kanban-dispatch/logs/supervisor.log`. `kanban-dispatch runs` shows what is running, failed attempts and kept conflict worktrees.
+
+**Pausing:** `touch .kanban-dispatch/PAUSE` stops new runs. Runs in progress finish.
+
+## Hooks
+
+Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_CONFIG`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`.
+
+| Hook | Runs | Used for |
+|---|---|---|
+| `setup` | In the new worktree, before the agent | Installing dependencies. Failing counts as a failed run |
+| `after` | In the worktree after the agent, with `KANBAN_RUN_EXIT` | Checks, such as reverting changes the run wasn't allowed to make. Failing stops the merge |
+| `afterMerge` | In the main checkout after a merge | Pushing |
+| `notify` | When something needs a person, with `KANBAN_NOTIFY_LEVEL` (`info`, `warn`, `error`, `critical`) and `KANBAN_NOTIFY_MESSAGE` | Alerts |
+
+## Merge conflicts
+
+When the branch can't be merged, the dispatcher files a ticket on `conflicts.board`, in `conflicts.status`, with `conflicts.priority`. It names the repository, the target branch, the branch, the worktree and the conflicting files. The original ticket's move is discarded, and it is blocked by the conflict ticket, so nothing builds on work that isn't merged yet.
+
+The worktree and branch stay until the conflict ticket is finished. The product's prompt for that status resolves it, for example by merging the branch into its own worktree. The dispatcher then merges that run like any other.
+
+Once the conflict ticket is finished, the original ticket runs again in the same status, on top of the resolved work. Its prompt should check what is already done before repeating anything.
+
+## Known limits
+
+- **One machine.** Locks and run records are files in `stateDir`, and the board has to be on the same machine.
+- **A crash between `pop` and `hold`** leaves a ticket taken without a run. `kanban board stale` reports it once `takenStaleAfterMinutes` have passed, and `kanban ticket release` puts it back.
+
+## Development
+
+```sh
+npm install   # also builds kanban-cli from ../.. for the tests
+npm test
+```
+
+The tests create a product repo with real boards, and use `test/support/fake-claude.mjs` instead of `claude`: it follows `DO:` lines in its prompt.
