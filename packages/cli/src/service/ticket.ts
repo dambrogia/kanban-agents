@@ -41,7 +41,7 @@ export type BlockerState = Blocker & {
 type Write = {
     changes?: Partial<TicketMeta>;
     content?: string | undefined;
-    log?: LogEvent;
+    log?: LogEvent | LogEvent[];
 };
 
 export class Ticket {
@@ -165,11 +165,11 @@ export class Ticket {
         return this.board.isEnd(this.status);
     }
 
+    /**
+     * Moves the ticket along an edge. While it is held, the move is only checked and recorded as
+     * pendingMove, until whoever holds it commits or aborts.
+     */
     move(to: string, options: MoveOptions = {}): void {
-        const from = this.status;
-        const limited = this.board.wipLimit !== undefined && this.board.startsWork(from, to);
-        const write = () => this.writeMove(from, to, options);
-
         if (options.delayMinutes && options.take) {
             throw new Error(`${this.id} can't be taken and delayed at the same time`);
         }
@@ -178,19 +178,78 @@ export class Ticket {
             throw new Error(`${this.id} can't be delayed in ${to}, because it is finished there`);
         }
 
-        if (limited) {
+        this.applyMove(to, options, false);
+    }
+
+    /** Ends the hold. A move made while it was held is applied now, and checked again first. */
+    commit(author?: string): void {
+        const pending = this.board.findActive(this.id)?.meta.pendingMove ?? null;
+
+        if (pending === null) {
+            this.write((latest) => ({
+                changes: { hold: null },
+                log: { type: 'commit', by: this.holder(latest), author },
+            }), { anyStatus: true });
+            return;
+        }
+
+        const { to, at, ...options } = pending;
+        this.applyMove(to, { ...options, author: options.author ?? author }, true);
+    }
+
+    /** Ends the hold without applying a move made while held, and puts the ticket back in the queue. */
+    abort(reason: string, author?: string): void {
+        this.write((latest) => ({
+            changes: { hold: null, pendingMove: null, takenAt: null },
+            log: { type: 'abort', reason, discarded: latest.pendingMove?.to, by: this.holder(latest), author },
+        }), { anyStatus: true });
+    }
+
+    /** Keeps the ticket out of the queue, and makes moves wait, until commit or abort. It has to be taken first. */
+    hold(by: string): void {
+        this.write((latest) => {
+            if (latest.hold !== null) {
+                throw new ConflictError(`${this.id} is already held by ${latest.hold.by} since ${latest.hold.at}`);
+            }
+
+            if (latest.takenAt === null) {
+                throw new ConflictError(`${this.id} has to be taken before it can be held`);
+            }
+
+            return { changes: { hold: { by, at: new Date().toISOString() } }, log: { type: 'hold', by } };
+        });
+    }
+
+    /** Shows that whoever works on the ticket is still alive, and restarts its stale clock. */
+    heartbeat(author?: string): void {
+        this.write((latest) => ({ log: { type: 'heartbeat', status: latest.status, author } }), { anyStatus: true });
+    }
+
+    private holder(latest: TicketMeta): string {
+        if (latest.hold === null) {
+            throw new ConflictError(`${this.id} is not held`);
+        }
+
+        return latest.hold.by;
+    }
+
+    private applyMove(to: string, options: MoveOptions, commit: boolean): void {
+        const from = this.status;
+        const write = () => this.writeMove(from, to, options, commit);
+
+        if (this.board.wipLimit !== undefined && this.board.startsWork(from, to)) {
             withLock(this.board.files.wipLock(this.args), write);
         } else {
             write();
         }
 
-        if (this.isFinished() && ! this.board.isEnd(from)) {
+        if (this.status !== from && this.isFinished() && ! this.board.isEnd(from)) {
             this.tellBlocked(options.comment);
         }
     }
 
-    private writeMove(from: string, to: string, options: MoveOptions): void {
-        this.write(() => {
+    private writeMove(from: string, to: string, options: MoveOptions, commit: boolean): void {
+        this.write((latest) => {
             if (! this.board.canMove(from, to)) {
                 throw new MoveError(this.id, from, to, Object.keys(this.edges()));
             }
@@ -206,6 +265,15 @@ export class Ticket {
                 );
             }
 
+            const move = { type: 'move', from, to, author: options.author, comment: options.comment } as const;
+
+            if (latest.hold !== null && ! commit) {
+                return {
+                    changes: { pendingMove: { ...options, to, at: new Date().toISOString() } },
+                    log: { ...move, type: 'pending-move' },
+                };
+            }
+
             return {
                 changes: {
                     status: to,
@@ -214,8 +282,9 @@ export class Ticket {
                         ? null
                         : minutesFromNow(options.delayMinutes ?? this.board.status(to).delayMinutes),
                     assignees: options.assignees ?? [],
+                    ...(commit ? { hold: null, pendingMove: null } : {}),
                 },
-                log: { type: 'move', from, to, author: options.author, comment: options.comment },
+                log: commit ? [{ type: 'commit', by: this.holder(latest), author: options.author }, move] : move,
             };
         });
     }
@@ -259,6 +328,10 @@ export class Ticket {
         this.write((latest) => {
             if (latest.takenAt === null) {
                 throw new Error(`${this.id} is not taken`);
+            }
+
+            if (latest.hold !== null) {
+                throw new ConflictError(`${this.id} is held by ${latest.hold.by}. Use abort to end the hold`);
             }
 
             return { changes: { takenAt: null }, log: { type: 'release', author } };
@@ -397,11 +470,10 @@ export class Ticket {
             this.current = latest;
 
             const { changes, content, log } = fn(latest);
+            const events = log === undefined ? [] : [log].flat();
             const at = new Date().toISOString();
             // checked up front so a bad field doesn't leave only part of it written
-            if (log !== undefined) {
-                checkLogEvent(log);
-            }
+            events.forEach(checkLogEvent);
             const updated = validateMeta({ ...latest, ...changes, updatedAt: at });
 
             if (content !== undefined) {
@@ -420,19 +492,23 @@ export class Ticket {
                 this.moveLink(latest.status, updated.status);
             }
 
-            if (log !== undefined) {
-                appendLog(files.log(this.path), { at, ...log });
-            }
+            events.forEach((event) => appendLog(files.log(this.path), { at, ...event }));
 
-            if (log?.type === 'take' || log?.type === 'move' || log?.type === 'release') {
+            // an abort hands the ticket back, so on the board it counts as a release
+            const activity = events
+                .map((event) => ({ ...event, type: event.type === 'abort' ? 'release' : event.type }))
+                .find((event): event is LogEvent & { type: 'take' | 'move' | 'release' } =>
+                    event.type === 'take' || event.type === 'move' || event.type === 'release');
+
+            if (activity !== undefined) {
                 appendActivity(files.activityDay({ ...this.args, at }), {
                     at,
                     ticket: this.id,
-                    type: log.type,
+                    type: activity.type,
                     from: latest.status,
                     to: updated.status,
                     pulled: latest.takenAt === null && updated.takenAt !== null,
-                    author: log.author,
+                    author: activity.author,
                 });
             }
         });

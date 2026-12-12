@@ -52,6 +52,8 @@ export function ticket(configFile: () => string | undefined) {
                 visits: ticket.visits(),
                 looping: ticket.isLooping(),
                 takenAt: ticket.meta.takenAt,
+                hold: ticket.meta.hold,
+                pendingMove: ticket.meta.pendingMove,
                 waitUntil: ticket.meta.waitUntil,
                 blocked: ticket.isBlocked(),
                 blockedBy: ticket.blockers(),
@@ -128,6 +130,47 @@ export function ticket(configFile: () => string | undefined) {
         .action((id, { from, author }) => {
             const ticket = find(id);
             ticket.unblock(from, author);
+            printJson(summary(ticket));
+        });
+
+    command.command('hold')
+        .description('Keep a taken ticket out of the queue until commit or abort. Moves made meanwhile are only recorded')
+        .argument('<ticket>')
+        .requiredOption('--by <name>', 'who holds it, e.g. the run that works on it')
+        .action((id, { by }) => {
+            const ticket = find(id);
+            ticket.hold(by);
+            printJson(summary(ticket));
+        });
+
+    command.command('commit')
+        .description('End the hold, and apply the move made while it was held, if any')
+        .argument('<ticket>')
+        .option('--author <name>')
+        .action((id, { author }) => {
+            const ticket = find(id);
+            ticket.commit(author);
+            printJson(summary(ticket));
+        });
+
+    command.command('abort')
+        .description('End the hold, discard the move made while it was held, and put the ticket back in the queue')
+        .argument('<ticket>')
+        .requiredOption('--reason <text>')
+        .option('--author <name>')
+        .action((id, { reason, author }) => {
+            const ticket = find(id);
+            ticket.abort(reason, author);
+            printJson(summary(ticket));
+        });
+
+    command.command('heartbeat')
+        .description('Show that work on the ticket is still going, and restart its stale clock')
+        .argument('<ticket>')
+        .option('--author <name>')
+        .action((id, { author }) => {
+            const ticket = find(id);
+            ticket.heartbeat(author);
             printJson(summary(ticket));
         });
 

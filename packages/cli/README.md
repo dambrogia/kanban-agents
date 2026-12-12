@@ -130,6 +130,21 @@ kanban board pop DEV SEC --max-taken=1   # at most 1 across DEV and SEC
 - `ticket move`, because the work for that status is done. Add `--take` to keep the ticket taken in its new status.
 - `ticket release`, which puts the ticket back in the queue without moving it.
 
+**Holds.** Whoever runs the work on a taken ticket can hold it, such as a dispatcher that still has to merge the work after the agent is done. While a ticket is held:
+
+- `peek` and `pop` skip it, and `release` refuses.
+- `ticket move` checks the move as usual, but only records it as `pendingMove`. The status stays the same.
+- `ticket commit` ends the hold and applies the recorded move, after checking it again. If it no longer fits, for example because the board reached its WIP limit, nothing changes.
+- `ticket abort --reason` ends the hold, discards the recorded move, and releases the ticket.
+
+```sh
+kanban ticket hold DEV-12 --by run-3f9a
+kanban ticket move DEV-12 in-review          # recorded, not applied
+kanban ticket commit DEV-12                  # now DEV-12 is in in-review
+```
+
+A held ticket is also taken, so if its holder dies, it shows up in `board stale` once `takenStaleAfterMinutes` have passed. `ticket heartbeat` restarts that clock, with an entry in the log instead of a comment.
+
 **Delays.** A ticket with a `waitUntil` stays out of the queue until that time. It comes from `delayMinutes` on the status, or from `--delay-minutes` on `ticket new`, `move` or `edit`, which goes first. The delay counts from the moment the ticket enters the status. The next move ends it, and so does `ticket edit --delay-minutes=0`.
 
 **Assignees.** Names that the board stores but doesn't interpret. `ticket move` removes them, so name the new ones with `--assign` every time you move a ticket, even if they stay the same.

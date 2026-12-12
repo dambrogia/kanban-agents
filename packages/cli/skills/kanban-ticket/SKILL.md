@@ -43,6 +43,7 @@ kanban ticket move DEV-12 in-review --author <you> --comment "Login fixed, tests
 ```
 
 - Always say why with `--comment` when you move a ticket back or drop it. It is all the next agent has to go on.
+- If the ticket is held (`hold` in `ticket status`), your move is recorded as `pendingMove` and applied once your work is merged. The status only changes then. Don't move it again unless you change your mind about where it goes.
 - Moving a ticket removes its assignees. Use `--assign=<names>` to say who works on it next, even if that is the same agent.
 - Don't use `--take` unless you keep working on the ticket in its new status.
 - If `looping` is true, the ticket keeps coming back to this status. Don't move it again: comment on what keeps failing, and report it to whoever gave you the ticket. `visits` says how often it has been here.

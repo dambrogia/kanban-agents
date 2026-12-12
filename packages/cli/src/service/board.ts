@@ -323,7 +323,7 @@ export class Board {
         return this.tickets()
             .filter((ticket) => wanted.length === 0 || wanted.includes(ticket.status))
             .filter((ticket) => this.status(ticket.status).queued)
-            .filter((ticket) => ticket.meta.takenAt === null && ! ticket.isDelayed() && ! ticket.isBlocked())
+            .filter((ticket) => ticket.meta.takenAt === null && ticket.meta.hold === null && ! ticket.isDelayed() && ! ticket.isBlocked())
             .filter((ticket) => ! full || needed.has(ticket.id) || ! this.isWaitingToStart(ticket));
     }
 

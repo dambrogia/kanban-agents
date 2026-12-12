@@ -189,6 +189,25 @@ describe('cli', () => {
         expect(json('board', 'pop', 'DEV', '--max-taken=1')).toMatchObject({ id: 'DEV-1' });
     });
 
+    it('holds, commits and aborts', () => {
+        const { board, run, json } = setup();
+        board.createTicket({ title: 'a', priority: 1, status: 'ready' });
+        json('board', 'pop', 'DEV');
+        json('ticket', 'hold', 'DEV-1', '--by', 'run-1');
+
+        expect(json('ticket', 'move', 'DEV-1', 'in-progress')).toMatchObject({ status: 'ready', pendingMove: { to: 'in-progress' } });
+        expect(json('ticket', 'status', 'DEV-1')).toMatchObject({ current: 'ready', hold: { by: 'run-1' }, pendingMove: { to: 'in-progress' } });
+        json('ticket', 'heartbeat', 'DEV-1', '--author', 'run-1');
+        expect(json('ticket', 'commit', 'DEV-1')).toMatchObject({ status: 'in-progress', hold: null });
+
+        json('board', 'pop', 'DEV');
+        json('ticket', 'hold', 'DEV-1', '--by', 'run-2');
+        expect(run(['ticket', 'hold', 'DEV-1', '--by', 'run-3']).code).toBe(5);
+        expect(run(['ticket', 'release', 'DEV-1']).code).toBe(5);
+        expect(json('ticket', 'abort', 'DEV-1', '--reason', 'tests failed')).toMatchObject({ status: 'in-progress', takenAt: null, hold: null });
+        expect(run(['ticket', 'commit', 'DEV-1']).code).toBe(5);
+    });
+
     it('uses a different exit code for each kind of failure', () => {
         const { board, configFile, run } = setup();
         board.createTicket({ title: 'a', priority: 1, status: 'ready' }).block({ reason: 'x' });

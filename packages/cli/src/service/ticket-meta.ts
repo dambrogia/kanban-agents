@@ -32,6 +32,18 @@ const ticketMeta = z.strictObject({
     /** Keeps the ticket out of the queue until then. Tickets from before this field existed don't have it. */
     waitUntil: date.nullable().default(null),
     blockedBy: z.array(blocker),
+    /** Someone runs work on the ticket that isn't finished yet, such as a dispatcher merging it. Moves wait for them. */
+    hold: z.strictObject({ by: text, at: date }).nullable().default(null),
+    /** The move made while held. Applied by commit, discarded by abort. */
+    pendingMove: z.strictObject({
+        to: z.string(),
+        at: date,
+        author: z.string().optional(),
+        comment: z.string().optional(),
+        assignees: z.array(z.string()).optional(),
+        take: z.boolean().optional(),
+        delayMinutes: z.number().optional(),
+    }).nullable().default(null),
     createdAt: date,
     updatedAt: date,
 });
@@ -62,7 +74,8 @@ export function writeMeta(file: string, meta: TicketMeta): void {
     writeAtomic(file, JSON.stringify(validateMeta(meta), null, 4) + '\n');
 }
 
-export function validateMeta(meta: TicketMeta): TicketMeta {
+/** Fields with a default may be left out, as in tickets from before they existed. */
+export function validateMeta(meta: z.input<typeof ticketMeta>): TicketMeta {
     try {
         return ticketMeta.parse(meta);
     } catch (error) {

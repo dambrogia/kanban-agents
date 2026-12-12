@@ -6,6 +6,12 @@ export type LogEvent = { author?: string | undefined } & (
     | { type: 'comment'; comment: string }
     | { type: 'take' | 'release' }
     | { type: 'block' | 'unblock'; ticket?: string | undefined; reason?: string | undefined }
+    /** A move made while the ticket was held: applied by commit, or discarded by abort. */
+    | { type: 'pending-move'; from: string; to: string; comment?: string | undefined }
+    | { type: 'hold' | 'commit'; by: string }
+    | { type: 'abort'; reason: string; by: string; discarded?: string | undefined }
+    /** Whoever works on the ticket is still alive. */
+    | { type: 'heartbeat'; status: string }
     /** A ticket that blocked this one reached the end column. The comment is from its last move. */
     | { type: 'blocker-finished'; ticket: string; status: string; comment?: string | undefined }
 );
