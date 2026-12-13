@@ -4,7 +4,7 @@ import { addWorktree, branchOf, commitAll, deleteBranch, fetch, merge, removeWor
 import { notify, runHook } from '#src/hooks';
 import { KanbanError } from '#src/errors';
 import { Kanban, type Ticket } from '#src/kanban';
-import { promptFor, render } from '#src/prompt';
+import { promptFor, promptPath, render } from '#src/prompt';
 import { backOff, paths, readRecord, withLock, writeRecord } from '#src/state';
 
 export type Outcome = 'moved' | 'failed' | 'blocked' | 'conflict' | 'paused' | 'no-prompt';
@@ -16,14 +16,15 @@ export type Outcome = 'moved' | 'failed' | 'blocked' | 'conflict' | 'paused' | '
 export async function supervise(config: Config, id: string, runId: string): Promise<Outcome> {
     const kanban = new Kanban(config);
     const ticket = kanban.view(id);
-    const prompt = promptFor(config, ticket);
+    const board = kanban.boardOf(id);
+    const prompt = promptFor(config, board, ticket);
     const done = (outcome: Outcome) => {
         writeRecord(config, { ...readRecord(config, id), run: undefined });
         return outcome;
     };
 
     if (prompt === undefined) {
-        const reason = `No prompt for ${ticket.column}/${ticket.status}.md in the workflow of this board`;
+        const reason = `No prompt for this status: expected ${promptPath(config, board, ticket)}`;
         kanban.abort(id, reason);
         kanban.block(id, { reason });
         notify(config, 'error', `${id}: ${reason}`);

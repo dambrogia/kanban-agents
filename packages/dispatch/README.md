@@ -32,7 +32,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
         { "boards": ["AB", "DGA"], "maxTaken": 2 },
         { "boards": ["OPS"], "maxTaken": 1 }
     ],
-    "workflows": { "AB": "./workflow/business", "DGA": "./workflow/business", "OPS": "./workflow/ops" },
+    "promptsDir": "./workflows",
     "hooks": {
         "setup": "pnpm install --frozen-lockfile --offline",
         "after": "bin/check-run",
@@ -50,7 +50,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 | `remote` | none | Shares the base branch with other dispatchers, such as one per user, each with its own clone. Runs start from the remote's base branch, and every merge is pushed. Without it, merges stay in `repo` |
 | `stateDir` | `.kanban-dispatch` | Run records, logs and worktrees |
 | `groups` | | Boards that share a limit of taken tickets. **Don't put a board in two groups**: see `kanban board pop --help` |
-| `workflows` | | The prompt folder per board prefix |
+| `promptsDir` | | The prompts, in a folder per workflow: see below |
 | `hooks` | none | See below |
 | `conflicts` | | Where merge conflicts are filed as tickets. The board has to be in `groups`, because the conflict is resolved in this dispatcher's checkout |
 | `runner` | `claude -p --output-format json --permission-mode bypassPermissions` | `{ "command": …, "args": […] }`. The prompt goes in on stdin |
@@ -62,7 +62,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 
 ## Prompts
 
-`<workflow>/<column>/<status>.md`, for every status that agents work on. `{{TICKET}}`, `{{BOARD}}`, `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown) and `{{DATE}}` are filled in. Frontmatter can set `model`, `maxTurns` and `timeoutMinutes`:
+`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}`, `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown) and `{{DATE}}` are filled in. Frontmatter can set `model`, `maxTurns` and `timeoutMinutes`:
 
 ```markdown
 ---
@@ -79,7 +79,7 @@ A ticket in a status without a prompt is blocked, with the path that was expecte
 
 ## A run
 
-1. `tick` recovers runs whose supervisor died, then pops tickets until each group is at its limit. It holds each one (`kanban ticket hold`) and starts a supervisor for it in the background.
+1. `tick` fast-forwards the main checkout from `remote`, if there is one, so prompts, configs and hooks that others pushed take effect. If that fails, it notifies and goes on with what is checked out. Then it recovers runs whose supervisor died, and pops tickets until each group is at its limit. It holds each one (`kanban ticket hold`) and starts a supervisor for it in the background.
 2. The supervisor creates a worktree on `kanban/<ticket>` from the base branch, after fetching it from `remote` if there is one, and runs the `setup` hook in it.
 3. It runs the agent, with a timeout for the whole process group, and sends `kanban ticket heartbeat` every `heartbeatMinutes`. Because the ticket is held, the agent's `kanban ticket move` is checked but only recorded: the ticket stays in its status, and taken.
 4. It runs the `after` hook in the worktree, commits whatever is left, and merges the branch into the base branch, one merge at a time. With `remote`, it first brings the base branch up to date, and pushes after the merge. If another dispatcher pushed in between, it undoes its merge and does it again on top, up to 3 times before it counts as a failed merge. Then it runs `afterMerge` in the main checkout, and removes the worktree.

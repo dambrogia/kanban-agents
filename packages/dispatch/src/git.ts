@@ -23,6 +23,15 @@ export function fetch(repo: string, remote: string, base: string): void {
     git(repo, ['fetch', '-q', remote, base]);
 }
 
+/** Fast-forwards the main checkout to the remote's base branch. Undefined if it worked, otherwise why not. */
+export function pull(repo: string, remote: string, base: string): string | undefined {
+    if (current(repo) !== base) {
+        return `the main checkout ${repo} is on ${current(repo)}, not ${base}`;
+    }
+
+    return run(repo, ['fetch', '-q', remote, base]) ?? run(repo, ['merge', '--ff-only', '-q', `${remote}/${base}`]);
+}
+
 export function removeWorktree(repo: string, path: string): void {
     if (fs.existsSync(path)) {
         git(repo, ['worktree', 'remove', '--force', path]);

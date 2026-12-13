@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import type { Config } from '#src/config';
-import type { Ticket } from '#src/kanban';
+import type { BoardInfo, Ticket } from '#src/kanban';
 
 export type Prompt = {
     file: string;
@@ -11,16 +11,14 @@ export type Prompt = {
     timeoutMinutes?: number | undefined;
 };
 
-/** The prompt for the ticket's status: <workflow>/<column>/<status>.md. Undefined if there is none. */
-export function promptFor(config: Config, ticket: Ticket): Prompt | undefined {
-    const board = ticket.id.slice(0, ticket.id.lastIndexOf('-'));
-    const workflow = config.workflows[board];
+/** Where the prompt for the ticket's status is: <promptsDir>/<workflow, or board ID>/<column>/<status>.md. */
+export function promptPath(config: Config, board: BoardInfo, ticket: Ticket): string {
+    return join(config.promptsDir, board.workflow ?? board.id, ticket.column, `${ticket.status}.md`);
+}
 
-    if (workflow === undefined) {
-        return undefined;
-    }
-
-    const file = join(workflow, ticket.column, `${ticket.status}.md`);
+/** The prompt for the ticket's status. Undefined if there is none. */
+export function promptFor(config: Config, board: BoardInfo, ticket: Ticket): Prompt | undefined {
+    const file = promptPath(config, board, ticket);
 
     if (! fs.existsSync(file)) {
         return undefined;

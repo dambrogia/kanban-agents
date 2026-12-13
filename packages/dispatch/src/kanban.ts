@@ -18,6 +18,9 @@ export type Ticket = {
     path: string;
 };
 
+/** What kanban-cli prints for a board. */
+export type BoardInfo = { id: string; prefix: string; workflow: string | null };
+
 export const AUTHOR = 'kanban-dispatch';
 
 /** Who holds a ticket during a run, so recovery can tell its own holds from anyone else's, and the log shows which user ran it. */
@@ -29,6 +32,18 @@ export class Kanban {
 
     pop(boards: string[], maxTaken: number): Ticket | null {
         return this.json(['board', 'pop', ...boards, `--max-taken=${maxTaken}`]);
+    }
+
+    /** The board a ticket is on, going by its prefix. */
+    boardOf(ticket: string): BoardInfo {
+        const prefix = ticket.slice(0, ticket.lastIndexOf('-'));
+        const board = this.json<BoardInfo[]>(['board', 'list']).find((board) => board.prefix === prefix);
+
+        if (board === undefined) {
+            throw new KanbanError(`No board with prefix ${prefix}`, 3);
+        }
+
+        return board;
     }
 
     view(id: string): Ticket {

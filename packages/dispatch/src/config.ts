@@ -24,8 +24,11 @@ const schema = z.strictObject({
     stateDir: text.default('.kanban-dispatch'),
     /** Each group pops from its boards, up to its own limit. Don't put a board in two groups. */
     groups: z.array(z.strictObject({ boards: z.array(text).min(1), maxTaken: z.int().positive() })).min(1),
-    /** The prompt folder of each board, by board prefix. A prompt is <folder>/<column>/<status>.md. */
-    workflows: z.record(text, text),
+    /**
+     * Where the prompts are: <promptsDir>/<workflow>/<column>/<status>.md, with the board's workflow from the board
+     * config, or the board's ID for a board with its own columns.
+     */
+    promptsDir: text,
     /** Shell commands, run with the KANBAN_* variables. */
     hooks: z.strictObject({
         /** In a new worktree, before the agent starts. */
@@ -87,7 +90,7 @@ export function loadConfig(file?: string): Config {
         kanbanConfig: path(parsed.kanbanConfig),
         repo: path(parsed.repo),
         stateDir: path(parsed.stateDir),
-        workflows: Object.fromEntries(Object.entries(parsed.workflows).map(([board, folder]) => [board, path(folder)])),
+        promptsDir: path(parsed.promptsDir),
     };
 }
 

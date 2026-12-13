@@ -33,7 +33,7 @@ export type Product = {
 };
 
 /**
- * A product repo with boards DEV and OPS on the example workflow, prompts per status, hooks that log to a file,
+ * A product repo with boards DEV and OPS on a shared workflow made from the example's columns, prompts per status, hooks that log to a file,
  * and the fake agent instead of claude.
  */
 export function product(settings: Record<string, unknown> = {}): Product {
@@ -51,14 +51,19 @@ export function product(settings: Record<string, unknown> = {}): Product {
 
     const board = JSON.parse(fs.readFileSync(join(kanbanCli, 'src/example.config.json'), 'utf8'));
     board.root = join(dir, 'board');
-    board.boards.ops = { ...board.boards.development, id: 'ops', prefix: 'OPS' };
+    const { columns, wipLimit, ...development } = board.boards.development;
+    board.workflows = { delivery: { wipLimit, columns } };
+    board.boards = {
+        development: { ...development, workflow: 'delivery' },
+        ops: { label: 'Ops', prefix: 'OPS', workflow: 'delivery' },
+    };
     fs.writeFileSync(join(repo, 'kanban.config.json'), JSON.stringify(board, null, 2));
     fs.writeFileSync(join(repo, '.gitignore'), '.kanban-dispatch/\n');
     fs.writeFileSync(join(repo, 'shared.txt'), 'base\n');
 
     const prompt = (column: string, status: string, ...lines: string[]) => {
-        fs.mkdirSync(join(repo, 'workflow', column), { recursive: true });
-        fs.writeFileSync(join(repo, 'workflow', column, `${status}.md`), [`Ticket {{TICKET}} on {{BOARD}} in {{STATUS}}.`, ...lines, ''].join('\n'));
+        fs.mkdirSync(join(repo, 'workflows/delivery', column), { recursive: true });
+        fs.writeFileSync(join(repo, 'workflows/delivery', column, `${status}.md`), [`Ticket {{TICKET}} on {{BOARD}} in {{STATUS}}.`, ...lines, ''].join('\n'));
     };
     prompt('todo', 'ready', 'DO: write work.txt done', 'DO: move in-progress');
 
@@ -66,7 +71,7 @@ export function product(settings: Record<string, unknown> = {}): Product {
     fs.writeFileSync(join(repo, 'kanban-dispatch.json'), JSON.stringify({
         kanbanConfig: './kanban.config.json',
         groups: [{ boards: ['DEV', 'OPS'], maxTaken: 2 }],
-        workflows: { DEV: './workflow', OPS: './workflow' },
+        promptsDir: './workflows',
         hooks: { setup: log('setup'), after: log('after'), afterMerge: log('afterMerge'), notify: `echo "notify $KANBAN_NOTIFY_LEVEL $KANBAN_NOTIFY_MESSAGE" >> ${hookLog}` },
         conflicts: { board: 'OPS', status: 'ready' },
         runner: { command: process.execPath, args: [here('./fake-claude.mjs')] },

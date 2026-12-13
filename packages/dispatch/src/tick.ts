@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '#src/config';
-import { removeWorktree, deleteBranch } from '#src/git';
+import { deleteBranch, pull, removeWorktree } from '#src/git';
 import { notify } from '#src/hooks';
 import { holder, Kanban } from '#src/kanban';
 import { allRecords, backoffUntil, isAlive, paths, readRecord, withLock, writeRecord } from '#src/state';
@@ -15,11 +15,20 @@ export type TickResult = { started: string[]; recovered: string[]; skipped?: 'pa
 const bin = fileURLToPath(new URL('../dist/bin/kanban-dispatch.js', import.meta.url));
 
 /**
- * One pass, meant for cron every minute: recover crashed runs, clean up after resolved conflicts, then
+ * One pass, meant for cron every minute: update the main checkout from the remote, recover crashed runs, clean up after resolved conflicts, then
  * pop until every group is at its limit and start a supervisor per ticket. With wait, it waits for them.
  */
 export async function tick(config: Config, { wait = false } = {}): Promise<TickResult> {
     const children: ChildProcess[] = [];
+
+    // so prompts, configs and hooks that others pushed are used from now on
+    if (config.remote !== undefined && ! fs.existsSync(paths(config).pause())) {
+        const failed = await withLock(paths(config).lock('merge'), () => pull(config.repo, config.remote!, config.baseBranch));
+
+        if (failed !== undefined) {
+            notify(config, 'warn', `Could not update ${config.baseBranch} from ${config.remote}, so runs use what is checked out: ${failed}`);
+        }
+    }
 
     const result = await withLock(paths(config).lock('tick'), (): TickResult => {
         if (fs.existsSync(paths(config).pause())) {

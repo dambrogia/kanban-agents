@@ -151,7 +151,24 @@ describe('a run that fails', () => {
         await run(p);
 
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'backlog', blocked: true, takenAt: null, hold: null });
-        expect(hooks(p).at(-1)).toContain('No prompt for todo/backlog.md');
+        expect(hooks(p).at(-1)).toContain(`No prompt for this status: expected ${join(p.repo, 'workflows/delivery/todo/backlog.md')}`);
+    });
+
+    it('looks for the prompts of a board with its own columns under its ID', async () => {
+        const p = product();
+        const settings = JSON.parse(fs.readFileSync(p.config.kanbanConfig, 'utf8'));
+        const { workflow, ...ops } = settings.boards.ops;
+        settings.boards.ops = { ...ops, columns: settings.workflows[workflow].columns };
+        fs.writeFileSync(p.config.kanbanConfig, JSON.stringify(settings));
+        fs.mkdirSync(join(p.repo, 'workflows/ops/todo'), { recursive: true });
+        fs.copyFileSync(join(p.repo, 'workflows/delivery/todo/ready.md'), join(p.repo, 'workflows/ops/todo/ready.md'));
+        p.git('add', '-A');
+        p.git('commit', '-qm', 'ops prompts');
+        p.cli('ticket', 'new', 'OPS', '--title', 'a', '--priority', '1', '--status', 'ready');
+
+        await run(p);
+
+        expect(p.cli('ticket', 'view', 'OPS-1').status).toBe('in-progress');
     });
 });
 
@@ -261,6 +278,19 @@ describe('a remote shared with another dispatcher', () => {
         expect(fs.existsSync(join(otherDir, 'work.txt'))).toBe(true);
         expect(fs.existsSync(join(p.repo, 'meanwhile.txt'))).toBe(true);
         expect(p.git('rev-parse', 'main')).toBe(p.git('rev-parse', 'origin/main'));
+    });
+
+    it('updates the main checkout from the remote on every tick, so new prompts are used', async () => {
+        const p = product();
+        const { other, otherDir } = p.addRemote();
+        fs.writeFileSync(join(otherDir, 'workflows/delivery/todo/ready.md'), 'DO: write pushed.txt yes\nDO: move in-progress\n');
+        other('commit', '-qam', 'new prompt');
+        other('push', '-q', 'origin', 'main');
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+
+        await run(p);
+
+        expect(fs.readFileSync(join(p.repo, 'pushed.txt'), 'utf8')).toBe('yes\n');
     });
 
     it('keeps the work on its branch when it can not push', async () => {
