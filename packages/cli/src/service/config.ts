@@ -6,9 +6,10 @@ import { ConfigError } from '#src/service/errors';
 const text = z.string().trim().min(1);
 // IDs become folder names. Lowercase only, because macOS folders ignore case.
 const slug = z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes');
-const id = z.strictObject({ id: slug, label: text });
+/** The key is the ID. An id field may repeat it, but has to match. */
+const named = z.strictObject({ id: z.exactOptional(slug), label: text });
 
-const status = id.extend({
+const status = named.extend({
     /** Minutes without activity before a waiting ticket here counts as stale. Null means never. */
     staleAfterMinutes: z.number().positive().nullable(),
     /** The same for a taken ticket here, whose agent probably died. */
@@ -23,7 +24,7 @@ const status = id.extend({
     edges: z.record(z.string(), text),
 });
 
-const column = id.extend({
+const column = named.extend({
     start: z.exactOptional(z.boolean()),
     end: z.exactOptional(z.boolean()),
     /** Set to false for columns where tickets mostly sit and wait. Counts when left out. */
@@ -31,28 +32,38 @@ const column = id.extend({
     statuses: z.record(z.string(), status),
 });
 
-const board = id.extend({
+const columns = z.record(z.string(), column);
+const wipLimit = z.exactOptional(z.int().positive());
+
+/** Columns and a WIP limit that several boards share. */
+const workflow = z.strictObject({ wipLimit, columns });
+
+const board = named.extend({
     prefix: z.string().regex(/^[A-Z][A-Z0-9]*$/, 'must be uppercase letters and digits'),
-    /** Most tickets that can be started but not finished. No limit when left out. */
-    wipLimit: z.exactOptional(z.int().positive()),
-    columns: z.record(z.string(), column),
+    /** Most tickets that can be started but not finished. No limit when left out. Wins over the workflow's. */
+    wipLimit,
+    /** The board's own columns, or the name of a workflow. One of the two. */
+    columns: z.exactOptional(columns),
+    workflow: z.exactOptional(slug),
 });
 
 const kanbanConfig = z.strictObject({
-    statuses: z.array(slug),
     root: text,
     fileType: z.string().regex(/^[A-Za-z0-9]+$/, 'must be an extension without the dot'),
+    workflows: z.record(z.string(), workflow).default({}),
     boards: z.record(z.string(), board),
 }).superRefine((config, ctx) => {
-    const issue = (path: string[], message: string) => ctx.addIssue({ code: 'custom', path, message });
+    const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
     const prefixes = new Map<string, string>();
+
+    for (const [name, shared] of Object.entries(config.workflows)) {
+        checkKey(name, (message) => issue(['workflows', name], message));
+        checkColumns(shared.columns, (subPath, message) => issue(['workflows', name, ...subPath], message));
+    }
 
     for (const [boardKey, board] of Object.entries(config.boards)) {
         const path = ['boards', boardKey];
-
-        if (board.id !== boardKey) {
-            issue([...path, 'id'], `must match its key "${boardKey}"`);
-        }
+        checkId(board, boardKey, (message) => issue([...path, 'id'], message));
 
         const prefixOwner = prefixes.get(board.prefix);
         if (prefixOwner !== undefined) {
@@ -60,18 +71,40 @@ const kanbanConfig = z.strictObject({
         }
         prefixes.set(board.prefix, boardKey);
 
-        checkColumns(board, config.statuses, (subPath, message) => issue([...path, ...subPath], message));
+        if (board.columns !== undefined && board.workflow !== undefined) {
+            issue(path, 'has columns and a workflow: give one of the two');
+        } else if (board.columns === undefined && board.workflow === undefined) {
+            issue(path, 'needs columns or a workflow');
+        } else if (board.workflow !== undefined && config.workflows[board.workflow] === undefined) {
+            issue([...path, 'workflow'], `"${board.workflow}" is not in workflows`);
+        } else if (board.columns !== undefined) {
+            checkColumns(board.columns, (subPath, message) => issue([...path, ...subPath], message));
+        }
     }
 });
 
+/** Keys are IDs, which become folder names. */
+function checkKey(key: string, issue: (message: string) => void): void {
+    if (! slug.safeParse(key).success) {
+        issue('must be lowercase letters, digits and dashes');
+    }
+}
+
+function checkId(value: { id?: string }, key: string, issue: (message: string) => void): void {
+    checkKey(key, issue);
+
+    if (value.id !== undefined && value.id !== key) {
+        issue(`must match its key "${key}"`);
+    }
+}
+
 function checkColumns(
-    board: BoardConfig,
-    declared: string[],
+    record: z.infer<typeof columns>,
     issue: (path: string[], message: string) => void
 ): void {
-    const columns = Object.entries(board.columns);
-    const start = columns.filter(([, column]) => column.start);
-    const end = columns.filter(([, column]) => column.end);
+    const entries = Object.entries(record);
+    const start = entries.filter(([, column]) => column.start);
+    const end = entries.filter(([, column]) => column.end);
 
     if (start.length !== 1) {
         issue(['columns'], `must have exactly one start column, found ${start.length}`);
@@ -84,12 +117,9 @@ function checkColumns(
     // which column each status sits in
     const owners = new Map<string, string>();
 
-    for (const [columnKey, column] of columns) {
+    for (const [columnKey, column] of entries) {
         const path = ['columns', columnKey];
-
-        if (column.id !== columnKey) {
-            issue([...path, 'id'], `must match its key "${columnKey}"`);
-        }
+        checkId(column, columnKey, (message) => issue([...path, 'id'], message));
 
         if (column.start && column.end) {
             issue(path, 'cannot be both the start and the end column');
@@ -105,14 +135,7 @@ function checkColumns(
 
         for (const [statusKey, status] of Object.entries(column.statuses)) {
             const statusPath = [...path, 'statuses', statusKey];
-
-            if (status.id !== statusKey) {
-                issue([...statusPath, 'id'], `must match its key "${statusKey}"`);
-            }
-
-            if (! declared.includes(statusKey)) {
-                issue(statusPath, 'is missing from the top-level statuses list');
-            }
+            checkId(status, statusKey, (message) => issue([...statusPath, 'id'], message));
 
             if (column.end && status.delayMinutes !== undefined) {
                 issue([...statusPath, 'delayMinutes'], 'is not for the end column, where nothing is left to do');
@@ -121,13 +144,13 @@ function checkColumns(
             // edges only name a status, so it has to point to one column on the board
             const owner = owners.get(statusKey);
             if (owner !== undefined) {
-                issue(statusPath, `is already in column "${owner}" of this board`);
+                issue(statusPath, `is already in column "${owner}"`);
             }
             owners.set(statusKey, columnKey);
         }
     }
 
-    for (const [columnKey, column] of columns) {
+    for (const [columnKey, column] of entries) {
         for (const [statusKey, status] of Object.entries(column.statuses)) {
             for (const edge of Object.keys(status.edges)) {
                 if (! owners.has(edge)) {
@@ -141,10 +164,37 @@ function checkColumns(
     }
 }
 
-export type KanbanConfig = z.infer<typeof kanbanConfig>;
-export type BoardConfig = z.infer<typeof board>;
-export type ColumnConfig = z.infer<typeof column>;
-export type StatusConfig = z.infer<typeof status>;
+type Named<T> = Omit<T, 'id'> & { id: string };
+
+export type StatusConfig = Named<z.infer<typeof status>>;
+export type ColumnConfig = Named<Omit<z.infer<typeof column>, 'statuses'>> & { statuses: Record<string, StatusConfig> };
+/** A board with its workflow's columns filled in. */
+export type BoardConfig = Named<Omit<z.infer<typeof board>, 'columns'>> & { columns: Record<string, ColumnConfig> };
+export type KanbanConfig = { root: string; fileType: string; boards: Record<string, BoardConfig> };
+
+/** Fills in every id from its key, and each board's columns and WIP limit from its workflow. */
+function resolveConfig(input: z.infer<typeof kanbanConfig>): KanbanConfig {
+    const withIds = <T, R>(record: Record<string, T>, fn: (value: T) => R) =>
+        Object.fromEntries(Object.entries(record).map(([id, value]) => [id, { ...fn(value), id }]));
+
+    return {
+        root: input.root,
+        fileType: input.fileType,
+        boards: withIds(input.boards, ({ columns: own, wipLimit, ...board }) => {
+            const shared = board.workflow === undefined ? undefined : input.workflows[board.workflow];
+            const limit = wipLimit ?? shared?.wipLimit;
+
+            return {
+                ...board,
+                ...(limit === undefined ? {} : { wipLimit: limit }),
+                columns: withIds(own ?? shared!.columns, ({ statuses, ...column }) => ({
+                    ...column,
+                    statuses: withIds(statuses, (status) => status),
+                })),
+            };
+        }),
+    };
+}
 
 export function config(file: string): KanbanConfig {
     try {
@@ -159,5 +209,5 @@ export function config(file: string): KanbanConfig {
 }
 
 export function validateConfig(config: unknown): KanbanConfig {
-    return kanbanConfig.parse(config);
+    return resolveConfig(kanbanConfig.parse(config));
 }

@@ -31,17 +31,30 @@ ln -s "$PWD/skills/kanban-ticket" "$PWD/skills/kanban-dispatch" <project>/.claud
 |---|---|
 | `root` | Folder for the kanban files. A relative path starts from the config file's folder |
 | `fileType` | Extension of the ticket content, e.g. `md` |
-| `statuses` | Every status ID used on the boards |
+| `workflows` | Optional. Columns that several boards share, by name: `{ "wipLimit": 3, "columns": { … } }` |
 | `boards` | Boards by ID |
+
+The key of a board, workflow, column or status is its ID. An `id` field may repeat it, but has to match.
 
 **Board**
 
 | Field | |
 |---|---|
-| `id`, `label` | The ID has to match the key. The same goes for columns and statuses |
+| `label` | Its name |
 | `prefix` | Start of the ticket IDs, e.g. `DEV` for `DEV-12`. Unique across boards |
-| `wipLimit` | Optional. Most tickets that can be started but not finished |
+| `wipLimit` | Optional. Most tickets that can be started but not finished. Wins over the workflow's |
 | `columns` | Columns by ID, in the order of the workflow |
+| `workflow` | Instead of `columns`: the name of a workflow, whose columns and `wipLimit` the board gets |
+
+Boards that work the same way share a workflow, so adding one is a single line:
+
+```json
+"workflows": { "delivery": { "wipLimit": 3, "columns": { "…": "…" } } },
+"boards": {
+    "shop": { "label": "Shop", "prefix": "SHOP", "workflow": "delivery" },
+    "blog": { "label": "Blog", "prefix": "BLOG", "workflow": "delivery", "wipLimit": 1 }
+}
+```
 
 **Column**
 
@@ -49,7 +62,7 @@ ln -s "$PWD/skills/kanban-ticket" "$PWD/skills/kanban-dispatch" <project>/.claud
 |---|---|
 | `start`, `end` | Exactly one column is the start, and another is the end. New tickets go in the start column, and tickets in the end column are finished |
 | `countsTowardWip` | Optional. Set it to `false` if tickets here shouldn't count toward the board's `wipLimit`, for example while a release is being watched. The start and end columns never count |
-| `statuses` | Statuses by ID. A status can be on several boards, but only once per board |
+| `statuses` | Statuses by ID. A status can be on several boards, but only once per board. Statuses with the same ID on different boards don't have to be the same |
 
 **Status**
 
@@ -66,7 +79,6 @@ For example, a status where a person reviews a design, and one that checks a rel
 
 ```json
 "hitl-rev-design": {
-    "id": "hitl-rev-design",
     "label": "Design review",
     "staleAfterMinutes": 1440,
     "takenStaleAfterMinutes": null,
@@ -74,7 +86,6 @@ For example, a status where a person reviews a design, and one that checks a rel
     "edges": { "design": "Changes requested", "build-queue": "Approved" }
 },
 "analysis-1-ops": {
-    "id": "analysis-1-ops",
     "label": "Health check after 15 minutes",
     "staleAfterMinutes": 30,
     "takenStaleAfterMinutes": 30,

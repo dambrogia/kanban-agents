@@ -22,6 +22,7 @@ export function board(configFile: () => string | undefined) {
                 label: board.label,
                 wip: board.wip(),
                 wipLimit: board.wipLimit ?? null,
+                workflow: board.workflow ?? null,
             }))
         ));
 

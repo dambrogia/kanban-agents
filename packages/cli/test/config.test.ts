@@ -7,8 +7,26 @@ import { exampleConfig, tempBoard } from './support/kanban.js';
 type Config = ReturnType<typeof exampleConfig>;
 
 describe('config', () => {
-    it('accepts the example', () => {
-        expect(validateConfig(exampleConfig())).toEqual(exampleConfig());
+    it('accepts the example, and fills in every id from its key', () => {
+        const board = validateConfig(exampleConfig()).boards.development!;
+
+        expect(board.id).toBe('development');
+        expect(board.columns.todo!.id).toBe('todo');
+        expect(board.columns.todo!.statuses.ready!.id).toBe('ready');
+    });
+
+    it('gives boards the columns and WIP limit of their workflow, unless they set their own limit', () => {
+        const value = exampleConfig();
+        const { columns, wipLimit, ...development } = value.boards.development;
+        value.workflows = { delivery: { wipLimit, columns } };
+        value.boards = {
+            development: { ...development, workflow: 'delivery' },
+            support: { label: 'Support', prefix: 'SUP', workflow: 'delivery', wipLimit: 1 },
+        };
+
+        const { boards } = validateConfig(value);
+        expect(boards.development).toEqual({ ...validateConfig(exampleConfig()).boards.development, workflow: 'delivery' });
+        expect(boards.support).toMatchObject({ id: 'support', wipLimit: 1, columns: boards.development!.columns });
     });
 
     it('resolves root from the config file, not the current directory', () => {
@@ -35,12 +53,26 @@ describe('config', () => {
         ['a missing prefix', (_, board) => { delete board.prefix; }, /prefix/],
         ['a lowercase prefix', (_, board) => { board.prefix = 'dev'; }, /uppercase/],
         ['a prefix used twice', (config, board) => { config.boards.other = { ...board, id: 'other' }; }, /already used by board/],
-        ['an ID that is not folder-safe', (config) => { config.statuses.push('../up'); }, /must be lowercase/],
+        ['a status key that is not folder-safe', (_, board) => { board.columns.todo.statuses['../up'] = board.columns.todo.statuses.ready; }, /must be lowercase/],
+        ['a board with columns and a workflow', (config, board) => {
+            config.workflows = { delivery: { columns: board.columns } };
+            board.workflow = 'delivery';
+        }, /has columns and a workflow/],
+        ['a board with neither columns nor a workflow', (_, board) => { delete board.columns; }, /needs columns or a workflow/],
+        ['a board with an unknown workflow', (_, board) => {
+            delete board.columns;
+            board.workflow = 'nope';
+        }, /"nope" is not in workflows/],
+        ['a mistake in a workflow', (config, board) => {
+            config.workflows = { delivery: { columns: structuredClone(board.columns) } };
+            config.workflows.delivery.columns.todo.statuses.ready.edges.nope = 'x';
+            delete board.columns;
+            board.workflow = 'delivery';
+        }, /"nope" is not a status on this board[\s\S]*workflows\.delivery\.columns\.todo\.statuses\.ready\.edges/],
         ['a file type with a path in it', (config) => { config.fileType = '/md'; }, /extension without the dot/],
         ['a board ID that differs from its key', (_, board) => { board.id = 'dev'; }, /must match its key "development"/],
         ['a column ID that differs from its key', (_, board) => { board.columns.todo.id = 'other'; }, /must match its key "todo"/],
         ['a status ID that differs from its key', (_, board) => { board.columns.todo.statuses.ready.id = 'other'; }, /must match its key "ready"/],
-        ['an undeclared status', (config) => { config.statuses.shift(); }, /missing from the top-level statuses/],
         ['a status in two columns of one board', (_, board) => {
             board.columns.active.statuses.ready = board.columns.todo.statuses.ready;
         }, /already in column "todo"/],

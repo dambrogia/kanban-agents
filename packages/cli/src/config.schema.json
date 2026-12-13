@@ -3,13 +3,12 @@
     "title": "Kanban CLI config",
     "type": "object",
     "additionalProperties": false,
-    "required": ["statuses", "root", "fileType", "boards"],
+    "required": [
+        "root",
+        "fileType",
+        "boards"
+    ],
     "properties": {
-        "statuses": {
-            "description": "IDs of every status used across the boards.",
-            "type": "array",
-            "items": { "$ref": "#/$defs/id" }
-        },
         "root": {
             "description": "Directory that holds the kanban files. Relative paths start from the config file's directory.",
             "$ref": "#/$defs/text"
@@ -19,10 +18,25 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9]+$"
         },
+        "workflows": {
+            "description": "Columns and a WIP limit that several boards share, keyed by workflow name. A board uses one with \"workflow\".",
+            "type": "object",
+            "propertyNames": {
+                "$ref": "#/$defs/id"
+            },
+            "additionalProperties": {
+                "$ref": "#/$defs/workflow"
+            }
+        },
         "boards": {
             "description": "Boards, keyed by board ID.",
             "type": "object",
-            "additionalProperties": { "$ref": "#/$defs/board" }
+            "additionalProperties": {
+                "$ref": "#/$defs/board"
+            },
+            "propertyNames": {
+                "$ref": "#/$defs/id"
+            }
         }
     },
     "$defs": {
@@ -32,41 +46,100 @@
             "pattern": "\\S"
         },
         "id": {
-            "description": "Used as a folder name, so lowercase letters, digits and dashes only. Must match the key it is declared under.",
+            "description": "Used as a folder name, so lowercase letters, digits and dashes only.",
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "optionalId": {
+            "description": "Optional: the key is the ID. If given, it must match the key.",
+            "$ref": "#/$defs/id"
+        },
+        "workflow": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "columns"
+            ],
+            "properties": {
+                "wipLimit": {
+                    "description": "The WIP limit of boards with this workflow, unless they set their own.",
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "columns": {
+                    "$ref": "#/$defs/columns"
+                }
+            }
         },
         "board": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "label", "prefix", "columns"],
+            "required": [
+                "label",
+                "prefix"
+            ],
             "properties": {
-                "id": { "$ref": "#/$defs/id" },
-                "label": { "$ref": "#/$defs/text" },
+                "id": {
+                    "$ref": "#/$defs/optionalId"
+                },
+                "label": {
+                    "$ref": "#/$defs/text"
+                },
                 "prefix": {
                     "description": "Start of every ticket ID on this board, e.g. \"DEV\" for DEV-12. Unique across boards.",
                     "type": "string",
                     "pattern": "^[A-Z][A-Z0-9]*$"
                 },
                 "wipLimit": {
-                    "description": "Most tickets that can be between the start and the end column. Only stops tickets from leaving the start column, unless started work is waiting on them. No limit when omitted.",
+                    "description": "Most tickets that can be between the start and the end column. Only stops tickets from leaving the start column, unless started work is waiting on them. No limit when omitted. Wins over the workflow's.",
                     "type": "integer",
                     "minimum": 1
                 },
                 "columns": {
-                    "description": "Columns, keyed by column ID. Exactly one is the start column and one other is the end column.",
-                    "type": "object",
-                    "additionalProperties": { "$ref": "#/$defs/column" }
+                    "$ref": "#/$defs/columns"
+                },
+                "workflow": {
+                    "description": "Instead of columns: the name of a workflow in \"workflows\", whose columns and wipLimit the board gets.",
+                    "$ref": "#/$defs/id"
                 }
+            },
+            "anyOf": [
+                {
+                    "required": [
+                        "columns"
+                    ]
+                },
+                {
+                    "required": [
+                        "workflow"
+                    ]
+                }
+            ]
+        },
+        "columns": {
+            "description": "Columns, keyed by column ID. Exactly one is the start column and one other is the end column.",
+            "type": "object",
+            "propertyNames": {
+                "$ref": "#/$defs/id"
+            },
+            "additionalProperties": {
+                "$ref": "#/$defs/column"
             }
         },
         "column": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "label", "statuses"],
+            "required": [
+                "label",
+                "statuses"
+            ],
             "properties": {
-                "id": { "$ref": "#/$defs/id" },
-                "label": { "$ref": "#/$defs/text" },
+                "id": {
+                    "$ref": "#/$defs/optionalId"
+                },
+                "label": {
+                    "$ref": "#/$defs/text"
+                },
                 "start": {
                     "description": "Whether this is a starting column. Treated as false when omitted.",
                     "type": "boolean"
@@ -82,25 +155,45 @@
                 "statuses": {
                     "description": "Statuses in this column, keyed by status ID.",
                     "type": "object",
-                    "additionalProperties": { "$ref": "#/$defs/status" }
+                    "additionalProperties": {
+                        "$ref": "#/$defs/status"
+                    },
+                    "propertyNames": {
+                        "$ref": "#/$defs/id"
+                    }
                 }
             }
         },
         "status": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "label", "staleAfterMinutes", "takenStaleAfterMinutes", "edges"],
+            "required": [
+                "label",
+                "staleAfterMinutes",
+                "takenStaleAfterMinutes",
+                "edges"
+            ],
             "properties": {
-                "id": { "$ref": "#/$defs/id" },
-                "label": { "$ref": "#/$defs/text" },
+                "id": {
+                    "$ref": "#/$defs/optionalId"
+                },
+                "label": {
+                    "$ref": "#/$defs/text"
+                },
                 "staleAfterMinutes": {
                     "description": "Minutes without a move, edit or comment before a ticket that waits here counts as stale. Null means never.",
-                    "type": ["number", "null"],
+                    "type": [
+                        "number",
+                        "null"
+                    ],
                     "exclusiveMinimum": 0
                 },
                 "takenStaleAfterMinutes": {
                     "description": "Minutes without a move, edit or comment before a taken ticket here counts as stale. Null means never.",
-                    "type": ["number", "null"],
+                    "type": [
+                        "number",
+                        "null"
+                    ],
                     "exclusiveMinimum": 0
                 },
                 "queued": {
@@ -120,8 +213,12 @@
                 "edges": {
                     "description": "Statuses a ticket can move to from this one. Each key is a status ID, each value says when to choose it.",
                     "type": "object",
-                    "propertyNames": { "$ref": "#/$defs/id" },
-                    "additionalProperties": { "$ref": "#/$defs/text" }
+                    "propertyNames": {
+                        "$ref": "#/$defs/id"
+                    },
+                    "additionalProperties": {
+                        "$ref": "#/$defs/text"
+                    }
                 }
             }
         }

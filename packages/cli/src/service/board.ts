@@ -42,6 +42,8 @@ export class Board {
     public readonly label: string;
     public readonly prefix: string;
     public readonly wipLimit: number | undefined;
+    /** The shared workflow its columns come from, if any. */
+    public readonly workflow: string | undefined;
     public readonly files: FileStructure;
 
     private config: BoardConfig;
@@ -78,6 +80,7 @@ export class Board {
         this.label = board.label;
         this.prefix = board.prefix;
         this.wipLimit = board.wipLimit;
+        this.workflow = board.workflow;
         this.config = board;
         this.kanban = config;
         this.files = new FileStructure(config.root, config.fileType);

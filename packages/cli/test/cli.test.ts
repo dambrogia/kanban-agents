@@ -178,7 +178,7 @@ describe('cli', () => {
         const { json } = setup();
 
         expect(json('board', 'list')).toEqual([
-            { id: 'development', prefix: 'DEV', label: 'Development', wip: 0, wipLimit: 3 },
+            { id: 'development', prefix: 'DEV', label: 'Development', wip: 0, wipLimit: 3, workflow: null },
         ]);
         expect(json('board', 'statuses', 'DEV')).toHaveLength(6);
         expect(json('board', 'statuses', 'DEV', '--column', 'active')).toMatchObject([
@@ -233,6 +233,22 @@ describe('cli', () => {
         expect(run(['search', '-k', 'two words']).err).toContain('must be letters, digits and dashes');
         expect(run(['search', '-k', 'login', '--board=nope']).code).toBe(3);
         expect(run(['ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--keywords=a|b']).code).toBe(1);
+    });
+
+    it('runs boards from a shared workflow, and lists which one', () => {
+        const { configFile, json } = setup();
+        const value = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+        const { columns, wipLimit, ...development } = value.boards.development;
+        value.workflows = { delivery: { wipLimit, columns } };
+        value.boards = { development: { ...development, workflow: 'delivery' }, shop: { label: 'Shop', prefix: 'SHOP', workflow: 'delivery' } };
+        fs.writeFileSync(configFile, JSON.stringify(value));
+
+        expect(json('board', 'list')).toMatchObject([
+            { id: 'development', workflow: 'delivery', wipLimit: 3 },
+            { id: 'shop', prefix: 'SHOP', workflow: 'delivery', wipLimit: 3 },
+        ]);
+        json('ticket', 'new', 'SHOP', '--title', 'a', '--priority', '1', '--status', 'ready');
+        expect(json('ticket', 'move', 'SHOP-1', 'in-progress')).toMatchObject({ status: 'in-progress', column: 'active' });
     });
 
     it('peeks and pops across several boards', () => {
