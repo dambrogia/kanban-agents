@@ -1,165 +1,58 @@
-import * as fs from 'node:fs';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Board } from '#src/service/board';
-import { validateConfig } from '#src/service/config';
-import { buildIndex, PARTITION_SIZE, search, terms } from '#src/service/search';
-import { exampleConfig, tempBoard } from './support/kanban.js';
+import { describe, expect, it } from 'vitest';
+import { InvalidError, NotFoundError } from '@kanban-agents/core';
+import { tempBoards } from './support/kanban.js';
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T12:00:00.000Z') }); });
-afterEach(() => { vi.useRealTimers(); });
+/** DEV-1 and OPS-1 about login, DEV-2 about billing, and DEV-3 about login but archived. */
+async function setup() {
+    const { kanban } = tempBoards();
+    await kanban.createTicket('DEV', { title: 'Login fails', priority: 1 });
+    await kanban.createTicket('DEV', { title: 'Billing', priority: 1, content: 'Invoices are late.' });
+    await kanban.createTicket('DEV', { title: 'Old login', priority: 1 });
+    await kanban.createTicket('OPS', { title: 'Login alerts', priority: 1, tags: { area: 'auth' } });
+    await kanban.move('DEV-3', 'cancelled');
+    await kanban.archive(['DEV'], 0);
 
-const create = (board: Board, ...keywords: string[]) => board.createTicket({ title: 'a', priority: 1, keywords });
-const found = (board: Board, ...keywords: string[]) => search(board, keywords, 20).tickets.map((ticket) => ticket.id);
-const index = (board: Board, partition = 1) => fs.readFileSync(board.files.searchPartition({ prefix: board.prefix, partition }), 'utf8');
+    return kanban;
+}
 
-describe('keywords', () => {
-    it('are lowercased, without duplicates, and only plain characters', () => {
-        const { board } = tempBoard();
-
-        expect(create(board, ' Login', 'login', 'sign-up').meta.keywords).toEqual(['login', 'sign-up']);
-        for (const keyword of ['two words', 'a,b', 'a|b', '-a', '']) {
-            expect(() => create(board, keyword)).toThrow(/keywords/);
-        }
-    });
-});
+const ids = (result: { hits: { id: string }[] }) => result.hits.map((hit) => hit.id).sort();
 
 describe('search', () => {
-    it('finds tickets with any of the keywords, newest first', () => {
-        const { board } = tempBoard();
-        create(board, 'login', 'auth');
-        create(board, 'docs');
-        create(board, 'login');
-        create(board);
+    it('finds tickets on every board, archived ones too', async () => {
+        const kanban = await setup();
+        const result = await kanban.search('login');
 
-        expect(found(board, 'login')).toEqual(['DEV-3', 'DEV-1']);
-        expect(found(board, 'auth', 'docs', 'login')).toEqual(['DEV-3', 'DEV-2', 'DEV-1']);
-        expect(search(board, ['login'], 1)).toMatchObject({ total: 2, tickets: [{ id: 'DEV-3' }] });
+        expect(result.total).toBe(3);
+        expect(ids(result)).toEqual(['DEV-1', 'DEV-3', 'OPS-1']);
+        expect(result.hits.find((hit) => hit.id === 'DEV-3')).toMatchObject({ archived: true, status: 'cancelled' });
     });
 
-    it('only matches whole keywords', () => {
-        const { board } = tempBoard();
-        create(board, 'authentication', 'pre-auth');
+    it('leaves out archived tickets when asked', async () => {
+        const kanban = await setup();
 
-        expect(found(board, 'auth')).toEqual([]);
-        // nor the ID in the same line
-        expect(found(board, 'dev-1')).toEqual([]);
+        expect(ids(await kanban.search('login', { archived: false }))).toEqual(['DEV-1', 'OPS-1']);
     });
 
-    it('finds nothing on a board without an index', () => {
-        const { board } = tempBoard();
+    it('takes boards by ID or prefix, and rejects unknown ones', async () => {
+        const kanban = await setup();
 
-        expect(search(board, ['login'], 20)).toEqual({ total: 0, tickets: [] });
-        expect(terms([board])).toEqual([]);
+        expect(ids(await kanban.search('login', { boards: ['DEV'] }))).toEqual(['DEV-1', 'DEV-3']);
+        expect(ids(await kanban.search('login', { boards: ['ops', 'support'] }))).toEqual(['OPS-1']);
+        await expect(kanban.search('login', { boards: ['nope'] })).rejects.toThrow(NotFoundError);
     });
 
-    it('follows changes to the keywords, and leaves the index alone otherwise', () => {
-        const { board } = tempBoard();
-        const ticket = create(board, 'login');
-        create(board, 'login');
-        ticket.removeKeywords(['login']);
-        ticket.addKeywords(['auth']);
-        expect([found(board, 'login'), found(board, 'auth')]).toEqual([['DEV-2'], ['DEV-1']]);
+    it('finds tag values and the markdown, and counts every match while it shows a limited number', async () => {
+        const kanban = await setup();
 
-        const { mtimeMs, ino } = fs.statSync(board.files.searchPartition({ prefix: 'DEV', partition: 1 }));
-        ticket.move('ready');
-        ticket.update({ title: 'b' });
-        expect(fs.statSync(board.files.searchPartition({ prefix: 'DEV', partition: 1 }))).toMatchObject({ mtimeMs, ino });
-
-        ticket.removeKeywords(['auth']);
-        expect(index(board)).toBe('DEV-2,|login|\n');
+        expect(ids(await kanban.search('auth'))).toEqual(['OPS-1']);
+        expect(ids(await kanban.search('invoices'))).toEqual(['DEV-2']);
+        expect(await kanban.search('login', { limit: 1 })).toMatchObject({ total: 3, hits: [expect.anything()] });
     });
 
-    it('includes archived tickets', () => {
-        const { board } = tempBoard();
-        create(board, 'login').move('cancelled');
-        vi.setSystemTime(Date.now() + 30 * 24 * 3_600_000);
-        board.archive(30);
+    it('needs a word to find, not only words to leave out', async () => {
+        const kanban = await setup();
 
-        expect(search(board, ['login'], 20)).toMatchObject({ total: 1, tickets: [{ id: 'DEV-1', archived: true }] });
-    });
-
-    it('spreads tickets over files by number', () => {
-        const { board } = tempBoard();
-        create(board, 'login');
-        fs.writeFileSync(board.files.counter({ board: board.id }), String(PARTITION_SIZE - 1));
-        create(board, 'login');
-        create(board, 'login');
-
-        expect(fs.readdirSync(board.files.search()).sort()).toEqual(['tickets-DEV-000001.csv', 'tickets-DEV-000002.csv']);
-        expect(index(board, 2)).toBe(`DEV-${PARTITION_SIZE + 1},|login|\n`);
-        expect(found(board, 'login')).toEqual([`DEV-${PARTITION_SIZE + 1}`, `DEV-${PARTITION_SIZE}`, 'DEV-1']);
-    });
-
-    it('keeps boards apart', () => {
-        const { dir } = tempBoard();
-        const value = exampleConfig();
-        value.root = join(dir, 'kanban');
-        value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
-        const boards = Board.all(validateConfig(value)) as [Board, Board];
-        create(boards[0], 'login');
-        create(boards[1], 'login', 'refund');
-
-        expect(boards.map((board) => found(board, 'login'))).toEqual([['DEV-1'], ['SUP-1']]);
-        expect(terms(boards)).toEqual([{ term: 'login', tickets: 2 }, { term: 'refund', tickets: 1 }]);
-        expect(terms([boards[0]], 'ref')).toEqual([]);
-    });
-});
-
-describe('terms', () => {
-    it('lists the most used first, and can be limited to some text', () => {
-        const { board } = tempBoard();
-        create(board, 'sign-up', 'login');
-        create(board, 'sign-up', 'sign-in');
-
-        expect(terms([board]).map(({ term }) => term)).toEqual(['sign-up', 'login', 'sign-in']);
-        expect(terms([board], 'sign')).toEqual([{ term: 'sign-up', tickets: 2 }, { term: 'sign-in', tickets: 1 }]);
-    });
-});
-
-describe('build', () => {
-    it('restores a lost or wrong index, including archived tickets', () => {
-        const { board } = tempBoard();
-        create(board, 'old').move('cancelled');
-        vi.setSystemTime(Date.now() + 30 * 24 * 3_600_000);
-        board.archive(30);
-        create(board, 'login');
-        create(board);
-        const expected = 'DEV-1,|old|\nDEV-2,|login|\n';
-
-        fs.rmSync(board.files.search(), { recursive: true });
-        expect(buildIndex(board)).toBe(2);
-        expect(index(board).split('\n').sort()).toEqual(expected.split('\n').sort());
-
-        fs.writeFileSync(board.files.searchPartition({ prefix: 'DEV', partition: 1 }), 'DEV-2,|wrong|\nDEV-9,|gone|\nnonsense');
-        fs.writeFileSync(board.files.searchPartition({ prefix: 'DEV', partition: 2 }), 'DEV-25001,|gone|\n');
-        buildIndex(board);
-        expect(index(board).split('\n').sort()).toEqual(expected.split('\n').sort());
-        expect(index(board, 2)).toBe('');
-    });
-
-    it('keeps changes that are made while it reads the tickets', () => {
-        const { board } = tempBoard();
-        const [changed, cleared] = [create(board, 'old'), create(board, 'old')];
-        create(board, 'same');
-
-        // the last ticket is read after the first two, so change those at that moment
-        const ticketAt = board.ticketAt.bind(board);
-        const spy = vi.spyOn(board, 'ticketAt').mockImplementation((path) => {
-            const ticket = ticketAt(path);
-
-            if (path.endsWith('DEV-3')) {
-                spy.mockRestore();
-                changed.removeKeywords(['old']);
-                changed.addKeywords(['new']);
-                cleared.removeKeywords(['old']);
-                create(board, 'added');
-            }
-
-            return ticket;
-        });
-        buildIndex(board);
-
-        expect(index(board).split('\n').sort()).toEqual(['', 'DEV-1,|new|', 'DEV-3,|same|', 'DEV-4,|added|']);
+        await expect(kanban.search('-login')).rejects.toThrow(InvalidError);
+        await expect(kanban.search('  ')).rejects.toThrow(InvalidError);
     });
 });

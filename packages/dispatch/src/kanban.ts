@@ -20,7 +20,8 @@ export type Ticket = {
     /** What the ticket waits on: another ticket, or, without one, a person. */
     blockedBy: { ticket?: string; reason?: string; at: string; blocking: boolean }[];
     assignees: string[];
-    path: string;
+    /** The ticket's markdown file. Not printed by kanban until phase 4 of docs/kanban-agents-PLAN.md copies it into the worktree. */
+    path?: string;
 };
 
 /** What kanban-cli prints for a board. */
@@ -97,10 +98,12 @@ export class Kanban {
             ...(by.ticket ? [`--by=${by.ticket}`] : []), ...(by.reason ? [`--reason=${by.reason}`] : [])]);
     }
 
-    create(board: string, ticket: { title: string; priority: number; status: string; content: string; keywords?: string[] }): Ticket {
+    create(board: string, ticket: { title: string; priority: number; status: string; content: string; tags?: Record<string, string> }): Ticket {
+        const tags = Object.entries(ticket.tags ?? {}).map(([name, value]) => `--tag=${name}:${value}`);
+
         return this.json([
             'ticket', 'new', board, '--title', ticket.title, `--priority=${ticket.priority}`, `--status=${ticket.status}`,
-            ...(ticket.keywords ? [`--keywords=${ticket.keywords.join(',')}`] : []), '--file', '-',
+            ...tags, '--file', '-', '--author', AUTHOR,
         ], ticket.content);
     }
 

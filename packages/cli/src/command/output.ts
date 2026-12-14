@@ -1,19 +1,12 @@
-import type { Ticket } from '#src/service/ticket';
+import type { TicketView } from '@kanban-agents/core';
 
 export function printJson(value: unknown): void {
     console.log(JSON.stringify(value, null, 2));
 }
 
-/** The meta and where to find the content, which is too big to include. */
-export function summary(ticket: Ticket) {
-    return {
-        ...ticket.meta,
-        column: ticket.board.columnOf(ticket.status).id,
-        blocked: ticket.isBlocked(),
-        looping: ticket.isLooping(),
-        archived: ticket.archived,
-        path: ticket.contentPath,
-    };
+/** The ticket without its markdown, which is too big to include, and what the rules say about it. */
+export function summary({ ticket: { content: _content, visits: _visits, ...ticket }, column, blocked, looping }: TicketView) {
+    return { ...ticket, column, blocked, looping, archived: ticket.archivedAt !== null };
 }
 
 /** An aligned markdown table. */

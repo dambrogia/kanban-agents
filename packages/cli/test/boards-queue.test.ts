@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NotFoundError } from '#src/service/errors';
-import { popFrom, queueOf } from '#src/service/queue';
-import type { Ticket } from '#src/service/ticket';
+import { NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
 import { tempBoards } from './support/kanban.js';
 
 const MINUTE = 60_000;
@@ -9,60 +7,64 @@ const MINUTE = 60_000;
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T12:00:00.000Z') }); });
 afterEach(() => { vi.useRealTimers(); });
 
-const ids = (tickets: Ticket[]) => tickets.map((ticket) => ticket.id);
+const ids = (tickets: TicketView[]) => tickets.map(({ ticket }) => ticket.id);
 const later = () => vi.setSystemTime(Date.now() + MINUTE);
+const queue = async (kanban: Kanban, boards: string[], statuses?: string[]) => ids(await kanban.peek(boards, { statuses, count: Infinity }));
+const pop = async (kanban: Kanban, boards: string[], maxTaken?: number) => (await kanban.pop(boards, { maxTaken }))?.ticket.id;
 
 describe('one queue for several boards', () => {
-    it('goes by priority, then furthest along, then oldest by creation', () => {
-        const { boards: [dev, sup] } = tempBoards();
+    it('goes by priority, then furthest along, then oldest by creation', async () => {
+        const { kanban } = tempBoards();
+        const create = (board: string, priority = 2) => kanban.createTicket(board, { title: 'a', priority, status: 'ready' });
         // SUP-1 is older than DEV-3, although its number is lower than DEV-2's
-        dev.createTicket({ title: 'a', priority: 2, status: 'ready' });
-        dev.createTicket({ title: 'a', priority: 2, status: 'ready' });
+        await create('DEV');
+        await create('DEV');
         later();
-        sup.createTicket({ title: 'a', priority: 2, status: 'ready' });
+        await create('SUP');
         later();
-        dev.createTicket({ title: 'a', priority: 2, status: 'ready' });
-        sup.createTicket({ title: 'a', priority: 1, status: 'ready' });
-        sup.createTicket({ title: 'a', priority: 2, status: 'ready' }).move('in-progress');
+        await create('DEV');
+        await create('SUP', 1);
+        await create('SUP');
+        await kanban.move('SUP-3', 'in-progress');
 
-        expect(ids(queueOf([dev, sup]))).toEqual(['SUP-2', 'SUP-3', 'DEV-1', 'DEV-2', 'SUP-1', 'DEV-3']);
+        expect(await queue(kanban, ['DEV', 'SUP'])).toEqual(['SUP-2', 'SUP-3', 'DEV-1', 'DEV-2', 'SUP-1', 'DEV-3']);
     });
 
-    it('only includes the boards it is given, once each', () => {
-        const { boards: [dev, sup, ops] } = tempBoards();
-        dev.createTicket({ title: 'a', priority: 1 });
-        ops.createTicket({ title: 'a', priority: 1 });
+    it('only includes the boards it is given, once each', async () => {
+        const { kanban } = tempBoards();
+        await kanban.createTicket('DEV', { title: 'a', priority: 1 });
+        await kanban.createTicket('OPS', { title: 'a', priority: 1 });
 
-        expect(ids(queueOf([dev, sup, dev]))).toEqual(['DEV-1']);
-        expect(ids(queueOf([ops]))).toEqual(['OPS-1']);
+        expect(await queue(kanban, ['DEV', 'support', 'development'])).toEqual(['DEV-1']);
+        expect(await queue(kanban, ['ops'])).toEqual(['OPS-1']);
     });
 
-    it('filters by status on the boards that have it, and rejects one that no board has', () => {
-        const { boards: [dev, sup] } = tempBoards();
-        dev.createTicket({ title: 'a', priority: 1, status: 'ready' });
-        dev.createTicket({ title: 'a', priority: 1 });
-        sup.createTicket({ title: 'a', priority: 1, status: 'ready' });
+    it('filters by status on the boards that have it, and rejects one that no board has', async () => {
+        const { kanban } = tempBoards();
+        await kanban.createTicket('DEV', { title: 'a', priority: 1, status: 'ready' });
+        await kanban.createTicket('DEV', { title: 'a', priority: 1 });
+        await kanban.createTicket('SUP', { title: 'a', priority: 1, status: 'ready' });
 
-        expect(ids(queueOf([dev, sup], ['ready']))).toEqual(['DEV-1', 'SUP-1']);
-        expect(() => queueOf([dev, sup], ['nope'])).toThrow(NotFoundError);
+        expect(await queue(kanban, ['DEV', 'SUP'], ['ready'])).toEqual(['DEV-1', 'SUP-1']);
+        await expect(queue(kanban, ['DEV', 'SUP'], ['nope'])).rejects.toThrow(NotFoundError);
     });
 
-    it('pops across the boards, up to a limit counted only on those boards', () => {
-        const { boards: [dev, sup, ops] } = tempBoards();
-        for (const board of [dev, sup, ops]) {
-            board.createTicket({ title: 'a', priority: 1 });
-            board.createTicket({ title: 'a', priority: 1 });
+    it('pops across the boards, up to a limit counted only on those boards', async () => {
+        const { kanban } = tempBoards();
+        for (const board of ['DEV', 'SUP', 'OPS']) {
+            await kanban.createTicket(board, { title: 'a', priority: 1 });
+            await kanban.createTicket(board, { title: 'a', priority: 1 });
             later();
         }
-        ops.pop();
-        ops.pop();
+        await pop(kanban, ['OPS']);
+        await pop(kanban, ['OPS']);
 
         // OPS has 2 taken, but it isn't in this group
-        expect(popFrom([dev, sup], { maxTaken: 2 })?.id).toBe('DEV-1');
-        expect(popFrom([dev, sup], { maxTaken: 2 })?.id).toBe('DEV-2');
-        expect(popFrom([dev, sup], { maxTaken: 2 })).toBeUndefined();
-        expect(popFrom([sup, ops], { maxTaken: 3 })?.id).toBe('SUP-1');
-        expect(popFrom([sup, ops], { maxTaken: 3 })).toBeUndefined();
-        expect(popFrom([dev, sup])?.id).toBe('SUP-2');
+        expect(await pop(kanban, ['DEV', 'SUP'], 2)).toBe('DEV-1');
+        expect(await pop(kanban, ['DEV', 'SUP'], 2)).toBe('DEV-2');
+        expect(await pop(kanban, ['DEV', 'SUP'], 2)).toBeUndefined();
+        expect(await pop(kanban, ['SUP', 'OPS'], 3)).toBe('SUP-1');
+        expect(await pop(kanban, ['SUP', 'OPS'], 3)).toBeUndefined();
+        expect(await pop(kanban, ['DEV', 'SUP'])).toBe('SUP-2');
     });
 });

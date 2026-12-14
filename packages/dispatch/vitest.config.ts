@@ -7,5 +7,7 @@ export default defineConfig({
     },
     test: {
         include: ['test/**/*.test.ts'],
+        // every test runs the kanban CLI dozens of times, as separate processes
+        testTimeout: 20_000,
     },
 });

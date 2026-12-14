@@ -1,6 +1,6 @@
 # kanban
 
-Kanban boards for agents, stored as plain files. Each ticket is a folder with a markdown file. Tickets move between statuses, but only along the edges that the config allows.
+Kanban boards for agents. Each ticket has a markdown text and attachments, and moves between statuses, but only along the edges that the config allows. Tickets are kept in a sqlite database, through `@kanban-agents/store`, and the rules are in `@kanban-agents/core`.
 
 ## Setup
 
@@ -13,9 +13,9 @@ npm install                 # installs and builds every package
 npm link -w packages/cli   # makes `kanban` available everywhere
 ```
 
-Copy `src/example.config.json` to a `kanban.config.json`, adjust it, and check it with `kanban board list`.
+Copy `packages/core/example.config.json` to a `kanban.config.json`, add a `root`, adjust it, and check it with `kanban board list`.
 
-The CLI uses `--config`, then the `KANBAN_CONFIG` variable, then the nearest `kanban.config.json` going up from the current folder. All agents have to share one kanban folder: locks and ticket numbers don't work across copies.
+The CLI uses `--config`, then the `KANBAN_CONFIG` variable, then the nearest `kanban.config.json` going up from the current folder. The database is `KANBAN_DATABASE`, or `kanban.db` in `root`. All agents have to share one database.
 
 To give agents the skills, link them into a project:
 
@@ -30,8 +30,8 @@ ln -s "$PWD/skills/kanban-ticket" "$PWD/skills/kanban-dispatch" <project>/.claud
 
 | Field | |
 |---|---|
-| `root` | Folder for the kanban files. A relative path starts from the config file's folder |
-| `fileType` | Extension of the ticket content, e.g. `md` |
+| `root` | Folder for `kanban.db`, unless `KANBAN_DATABASE` is set. A relative path starts from the config file's folder. Goes away once the CLI talks to a server (phase 3 of `docs/kanban-agents-PLAN.md`) |
+| `limits` | Optional. Sizes in bytes: `ticketBytes` for the markdown (64 KB), `attachmentBytes` for one attachment (10 MB), `ticketAttachmentBytes` for all of a ticket's attachments (50 MB) |
 | `workflows` | Optional. Columns that several boards share, by name: `{ "wipLimit": 3, "columns": { … } }` |
 | `boards` | Boards by ID |
 
@@ -115,7 +115,7 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 
 | Exit code | |
 |---|---|
-| 1 | General, including wrong options |
+| 1 | General, including wrong options and input that breaks a rule, such as markdown over its limit |
 | 2 | Move not allowed: no edge, blocked, or the board is at its WIP limit |
 | 3 | Board, column, status or ticket not found |
 | 4 | Invalid or missing config |
@@ -174,7 +174,7 @@ kanban board view OPS --tag project:dga                    # only tickets with a
 
 **Blockers.** A blocked ticket can only move to the end column. A blocking ticket stops counting once it is in its end column, and the tickets it blocked get a note in their log. Tickets can block each other across boards.
 
-**Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change made through the CLI, including comments. Editing `ticket.md` directly doesn't count. Blocked tickets are never stale, and for delayed tickets the clock starts when the delay is over.
+**Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change to the ticket, including comments. Attachments don't count. Blocked tickets are never stale, and for delayed tickets the clock starts when the delay is over.
 
 **Health.** `board health DEV` prints how much work gets done, and exits with code 6 if:
 
@@ -184,52 +184,36 @@ kanban board view OPS --tag project:dga                    # only tickets with a
 
 A ticket is pulled when it goes from free to taken, by `board pop` or `ticket move --take`. An empty queue is healthy. `board activity DEV -n 20` shows the latest takes, moves and releases.
 
-**Search.** `kanban search -k login -k auth` finds tickets with either keyword on every board, archived or not. Results are grouped by board, newest first, 20 per board unless you give `-n`. `--board=DEV,SUP` limits the boards. Keywords are whole words: `auth` doesn't find `authentication`. They are lowercased, and may only have letters, digits and dashes. `ticket keyword add DEV-12 login,sso` and `ticket keyword remove DEV-12 sso` change them one at a time, like tags.
+**Search.** `kanban search login "single sign on" -saml` finds tickets that have every word and phrase, and none of the `-` ones, in their title, markdown, tag values or text attachments. The best matches come first, with a snippet that shows each match in `[brackets]`. A match in the title weighs most, then the markdown and tags, then attachments. Archived tickets are included unless you give `--no-archived`. `--board=DEV,SUP` limits the boards, and `-n` the number of results (20).
 
-`kanban search terms sign` lists the keywords that contain `sign`, most used first, so agents can reuse the words that are already there.
+Words match whole, ignoring case and accents: `auth` doesn't find `authentication`. Search is kept up to date in the same transaction as each change.
 
-The index is in `<root>/search`, with a line for every ticket that has keywords, in files of 25,000 tickets. It is updated when a ticket's keywords change. A search reads all of it, which takes about half a second with 3 million tickets. If the index gets lost or wrong, or after an import, `kanban search build` builds it again from every ticket. That is slow, but agents can keep working in the meantime.
-
-**Archive.** `board archive` moves finished tickets out of the way, by the date of their last change. They can still be viewed and keep their number, but can't be changed.
-
-## Files
-
-```
-<root>/search/tickets-DEV-000001.csv           keywords of DEV-1 to DEV-25000
-<root>/boards/<board>/
-  tickets/DEV-12/
-    ticket.md                                  the content
-    meta.json                                  title, status, priority and so on
-    log.jsonl                                  moves, comments, blocks and takes
-    attachments/                               files that belong to the ticket, such as a spec or a review
-  columns/<column>/statuses/<status>/DEV-12    link to the ticket
-  archives/2026/12/11/DEV-13/
-  activity/2026-12-11.jsonl                    takes, moves and releases on the whole board
-  counter                                      last ticket number
-  locks/
-```
-
-`ticket.md` and the files in `attachments/` can be edited directly. `ticket view` lists the attachments with their paths, and `attachmentsPath` is the folder to add them to. Attachments move with the ticket when it is archived. Change everything else through the CLI, which locks the files. Reading them is always fine, for example to search:
+**Attachments.** Files that belong to a ticket, such as a spec, a review or a screenshot. Names can have folders, such as `reviews/2.md`.
 
 ```sh
-grep -ril "login" <root>/boards/*/tickets
+kanban ticket attach DEV-12 spec.md                        # adds it, or replaces the one with that name
+kanban ticket attach DEV-12 - --name reviews/2.md < review.md
+kanban ticket attachment DEV-12 spec.md                    # prints it
+kanban ticket attachment DEV-12 spec.md --out ./spec.md
+kanban ticket detach DEV-12 spec.md
 ```
 
-If `meta.json` and a link disagree, for example after a crash, `meta.json` is right and `kanban board repair <board>` fixes the link.
+`ticket view` lists them with their size and sha256. Text attachments are searchable.
+
+**Archive.** `board archive` sets `archivedAt` on finished tickets that had no change for `--days` (30). They leave the board's columns, but can still be viewed and searched, and keep their number. They can't be changed any more.
+
+**Transactions.** Every command is one transaction on the database, which checks the rules and writes in one go. Two agents that move the same ticket at once can't both succeed: the second one sees the first one's change and fails, or finds the move no longer allowed. Every write raises the ticket's `version` by one.
 
 ## Housekeeping
 
 ```cron
 0 3 * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board archive --days=30
-5 3 * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board repair DEV
 */15 * * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board health DEV --minutes=60 || <send an alert>
 ```
 
 Run `board health` from cron and not from the dispatcher: if the dispatcher is what died, it can't report that. Make `--minutes` longer than the time between two runs of the dispatcher.
 
-The files in `activity` can be compressed or deleted when you don't need them any more. Keep at least the days that `board health` looks at.
-
-In git, ignore `columns/`, the `locks/` folders and `search/`. `board repair` creates the links again, and `search build` the index.
+Back up `kanban.db` with `sqlite3 kanban.db ".backup <file>"`, which is safe while agents work. Copying the file isn't.
 
 Cron has a short `PATH`, so you may need the full path to `kanban` and `node`. `board stale` only reports, so let the dispatcher run it: it decides what to do with each ticket.
 

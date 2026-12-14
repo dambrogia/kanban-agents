@@ -1,6 +1,6 @@
 {
     "name": "@kanban-agents/cli",
-    "description": "node console tool to manage work in kanban board",
+    "description": "The kanban command: boards, tickets, moves, blockers and the queue",
     "keywords": [
         "node",
         "kanban",
@@ -12,9 +12,10 @@
     "version": "0.0.1",
     "type": "module",
     "bin": {
-        "kanban": "dist/bin/console.js"
+        "kanban": "bin/kanban.js"
     },
     "files": [
+        "bin",
         "dist",
         "skills"
     ],
@@ -23,7 +24,6 @@
     },
     "scripts": {
         "build": "tsc",
-        "prepare": "tsc",
         "watch": "tsc --watch",
         "typecheck": "tsc -p tsconfig.test.json",
         "test": "npm run build && vitest run",
@@ -36,8 +36,9 @@
     },
     "dependencies": {
         "@commander-js/extra-typings": "^15.1.0",
-        "commander": "^15.1.0",
-        "zod": "^4.6.7"
+        "@kanban-agents/core": "*",
+        "@kanban-agents/store": "*",
+        "commander": "^15.1.0"
     },
     "repository": {
         "type": "git",

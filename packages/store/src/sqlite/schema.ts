@@ -1,0 +1,66 @@
+import { blob, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import type { Activity, LogEntry, PendingMove } from '@kanban-agents/core';
+
+/** One row per ticket. Tags and blockers have their own tables. Times are ISO strings, which sort as they should. */
+export const tickets = sqliteTable('tickets', {
+    id: text('id').primaryKey(),
+    board: text('board').notNull(),
+    title: text('title').notNull(),
+    status: text('status').notNull(),
+    priority: integer('priority').notNull(),
+    assignees: text('assignees', { mode: 'json' }).$type<string[]>().notNull(),
+    takenAt: text('taken_at'),
+    waitUntil: text('wait_until'),
+    hold: text('hold', { mode: 'json' }).$type<{ by: string; at: string }>(),
+    pendingMove: text('pending_move', { mode: 'json' }).$type<PendingMove>(),
+    visits: text('visits', { mode: 'json' }).$type<Record<string, number>>().notNull(),
+    content: text('content').notNull(),
+    version: integer('version').notNull(),
+    createdBy: text('created_by'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    archivedAt: text('archived_at'),
+}, (table) => [index('tickets_board').on(table.board, table.archivedAt)]);
+
+export const ticketTags = sqliteTable('ticket_tags', {
+    ticket: text('ticket').notNull().references(() => tickets.id),
+    name: text('name').notNull(),
+    value: text('value').notNull(),
+}, (table) => [primaryKey({ columns: [table.ticket, table.name] }), index('ticket_tags_value').on(table.name, table.value)]);
+
+/** In the order they were added. */
+export const blockers = sqliteTable('blockers', {
+    ticket: text('ticket').notNull().references(() => tickets.id),
+    position: integer('position').notNull(),
+    blockingTicket: text('blocking_ticket'),
+    reason: text('reason'),
+    at: text('at').notNull(),
+}, (table) => [primaryKey({ columns: [table.ticket, table.position] }), index('blockers_blocking').on(table.blockingTicket)]);
+
+/** Every event of every ticket. Takes, moves and releases also carry the board's activity line. */
+export const ticketLog = sqliteTable('ticket_log', {
+    seq: integer('seq').primaryKey({ autoIncrement: true }),
+    ticket: text('ticket').notNull().references(() => tickets.id),
+    board: text('board').notNull(),
+    at: text('at').notNull(),
+    type: text('type').notNull(),
+    entry: text('entry', { mode: 'json' }).$type<LogEntry>().notNull(),
+    activity: text('activity', { mode: 'json' }).$type<Activity>(),
+}, (table) => [index('ticket_log_ticket').on(table.ticket, table.seq), index('ticket_log_board').on(table.board, table.at)]);
+
+export const attachments = sqliteTable('attachments', {
+    ticket: text('ticket').notNull().references(() => tickets.id),
+    /** May include subfolders, such as reviews/1.md. */
+    name: text('name').notNull(),
+    bytes: blob('bytes', { mode: 'buffer' }).notNull(),
+    size: integer('size').notNull(),
+    sha256: text('sha256').notNull(),
+    isText: integer('is_text', { mode: 'boolean' }).notNull(),
+    updatedAt: text('updated_at').notNull(),
+}, (table) => [primaryKey({ columns: [table.ticket, table.name] })]);
+
+/** The last ticket number of each prefix. */
+export const boardCounters = sqliteTable('board_counters', {
+    prefix: text('prefix').primaryKey(),
+    last: integer('last').notNull(),
+});

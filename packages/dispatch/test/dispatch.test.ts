@@ -20,7 +20,7 @@ describe('a run that does its job', () => {
 
         const ticket = p.cli('ticket', 'view', 'DEV-1');
         expect(ticket).toMatchObject({ status: 'in-progress', takenAt: null, hold: null, pendingMove: null });
-        expect(ticket.log.map(({ type }: { type: string }) => type)).toEqual(['take', 'hold', 'pending-move', 'commit', 'move']);
+        expect(ticket.log.map(({ type }: { type: string }) => type)).toEqual(['create', 'take', 'hold', 'pending-move', 'commit', 'move']);
         expect(fs.readFileSync(join(p.repo, 'work.txt'), 'utf8')).toBe('done\n');
         expect(p.git('log', '--format=%s', '-1').trim()).toMatch(/^Merge kanban\/DEV-1: ready/);
         expect(p.git('log', '--format=%s', 'HEAD^2', '-1').trim()).toMatch(/^DEV-1: ready/);
@@ -269,8 +269,8 @@ describe('merge conflicts', () => {
         await run(p);
 
         const conflict = p.cli('ticket', 'view', 'OPS-1');
-        expect(conflict).toMatchObject({ title: 'Merge conflict: kanban/DEV-1 into main', priority: 1, status: 'ready', keywords: ['merge-conflict'] });
-        const content = fs.readFileSync(conflict.path, 'utf8');
+        expect(conflict).toMatchObject({ title: 'Merge conflict: kanban/DEV-1 into main', priority: 1, status: 'ready', tags: { kind: 'merge-conflict' }, createdBy: 'kanban-dispatch' });
+        const content = p.content('OPS-1');
         expect(content).toContain(`- Repository: ${p.repo}`);
         expect(content).toContain('- Target branch: main');
         expect(content).toContain('- Branch: kanban/DEV-1');
@@ -409,7 +409,7 @@ describe('the tick', () => {
         expect(await run(p)).toMatchObject({ recovered: ['DEV-1'], started: ['DEV-1'] });
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
         expect(hooks(p)[0]).toMatch(/^notify warn DEV-1: run gone stopped without finishing/);
-        expect(p.cli('ticket', 'view', 'DEV-1').log.map(({ type }: { type: string }) => type).slice(0, 3)).toEqual(['take', 'hold', 'abort']);
+        expect(p.cli('ticket', 'view', 'DEV-1').log.map(({ type }: { type: string }) => type).slice(0, 4)).toEqual(['create', 'take', 'hold', 'abort']);
     });
 
     it('does nothing while paused', async () => {

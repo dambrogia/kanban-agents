@@ -1,0 +1,273 @@
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ConflictError, NotFoundError, parseSearch, type LogRecord, type Storage, type Ticket, type TicketFilter } from '@kanban-agents/core';
+import { SqliteStorage } from '#src/sqlite/storage';
+
+/** Each backend runs the same suite. postgres joins once it is supported. */
+const backends: [string, () => Storage][] = [
+    ['sqlite', () => new SqliteStorage(join(tempDir(), 'kanban.db'))],
+];
+
+const opened: Storage[] = [];
+afterEach(async () => {
+    await Promise.all(opened.splice(0).map((storage) => storage.close()));
+});
+
+function tempDir(): string {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'kanban-store-'));
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+    return dir;
+}
+
+const AT = '2026-06-15T12:00:00.000Z';
+
+function ticket(id: string, changes: Partial<Ticket> = {}): Ticket {
+    return {
+        id,
+        board: 'development',
+        title: 'Fix login',
+        status: 'ready',
+        priority: 2,
+        tags: {},
+        assignees: [],
+        takenAt: null,
+        waitUntil: null,
+        blockedBy: [],
+        hold: null,
+        pendingMove: null,
+        visits: { ready: 1 },
+        content: '',
+        version: 1,
+        createdBy: null,
+        createdAt: AT,
+        updatedAt: AT,
+        archivedAt: null,
+        ...changes,
+    };
+}
+
+const moved = (id: string, at: string, from: string, to: string): LogRecord => ({
+    entry: { at, type: 'move', from, to },
+    activity: { at, ticket: id, type: 'move', from, to, pulled: false },
+});
+
+describe.each(backends)('%s storage', (_, open) => {
+    const storage = () => {
+        const created = open();
+        opened.push(created);
+        return created;
+    };
+
+    it('stores a ticket with its tags, blockers and other fields as they were', async () => {
+        const store = storage();
+        const full = ticket('DEV-1', {
+            tags: { size: 'light', area: 'ui' },
+            assignees: ['builder'],
+            blockedBy: [{ ticket: 'DEV-2', at: AT }, { reason: 'waiting on the owner', at: AT }],
+            hold: { by: 'run-1', at: AT },
+            pendingMove: { to: 'done', at: AT, take: true },
+            visits: { backlog: 1, ready: 2 },
+            content: '# Login\n',
+            createdBy: 'human',
+        });
+
+        await store.transaction((tx) => tx.insert(full, []));
+
+        expect(await store.transaction((tx) => tx.ticket('DEV-1'))).toEqual(full);
+        expect(await store.transaction((tx) => tx.ticket('DEV-9'))).toBeUndefined();
+    });
+
+    it('counts ticket numbers per prefix', async () => {
+        const store = storage();
+        const numbers = await store.transaction(async (tx) => [
+            await tx.nextNumber('DEV'), await tx.nextNumber('DEV'), await tx.nextNumber('OPS'),
+        ]);
+
+        expect(numbers).toEqual([1, 2, 1]);
+    });
+
+    it('writes nothing from a transaction that fails', async () => {
+        const store = storage();
+        const failed = store.transaction(async (tx) => {
+            await tx.nextNumber('DEV');
+            await tx.insert(ticket('DEV-1'), [{ entry: { at: AT, type: 'create', status: 'ready' } }]);
+            throw new Error('failed');
+        });
+
+        await expect(failed).rejects.toThrow('failed');
+        expect(await store.transaction((tx) => tx.tickets({}))).toEqual([]);
+        expect(await store.transaction((tx) => tx.nextNumber('DEV'))).toBe(1);
+    });
+
+    it('updates only the version it read, and replaces tags and blockers', async () => {
+        const store = storage();
+        await store.transaction((tx) => tx.insert(ticket('DEV-1', { tags: { a: 'x' }, blockedBy: [{ reason: 'r', at: AT }] }), []));
+
+        const saved = await store.transaction((tx) => tx.update(ticket('DEV-1', { tags: { b: 'y' }, title: 'New' }), 1, []));
+        expect(saved).toMatchObject({ version: 2, tags: { b: 'y' }, blockedBy: [], title: 'New' });
+        expect(await store.transaction((tx) => tx.ticket('DEV-1'))).toEqual(saved);
+
+        await expect(store.transaction((tx) => tx.update(ticket('DEV-1'), 1, []))).rejects.toThrow(ConflictError);
+        await expect(store.transaction((tx) => tx.update(ticket('DEV-9'), 1, []))).rejects.toThrow(NotFoundError);
+    });
+
+    it('filters tickets by board, ID and archived', async () => {
+        const store = storage();
+        await store.transaction(async (tx) => {
+            await tx.insert(ticket('DEV-1'), []);
+            await tx.insert(ticket('DEV-2', { archivedAt: AT }), []);
+            await tx.insert(ticket('OPS-1', { board: 'ops' }), []);
+        });
+        const ids = async (filter: TicketFilter) =>
+            (await store.transaction((tx) => tx.tickets(filter))).map((found) => found.id).sort();
+
+        expect(await ids({})).toEqual(['DEV-1', 'DEV-2', 'OPS-1']);
+        expect(await ids({ boards: ['development'] })).toEqual(['DEV-1', 'DEV-2']);
+        expect(await ids({ archived: false })).toEqual(['DEV-1', 'OPS-1']);
+        expect(await ids({ archived: true })).toEqual(['DEV-2']);
+        expect(await ids({ ids: ['OPS-1', 'DEV-9'] })).toEqual(['OPS-1']);
+    });
+
+    it('keeps the log per ticket, and the activity per board, oldest first', async () => {
+        const store = storage();
+        await store.transaction(async (tx) => {
+            await tx.insert(ticket('DEV-1'), [{ entry: { at: AT, type: 'create', status: 'ready' } }]);
+            await tx.insert(ticket('OPS-1', { board: 'ops' }), []);
+            await tx.update(ticket('DEV-1', { status: 'in-progress' }), 1, [moved('DEV-1', '2026-06-15T13:00:00.000Z', 'ready', 'in-progress')]);
+            await tx.update(ticket('DEV-1', { status: 'done' }), 2, [
+                { entry: { at: '2026-06-15T14:00:00.000Z', type: 'comment', comment: 'shipped' } },
+                moved('DEV-1', '2026-06-15T14:00:00.000Z', 'in-progress', 'done'),
+            ]);
+            await tx.update(ticket('OPS-1', { board: 'ops', status: 'done' }), 1, [moved('OPS-1', '2026-06-15T15:00:00.000Z', 'ready', 'done')]);
+        });
+
+        const log = await store.transaction((tx) => tx.log('DEV-1'));
+        expect(log.map((entry) => entry.type)).toEqual(['create', 'move', 'comment', 'move']);
+
+        const activity = (options: { since?: Date; last?: number }) => store.transaction((tx) => tx.activity('development', options));
+        expect((await activity({})).map((line) => line.to)).toEqual(['in-progress', 'done']);
+        expect((await activity({ last: 1 })).map((line) => line.to)).toEqual(['done']);
+        expect((await activity({ since: new Date('2026-06-15T13:30:00.000Z') })).map((line) => line.to)).toEqual(['done']);
+    });
+
+    it('stores attachments, and replaces them by name', async () => {
+        const store = storage();
+        await store.transaction((tx) => tx.insert(ticket('DEV-1'), []));
+
+        const text = new TextEncoder().encode('# Spec\n');
+        const binary = new Uint8Array([0, 159, 146, 150]);
+        await store.transaction(async (tx) => {
+            await tx.putAttachment('DEV-1', 'spec.md', new TextEncoder().encode('old'), AT);
+            await tx.putAttachment('DEV-1', 'spec.md', text, AT);
+            await tx.putAttachment('DEV-1', 'shots/1.png', binary, AT);
+        });
+
+        const list = await store.transaction((tx) => tx.attachments('DEV-1'));
+        expect(list).toEqual([
+            { name: 'shots/1.png', bytes: 4, sha256: expect.stringMatching(/^[0-9a-f]{64}$/), isText: false, updatedAt: AT },
+            { name: 'spec.md', bytes: 7, sha256: expect.any(String), isText: true, updatedAt: AT },
+        ]);
+
+        const found = await store.transaction((tx) => tx.attachment('DEV-1', 'shots/1.png'));
+        expect(found?.bytes).toEqual(binary);
+        expect(await store.transaction((tx) => tx.attachment('DEV-1', 'nope'))).toBeUndefined();
+
+        expect(await store.transaction((tx) => tx.deleteAttachment('DEV-1', 'spec.md'))).toBe(true);
+        expect(await store.transaction((tx) => tx.deleteAttachment('DEV-1', 'spec.md'))).toBe(false);
+    });
+
+    describe('search', () => {
+        async function searchable() {
+            const store = storage();
+            await store.transaction(async (tx) => {
+                await tx.insert(ticket('DEV-1', { title: 'Login fails', content: 'The page times out.' }), []);
+                await tx.insert(ticket('DEV-2', { title: 'Billing', content: 'Users cannot login after the billing change.' }), []);
+                await tx.insert(ticket('DEV-3', { title: 'Old login', content: 'single sign on', archivedAt: AT }), []);
+                await tx.insert(ticket('OPS-1', { board: 'ops', title: 'Rotate keys', tags: { area: 'payments' } }), []);
+                await tx.insert(ticket('OPS-2', { board: 'ops', title: 'Logs' }), []);
+                await tx.putAttachment('OPS-2', 'notes.md', new TextEncoder().encode('the vendor uses saml for login'), AT);
+                await tx.putAttachment('OPS-2', 'blob.bin', new Uint8Array([0, 1, 2]), AT);
+            });
+
+            return (query: string, options: { boards?: string[]; archived?: boolean; limit?: number } = {}) =>
+                store.transaction((tx) => tx.search(parseSearch(query), { limit: 10, ...options }));
+        }
+
+        it('finds words in the title, content, tag values and text attachments, best match first', async () => {
+            const search = await searchable();
+            const result = await search('login');
+
+            expect(result.total).toBe(4);
+            // a match in the title weighs more than one in the content or an attachment
+            expect(result.hits.slice(0, 2).map((hit) => hit.id).sort()).toEqual(['DEV-1', 'DEV-3']);
+            expect(result.hits.slice(2).map((hit) => hit.id)).toEqual(['DEV-2', 'OPS-2']);
+            expect((await search('payments')).hits.map((hit) => hit.id)).toEqual(['OPS-1']);
+        });
+
+        it('shows where it matched', async () => {
+            const search = await searchable();
+
+            expect((await search('vendor')).hits[0]).toEqual({
+                id: 'OPS-2', board: 'ops', title: 'Logs', status: 'ready', archived: false, snippet: expect.stringContaining('[vendor]'),
+            });
+        });
+
+        it('needs every word, keeps phrases together and leaves out excluded words', async () => {
+            const search = await searchable();
+            const ids = async (query: string) => (await search(query)).hits.map((hit) => hit.id).sort();
+
+            expect(await ids('login billing')).toEqual(['DEV-2']);
+            expect(await ids('"sign on"')).toEqual(['DEV-3']);
+            expect(await ids('"on sign"')).toEqual([]);
+            expect(await ids('login -billing -saml')).toEqual(['DEV-1', 'DEV-3']);
+            expect(await ids('LOGIN')).toEqual(['DEV-1', 'DEV-2', 'DEV-3', 'OPS-2']);
+        });
+
+        it('can be limited to boards, to unarchived tickets, and to a number of hits', async () => {
+            const search = await searchable();
+
+            expect((await search('login', { boards: ['ops'] })).hits.map((hit) => hit.id)).toEqual(['OPS-2']);
+            expect((await search('login', { boards: [] })).total).toBe(0);
+            expect((await search('login', { archived: false })).hits.map((hit) => hit.id)).not.toContain('DEV-3');
+            expect(await search('login', { limit: 1 })).toMatchObject({ total: 4, hits: [expect.anything()] });
+        });
+
+        it('follows changes to the ticket and its attachments', async () => {
+            const store = storage();
+            await store.transaction((tx) => tx.insert(ticket('DEV-1', { title: 'First' }), []));
+            const ids = async (query: string) =>
+                (await store.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id);
+
+            await store.transaction((tx) => tx.update(ticket('DEV-1', { title: 'Second' }), 1, []));
+            expect(await ids('first')).toEqual([]);
+            expect(await ids('second')).toEqual(['DEV-1']);
+
+            await store.transaction((tx) => tx.putAttachment('DEV-1', 'a.md', new TextEncoder().encode('third'), AT));
+            expect(await ids('third')).toEqual(['DEV-1']);
+            await store.transaction((tx) => tx.deleteAttachment('DEV-1', 'a.md'));
+            expect(await ids('third')).toEqual([]);
+        });
+    });
+});
+
+describe('sqlite', () => {
+    // other processes wait on the file's write lock. That is what the CLI's race tests cover
+    it('runs the transactions of one process one at a time', async () => {
+        const storage = new SqliteStorage(join(tempDir(), 'kanban.db'));
+        opened.push(storage);
+
+        await storage.transaction((tx) => tx.insert(ticket('DEV-1'), []));
+
+        // each reads the version and writes the next one: interleaved, two would read the same version and one would fail
+        const bump = () => storage.transaction(async (tx) => {
+            const current = (await tx.ticket('DEV-1'))!;
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            await tx.update({ ...current, version: current.version + 1 }, current.version, []);
+        });
+        await Promise.all(Array.from({ length: 20 }, bump));
+
+        expect((await storage.transaction((tx) => tx.ticket('DEV-1')))!.version).toBe(21);
+    });
+});

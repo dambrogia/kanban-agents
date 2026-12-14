@@ -204,7 +204,7 @@ function fileConflict(config: Config, kanban: Kanban, ticket: Ticket, branch: st
         title: `Merge conflict: ${branch} into ${config.baseBranch}`,
         priority: config.conflicts.priority,
         status: config.conflicts.status,
-        keywords: ['merge-conflict'],
+        tags: { kind: 'merge-conflict' },
         content: [
             `# Merge conflict: ${ticket.id}`,
             '',

@@ -1,22 +1,37 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "title": "Kanban CLI config",
+    "title": "kanban config",
     "type": "object",
     "additionalProperties": false,
     "required": [
-        "root",
-        "fileType",
         "boards"
     ],
     "properties": {
         "root": {
-            "description": "Directory that holds the kanban files. Relative paths start from the config file's directory.",
+            "description": "Folder for kanban.db, unless KANBAN_DATABASE is set. Relative paths start from the config file's folder. Read by the CLI only; the board config itself is everything else.",
             "$ref": "#/$defs/text"
         },
-        "fileType": {
-            "description": "File extension used for ticket content, e.g. \"md\".",
-            "type": "string",
-            "pattern": "^[A-Za-z0-9]+$"
+        "limits": {
+            "description": "Size limits in bytes. Any left out keep their default.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "ticketBytes": {
+                    "description": "The ticket's markdown. Default 65536 (64 KB).",
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "attachmentBytes": {
+                    "description": "One attachment. Default 10485760 (10 MB).",
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "ticketAttachmentBytes": {
+                    "description": "All of a ticket's attachments together. Default 52428800 (50 MB).",
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
         },
         "workflows": {
             "description": "Columns and a WIP limit that several boards share, keyed by workflow name. A board uses one with \"workflow\".",

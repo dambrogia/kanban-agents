@@ -16,7 +16,14 @@ kanban ticket view DEV-12 --content   # the markdown
 
 The log says what happened before you. If the ticket came back from a review, the last move has the reason.
 
-The `path` field is the markdown file. Read and edit that file directly. `attachments` lists the ticket's other files, such as a spec or a review, with their paths: read the ones your work needs. Add a file by writing it to the folder in `attachmentsPath`. Never change `meta.json`, `log.jsonl`, `counter` or the links in the status folders yourself. Searching through them is fine.
+`attachments` lists the ticket's other files, such as a spec or a review. Read the ones your work needs, and add your own:
+
+```sh
+kanban ticket attachment DEV-12 spec.md               # prints it
+kanban ticket attach DEV-12 review.md                 # adds it, or replaces the one with that name
+kanban ticket attach DEV-12 - --name reviews/2.md     # from stdin
+kanban ticket edit DEV-12 --file ticket.md            # replaces the markdown
+```
 
 ## While you work
 
@@ -62,32 +69,30 @@ Blocking doesn't hand the ticket back, so tell whoever gave it to you.
 
 ## Create one
 
-Search first, so you don't create a duplicate. Look up which keywords are already used for the subject, then search with them:
+Search first, so you don't create a duplicate. Search reads titles, markdown, tag values and text attachments, on every board, archived tickets included:
 
 ```sh
-kanban search terms login              # keywords that contain "login", most used first
-kanban search -k login -k sign-in      # tickets with either one, on every board
+kanban search login                    # every word has to match
+kanban search "single sign on" -saml   # a phrase, and a word that must not be there
 ```
 
-Then create it, reusing existing keywords where they fit. Give it a few: they are how the next agent finds it.
+Then create it, with a title and markdown that say what it is about in the words someone would search for:
 
 ```sh
-kanban ticket new DEV --title "Fix login" --priority 2 --tag area:ui --keywords=login,sso --file spec.md
+kanban ticket new DEV --title "Fix login" --priority 2 --tag area:ui --file spec.md
 ```
 
-Keywords are whole words with only letters, digits and dashes, such as `sign-up`. Tags are `name:value` pairs with letters, digits, dashes and underscores, and a ticket has one value per name.
+Tags are `name:value` pairs with letters, digits, dashes and underscores, and a ticket has one value per name.
 
 ## Change it
 
 ```sh
 kanban ticket edit DEV-12 --title "Fix SSO login" --priority 1   # only what you give changes
-kanban ticket keyword add DEV-12 sso,saml
-kanban ticket keyword remove DEV-12 login
 kanban ticket tag add DEV-12 --tag needs --value human           # fails if it has a needs tag, unless --overwrite
 kanban ticket tag remove DEV-12 --tag needs
 ```
 
-Change tags and keywords only with these commands, one at a time. Then you never undo what another agent added.
+Change tags only with these commands, one at a time. Then you never undo what another agent added.
 
 Priority 1 is the most urgent. `--status` can be any status in the start column: see `kanban board statuses DEV`.
 

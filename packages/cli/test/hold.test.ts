@@ -1,143 +1,149 @@
 import { describe, expect, it } from 'vitest';
-import { BlockedError, ConflictError, MoveError, WipLimitError } from '#src/service/errors';
-import { tempBoard } from './support/kanban.js';
+import { BlockedError, ConflictError, MoveError, WipLimitError, type Kanban } from '@kanban-agents/core';
+import { tempKanban } from './support/kanban.js';
 
-function held() {
-    const { board } = tempBoard();
-    const ticket = board.createTicket({ title: 'a', priority: 1, status: 'ready' });
-    board.pop();
-    board.ticket('DEV-1').hold('run-1');
+const queue = async (kanban: Kanban) => (await kanban.peek(['development'], { count: 100 })).map(({ ticket }) => ticket.id);
+const types = async (kanban: Kanban, id: string) => (await kanban.log(id)).map(({ type }) => type);
 
-    return { board, ticket: board.ticket('DEV-1') };
+async function held() {
+    const { kanban } = tempKanban();
+    await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
+    await kanban.pop(['development']);
+    await kanban.hold('DEV-1', 'run-1');
+
+    return { kanban };
 }
 
 describe('holding a ticket', () => {
-    it('needs it to be taken, and only one holder at a time', () => {
-        const { board } = tempBoard();
-        board.createTicket({ title: 'a', priority: 1, status: 'ready' });
+    it('needs it to be taken, and only one holder at a time', async () => {
+        const { kanban } = tempKanban();
+        await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
 
-        expect(() => board.ticket('DEV-1').hold('run-1')).toThrow('DEV-1 has to be taken before it can be held');
-        board.pop();
-        board.ticket('DEV-1').hold('run-1');
-        expect(() => board.ticket('DEV-1').hold('run-2')).toThrow(/already held by run-1/);
-        expect(board.ticket('DEV-1').meta.hold).toEqual({ by: 'run-1', at: expect.any(String) });
+        await expect(kanban.hold('DEV-1', 'run-1')).rejects.toThrow('DEV-1 has to be taken before it can be held');
+        await kanban.pop(['development']);
+        await kanban.hold('DEV-1', 'run-1');
+        await expect(kanban.hold('DEV-1', 'run-2')).rejects.toThrow(/already held by run-1/);
+        expect((await kanban.ticket('DEV-1')).ticket.hold).toEqual({ by: 'run-1', at: expect.any(String) });
     });
 
-    it('keeps it out of the queue, and out of the hands of release', () => {
-        const { board, ticket } = held();
+    it('keeps it out of the queue, and out of the hands of release', async () => {
+        const { kanban } = await held();
 
-        expect(board.queue()).toEqual([]);
-        expect(() => ticket.release()).toThrow(ConflictError);
-        expect(() => ticket.release()).toThrow('DEV-1 is held by run-1. Use abort to end the hold');
+        expect(await queue(kanban)).toEqual([]);
+        await expect(kanban.release('DEV-1')).rejects.toThrow(ConflictError);
+        await expect(kanban.release('DEV-1')).rejects.toThrow('DEV-1 is held by run-1. Use abort to end the hold');
     });
 
-    it('records a move instead of making it, after the usual checks', () => {
-        const { board, ticket } = held();
+    it('records a move instead of making it, after the usual checks', async () => {
+        const { kanban } = await held();
 
-        expect(() => ticket.move('done')).toThrow(MoveError);
-        ticket.move('in-progress', { comment: 'built', assignees: ['reviewer'] });
-        ticket.move('backlog');
-        ticket.move('in-progress', { comment: 'built', assignees: ['reviewer'] });
+        await expect(kanban.move('DEV-1', 'done')).rejects.toThrow(MoveError);
+        await kanban.move('DEV-1', 'in-progress', { comment: 'built', assignees: ['reviewer'] });
+        await kanban.move('DEV-1', 'backlog');
+        await kanban.move('DEV-1', 'in-progress', { comment: 'built', assignees: ['reviewer'] });
 
-        const saved = board.ticket('DEV-1');
-        expect(saved.meta).toMatchObject({
+        const saved = await kanban.ticket('DEV-1');
+        expect(saved.ticket).toMatchObject({
             status: 'ready',
             takenAt: expect.any(String),
             pendingMove: { to: 'in-progress', comment: 'built', assignees: ['reviewer'], at: expect.any(String) },
         });
-        expect(saved.log().map(({ type }) => type)).toEqual(['take', 'hold', 'pending-move', 'pending-move', 'pending-move']);
+        expect(await types(kanban, 'DEV-1')).toEqual(['create', 'take', 'hold', 'pending-move', 'pending-move', 'pending-move']);
         // only a real move counts as entering a status again
-        expect(saved.visits()).toBe(1);
-        expect(board.activity().map(({ type }) => type)).toEqual(['take']);
+        expect(saved.visits).toBe(1);
+        expect((await kanban.activity('development')).map(({ type }) => type)).toEqual(['take']);
     });
 
-    it('also checks blockers when recording', () => {
-        const { board, ticket } = held();
-        board.createTicket({ title: 'b', priority: 1 });
-        ticket.block({ ticket: 'DEV-2' });
+    it('also checks blockers when recording', async () => {
+        const { kanban } = await held();
+        await kanban.createTicket('development', { title: 'b', priority: 1 });
+        await kanban.block('DEV-1', { ticket: 'DEV-2' });
 
-        expect(() => board.ticket('DEV-1').move('in-progress')).toThrow(BlockedError);
+        await expect(kanban.move('DEV-1', 'in-progress')).rejects.toThrow(BlockedError);
     });
 });
 
 describe('commit', () => {
-    it('applies the recorded move and ends the hold', () => {
-        const { board, ticket } = held();
-        ticket.move('in-progress', { comment: 'built', assignees: ['reviewer'] });
-        board.ticket('DEV-1').commit('dispatcher');
+    it('applies the recorded move and ends the hold', async () => {
+        const { kanban } = await held();
+        await kanban.move('DEV-1', 'in-progress', { comment: 'built', assignees: ['reviewer'] });
+        await kanban.commit('DEV-1', 'dispatcher');
 
-        const saved = board.ticket('DEV-1');
-        expect(saved.meta).toMatchObject({ status: 'in-progress', takenAt: null, hold: null, pendingMove: null, assignees: ['reviewer'] });
-        expect(saved.log().slice(-2)).toEqual([
+        expect((await kanban.ticket('DEV-1')).ticket).toMatchObject({
+            status: 'in-progress', takenAt: null, hold: null, pendingMove: null, assignees: ['reviewer'],
+        });
+        expect((await kanban.log('DEV-1')).slice(-2)).toEqual([
             { type: 'commit', by: 'run-1', author: 'dispatcher', at: expect.any(String) },
             { type: 'move', from: 'ready', to: 'in-progress', comment: 'built', author: 'dispatcher', at: expect.any(String) },
         ]);
-        expect(board.activity().at(-1)).toMatchObject({ type: 'move', from: 'ready', to: 'in-progress' });
-        expect(board.queue().map(({ id }) => id)).toEqual(['DEV-1']);
+        expect((await kanban.activity('development')).at(-1)).toMatchObject({ type: 'move', from: 'ready', to: 'in-progress' });
+        expect(await queue(kanban)).toEqual(['DEV-1']);
     });
 
-    it('only ends the hold when nothing was moved', () => {
-        const { board, ticket } = held();
-        ticket.commit();
+    it('only ends the hold when nothing was moved', async () => {
+        const { kanban } = await held();
+        await kanban.commit('DEV-1');
 
-        expect(board.ticket('DEV-1').meta).toMatchObject({ status: 'ready', takenAt: expect.any(String), hold: null });
+        expect((await kanban.ticket('DEV-1')).ticket).toMatchObject({ status: 'ready', takenAt: expect.any(String), hold: null });
     });
 
-    it('checks the move again, and changes nothing if it no longer fits', () => {
-        const { board, ticket } = held();
-        ticket.move('in-progress');
+    it('checks the move again, and changes nothing if it no longer fits', async () => {
+        const { kanban } = await held();
+        await kanban.move('DEV-1', 'in-progress');
         // the board fills up while the work is merged
         for (let i = 0; i < 3; i++) {
-            board.createTicket({ title: 'b', priority: 1, status: 'ready' }).move('in-progress');
+            const { ticket } = await kanban.createTicket('development', { title: 'b', priority: 1, status: 'ready' });
+            await kanban.move(ticket.id, 'in-progress');
         }
 
-        expect(() => board.ticket('DEV-1').commit()).toThrow(WipLimitError);
-        expect(board.ticket('DEV-1').meta).toMatchObject({ status: 'ready', hold: { by: 'run-1' }, pendingMove: { to: 'in-progress' } });
+        await expect(kanban.commit('DEV-1')).rejects.toThrow(WipLimitError);
+        expect((await kanban.ticket('DEV-1')).ticket).toMatchObject({ status: 'ready', hold: { by: 'run-1' }, pendingMove: { to: 'in-progress' } });
     });
 
-    it('fails on a ticket that is not held', () => {
-        const { board } = tempBoard();
-        board.createTicket({ title: 'a', priority: 1 });
+    it('fails on a ticket that is not held', async () => {
+        const { kanban } = tempKanban();
+        await kanban.createTicket('development', { title: 'a', priority: 1 });
 
-        expect(() => board.ticket('DEV-1').commit()).toThrow('DEV-1 is not held');
-        expect(() => board.ticket('DEV-1').abort('x')).toThrow('DEV-1 is not held');
+        await expect(kanban.commit('DEV-1')).rejects.toThrow('DEV-1 is not held');
+        await expect(kanban.abort('DEV-1', 'x')).rejects.toThrow('DEV-1 is not held');
     });
 
-    it('tells blocked tickets when the move finishes the ticket', () => {
-        const { board, ticket } = held();
-        board.createTicket({ title: 'b', priority: 1 }).block({ ticket: 'DEV-1' });
-        ticket.move('cancelled');
-        expect(board.ticket('DEV-2').log().at(-1)?.type).toBe('block');
+    it('tells blocked tickets when the move finishes the ticket', async () => {
+        const { kanban } = await held();
+        await kanban.createTicket('development', { title: 'b', priority: 1 });
+        await kanban.block('DEV-2', { ticket: 'DEV-1' });
+        await kanban.move('DEV-1', 'cancelled');
+        expect((await types(kanban, 'DEV-2')).at(-1)).toBe('block');
 
-        board.ticket('DEV-1').commit();
-        expect(board.ticket('DEV-2').log().at(-1)).toMatchObject({ type: 'blocker-finished', ticket: 'DEV-1' });
+        await kanban.commit('DEV-1');
+        expect((await kanban.log('DEV-2')).at(-1)).toMatchObject({ type: 'blocker-finished', ticket: 'DEV-1' });
     });
 });
 
 describe('abort', () => {
-    it('discards the recorded move and puts the ticket back in the queue', () => {
-        const { board, ticket } = held();
-        ticket.move('in-progress');
-        board.ticket('DEV-1').abort('tests failed', 'dispatcher');
+    it('discards the recorded move and puts the ticket back in the queue', async () => {
+        const { kanban } = await held();
+        await kanban.move('DEV-1', 'in-progress');
+        await kanban.abort('DEV-1', 'tests failed', 'dispatcher');
 
-        const saved = board.ticket('DEV-1');
-        expect(saved.meta).toMatchObject({ status: 'ready', takenAt: null, hold: null, pendingMove: null });
-        expect(saved.log().at(-1)).toEqual({
+        expect((await kanban.ticket('DEV-1')).ticket).toMatchObject({ status: 'ready', takenAt: null, hold: null, pendingMove: null });
+        expect((await kanban.log('DEV-1')).at(-1)).toEqual({
             type: 'abort', reason: 'tests failed', discarded: 'in-progress', by: 'run-1', author: 'dispatcher', at: expect.any(String),
         });
-        expect(board.activity().at(-1)).toMatchObject({ type: 'release', from: 'ready', to: 'ready' });
-        expect(board.queue().map(({ id }) => id)).toEqual(['DEV-1']);
+        expect((await kanban.activity('development')).at(-1)).toMatchObject({ type: 'release', from: 'ready', to: 'ready' });
+        expect(await queue(kanban)).toEqual(['DEV-1']);
     });
 });
 
 describe('heartbeat', () => {
-    it('is logged with the status, and restarts the stale clock', () => {
-        const { board, ticket } = held();
-        const before = ticket.meta.updatedAt;
-        ticket.heartbeat('dispatcher');
+    it('is logged with the status, and restarts the stale clock', async () => {
+        const { kanban } = await held();
+        const before = (await kanban.ticket('DEV-1')).ticket.updatedAt;
+        await kanban.heartbeat('DEV-1', 'dispatcher');
 
-        const saved = board.ticket('DEV-1');
-        expect(saved.log().at(-1)).toEqual({ type: 'heartbeat', status: 'ready', author: 'dispatcher', at: saved.meta.updatedAt });
-        expect(saved.meta.updatedAt >= before).toBe(true);
+        const saved = (await kanban.ticket('DEV-1')).ticket;
+        expect((await kanban.log('DEV-1')).at(-1)).toEqual({ type: 'heartbeat', status: 'ready', author: 'dispatcher', at: saved.updatedAt });
+        expect(saved.updatedAt >= before).toBe(true);
+        expect(saved.version).toBeGreaterThan(1);
     });
 });

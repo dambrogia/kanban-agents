@@ -21,11 +21,16 @@ export class WipLimitError extends Error {
     override name = 'WipLimitError';
 }
 
-/** Someone else changed the ticket after it was loaded. */
+/** Someone else changed the ticket first. */
 export class ConflictError extends Error {
     override name = 'ConflictError';
 }
 
 export class ConfigError extends Error {
     override name = 'ConfigError';
+}
+
+/** The input breaks a rule, such as a field that is too long or a value in the wrong format. */
+export class InvalidError extends Error {
+    override name = 'InvalidError';
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { InvalidArgumentError } from '@commander-js/extra-typings';
-import { TAG_PART } from '#src/service/ticket-meta';
+import { TAG_PART } from '@kanban-agents/core';
 
 /** An empty value gives an empty list, which clears the field. */
 export function csv(value: string): string[] {
@@ -26,6 +26,10 @@ export function wholeNumber(value: string): number {
 /** Stdin has to be asked for with "-": waiting on it by default would hang agents that leave it open. */
 export function readContent(file: string | undefined): string | undefined {
     return file === undefined ? undefined : readFileSync(file === '-' ? 0 : file, 'utf8');
+}
+
+export function readBytes(file: string): Uint8Array {
+    return new Uint8Array(readFileSync(file === '-' ? 0 : file));
 }
 
 /** A tag name or value on its own. */

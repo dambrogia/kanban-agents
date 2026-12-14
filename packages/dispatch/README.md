@@ -65,7 +65,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 
 ## Prompts
 
-`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}` (the prefix), `{{PROJECT}}` (the board's ID), `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown) and `{{DATE}}` are filled in:
+`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}` (the prefix), `{{PROJECT}}` (the board's ID), `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown; empty until phase 4 of docs/kanban-agents-PLAN.md copies ticket files into the worktree) and `{{DATE}}` are filled in:
 
 ```markdown
 Build ticket {{TICKET}}. Its spec is in {{TICKET_PATH}}. When done, move it with `kanban ticket move {{TICKET}} <status>`.
@@ -125,7 +125,7 @@ Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANB
 
 ## Merge conflicts
 
-When the branch can't be merged, the dispatcher files a ticket on `conflicts.board`, in `conflicts.status`, with `conflicts.priority`. It names the repository, the target branch, the branch, the worktree and the conflicting files. The original ticket's move is discarded, and it is blocked by the conflict ticket, so nothing builds on work that isn't merged yet.
+When the branch can't be merged, the dispatcher files a ticket on `conflicts.board`, in `conflicts.status`, with `conflicts.priority` and the tag `kind:merge-conflict`. It names the repository, the target branch, the branch, the worktree and the conflicting files. The original ticket's move is discarded, and it is blocked by the conflict ticket, so nothing builds on work that isn't merged yet.
 
 The worktree and branch stay until the conflict ticket is finished. The product's prompt for that status resolves it, for example by merging the branch into its own worktree. The dispatcher then merges that run like any other.
 

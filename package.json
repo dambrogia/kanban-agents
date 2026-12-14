@@ -1,9 +1,11 @@
 {
     "name": "kanban-agents",
     "private": true,
-    "description": "Kanban boards worked by agents: the kanban CLI and the dispatcher",
+    "description": "Kanban boards worked by agents: the rules, the store, the kanban CLI and the dispatcher",
     "type": "module",
     "workspaces": [
+        "packages/core",
+        "packages/store",
         "packages/cli",
         "packages/dispatch"
     ],
@@ -11,6 +13,7 @@
         "node": ">=22.12"
     },
     "scripts": {
+        "prepare": "npm run build",
         "build": "npm run build --workspaces",
         "typecheck": "npm run typecheck --workspaces",
         "test": "npm test --workspaces"

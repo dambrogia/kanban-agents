@@ -1,8 +1,7 @@
-import * as fs from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { config, validateConfig } from '#src/service/config';
-import { exampleConfig, tempBoard } from './support/kanban.js';
+import { validateConfig } from '#src/config';
+import { ConfigError } from '#src/errors';
+import { exampleConfig } from './support.js';
 
 type Config = ReturnType<typeof exampleConfig>;
 
@@ -29,17 +28,16 @@ describe('config', () => {
         expect(boards.support).toMatchObject({ id: 'support', wipLimit: 1, columns: boards.development!.columns });
     });
 
-    it('resolves root from the config file, not the current directory', () => {
-        const { configFile, dir } = tempBoard();
-
-        expect(config(configFile).root).toBe(join(dir, 'kanban'));
+    it('throws a ConfigError that lists the problems', () => {
+        expect(() => validateConfig({})).toThrow(ConfigError);
+        expect(() => validateConfig({})).toThrow(/boards/);
     });
 
-    it('names the file when it is invalid', () => {
-        const { configFile } = tempBoard();
-        fs.writeFileSync(configFile, '{}');
-
-        expect(() => config(configFile)).toThrow(`Invalid config file ${configFile}`);
+    it('fills in the default limits, and takes others', () => {
+        expect(validateConfig(exampleConfig()).limits).toEqual({
+            ticketBytes: 64 * 1024, attachmentBytes: 10 * 1024 * 1024, ticketAttachmentBytes: 50 * 1024 * 1024,
+        });
+        expect(validateConfig({ ...exampleConfig(), limits: { ticketBytes: 10 } }).limits.ticketBytes).toBe(10);
     });
 
     it('allows the same status on more than one board', () => {
@@ -69,7 +67,8 @@ describe('config', () => {
             delete board.columns;
             board.workflow = 'delivery';
         }, /"nope" is not a status on this board[\s\S]*workflows\.delivery\.columns\.todo\.statuses\.ready\.edges/],
-        ['a file type with a path in it', (config) => { config.fileType = '/md'; }, /extension without the dot/],
+        ['a root, which is no longer part of the board config', (config) => { config.root = './kanban'; }, /root/],
+        ['an unknown limit', (config) => { config.limits = { tickets: 1 }; }, /tickets/],
         ['a board ID that differs from its key', (_, board) => { board.id = 'dev'; }, /must match its key "development"/],
         ['a column ID that differs from its key', (_, board) => { board.columns.todo.id = 'other'; }, /must match its key "todo"/],
         ['a status ID that differs from its key', (_, board) => { board.columns.todo.statuses.ready.id = 'other'; }, /must match its key "ready"/],
@@ -98,11 +97,9 @@ describe('config', () => {
     ];
 
     it.each(invalid)('rejects %s', (_, change, message) => {
-        const { configFile } = tempBoard();
         const value = exampleConfig();
         change(value, value.boards.development);
-        fs.writeFileSync(configFile, JSON.stringify(value));
 
-        expect(() => config(configFile)).toThrow(message);
+        expect(() => validateConfig(value)).toThrow(message);
     });
 });

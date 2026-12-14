@@ -1,438 +1,448 @@
-import * as fs from 'node:fs';
-import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Board } from '#src/service/board';
-import { validateConfig } from '#src/service/config';
-import { BlockedError, ConflictError, NotFoundError, WipLimitError } from '#src/service/errors';
-import type { Ticket } from '#src/service/ticket';
-import { exampleConfig, linkedIn, tempBoard } from './support/kanban.js';
+import { BlockedError, ConflictError, NotFoundError, WipLimitError, type Kanban, type Ticket, type TicketView } from '@kanban-agents/core';
+import { exampleConfig, tempKanban } from './support/kanban.js';
 
 const NOW = new Date('2026-06-15T12:00:00.000Z');
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-// lock ages come from the filesystem, so only fake Date, and only to look back from the real now
+// only fake Date, so sqlite's busy timeout still runs on real time
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: NOW }); });
 afterEach(() => { vi.useRealTimers(); });
 
-const ids = (tickets: Ticket[]) => tickets.map((ticket) => ticket.id);
+const ids = (tickets: (Ticket | TicketView)[]) => tickets.map((ticket) => 'ticket' in ticket ? ticket.ticket.id : ticket.id);
 const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
-function setup(count: number) {
-    const { board, dir } = tempBoard();
-    const tickets = Array.from({ length: count }, () => board.createTicket({ title: 'a', priority: 2, status: 'ready' }));
+async function setup(count: number, change: (board: ReturnType<typeof exampleConfig>['boards']['development']) => void = () => {}) {
+    const { kanban } = tempKanban((value) => change(value.boards.development));
 
-    return { board, dir, tickets: tickets as [Ticket, Ticket, Ticket, Ticket] };
+    for (let i = 0; i < count; i++) {
+        await kanban.createTicket('development', { title: 'a', priority: 2, status: 'ready' });
+    }
+
+    return kanban;
 }
 
-function finish(ticket: Ticket, status = 'cancelled', comment?: string) {
-    ticket.move(status, { comment });
-}
+const queue = async (kanban: Kanban, statuses?: string[]) => ids(await kanban.peek(['development'], { statuses, count: Infinity }));
+const get = async (kanban: Kanban, id: string) => (await kanban.ticket(id)).ticket;
+const finish = (kanban: Kanban, id: string, status = 'cancelled', comment?: string) => kanban.move(id, status, { comment });
 
 describe('queue', () => {
-    it('goes by priority, then closest to done, then oldest', () => {
-        const { board, tickets: [, , third, fourth] } = setup(4);
-        third.move('in-progress');
-        fourth.update({ priority: 1 });
+    it('goes by priority, then closest to done, then oldest', async () => {
+        const kanban = await setup(4);
+        await kanban.move('DEV-3', 'in-progress');
+        await kanban.update('DEV-4', { priority: 1 });
 
-        expect(ids(board.queue())).toEqual(['DEV-4', 'DEV-3', 'DEV-1', 'DEV-2']);
+        expect(await queue(kanban)).toEqual(['DEV-4', 'DEV-3', 'DEV-1', 'DEV-2']);
     });
 
-    it('skips finished, taken and blocked tickets', () => {
-        const { board, tickets: [first, second, third] } = setup(4);
-        finish(first);
-        second.take();
-        third.block({ reason: 'waiting on the owner' });
+    it('skips finished, taken and blocked tickets', async () => {
+        const kanban = await setup(4);
+        await finish(kanban, 'DEV-1');
+        expect((await kanban.pop(['development']))?.ticket.id).toBe('DEV-2');
+        await kanban.block('DEV-3', { reason: 'waiting on the owner' });
 
-        expect(ids(board.queue())).toEqual(['DEV-4']);
+        expect(await queue(kanban)).toEqual(['DEV-4']);
     });
 
-    it('can be limited to some statuses', () => {
-        const { board, tickets: [first] } = setup(2);
-        first.move('in-progress');
+    it('can be limited to some statuses', async () => {
+        const kanban = await setup(2);
+        await kanban.move('DEV-1', 'in-progress');
 
-        expect(ids(board.queue(['ready']))).toEqual(['DEV-2']);
-        expect(() => board.queue(['nope'])).toThrow(NotFoundError);
+        expect(await queue(kanban, ['ready'])).toEqual(['DEV-2']);
+        await expect(queue(kanban, ['nope'])).rejects.toThrow(NotFoundError);
     });
 
-    it('pops each ticket once, without moving it', () => {
-        const { board } = setup(2);
+    it('pops each ticket once, without moving it', async () => {
+        const kanban = await setup(2);
 
-        expect(board.pop()?.id).toBe('DEV-1');
-        expect(board.pop()?.id).toBe('DEV-2');
-        expect(board.pop()).toBeUndefined();
-        expect(board.ticket('DEV-1').status).toBe('ready');
-        expect(board.ticket('DEV-1').meta.takenAt).toBe(NOW.toISOString());
-        expect(board.ticket('DEV-1').log()).toEqual([{ type: 'take', at: NOW.toISOString() }]);
+        expect((await kanban.pop(['development']))?.ticket.id).toBe('DEV-1');
+        expect((await kanban.pop(['development']))?.ticket.id).toBe('DEV-2');
+        expect(await kanban.pop(['development'])).toBeUndefined();
+        expect(await get(kanban, 'DEV-1')).toMatchObject({ status: 'ready', takenAt: NOW.toISOString() });
+        expect((await kanban.log('DEV-1')).at(-1)).toEqual({ type: 'take', at: NOW.toISOString() });
     });
 
-    it('offers a ticket again once it is moved or released', () => {
-        const { board, tickets: [first, second] } = setup(2);
-        board.pop();
-        board.pop();
-        board.ticket(first.id).move('in-progress');
-        board.ticket(second.id).release('dispatcher');
+    it('offers a ticket again once it is moved or released', async () => {
+        const kanban = await setup(2);
+        await kanban.pop(['development']);
+        await kanban.pop(['development']);
+        await kanban.move('DEV-1', 'in-progress');
+        await kanban.release('DEV-2', 'dispatcher');
 
-        expect(ids(board.queue())).toEqual(['DEV-1', 'DEV-2']);
-        expect(() => board.ticket('DEV-1').release()).toThrow('not taken');
+        expect(await queue(kanban)).toEqual(['DEV-1', 'DEV-2']);
+        await expect(kanban.release('DEV-1')).rejects.toThrow('not taken');
     });
 
-    it('keeps a ticket out of the queue when it is moved and taken at once', () => {
-        const { board, tickets: [ticket] } = setup(1);
-        board.pop();
-        ticket.move('in-progress', { take: true });
-        expect(board.queue()).toEqual([]);
+    it('keeps a ticket out of the queue when it is moved and taken at once', async () => {
+        const kanban = await setup(1);
+        await kanban.pop(['development']);
+        await kanban.move('DEV-1', 'in-progress', { take: true });
+        expect(await queue(kanban)).toEqual([]);
 
-        ticket.move('in-review');
-        expect(ids(board.queue())).toEqual(['DEV-1']);
+        await kanban.move('DEV-1', 'in-review');
+        expect(await queue(kanban)).toEqual(['DEV-1']);
     });
 
-    it('only pops while fewer tickets than the limit are taken', () => {
-        const { board, tickets: [first] } = setup(3);
-        expect(board.pop([], { maxTaken: 1 })?.id).toBe('DEV-1');
-        expect(board.pop([], { maxTaken: 1 })).toBeUndefined();
-        expect(board.pop([], { maxTaken: 2 })?.id).toBe('DEV-2');
+    it('only pops while fewer tickets than the limit are taken', async () => {
+        const kanban = await setup(3);
+        const pop = async (statuses: string[], maxTaken: number) => (await kanban.pop(['development'], { statuses, maxTaken }))?.ticket.id;
+
+        expect(await pop([], 1)).toBe('DEV-1');
+        expect(await pop([], 1)).toBeUndefined();
+        expect(await pop([], 2)).toBe('DEV-2');
 
         // the limit counts every taken ticket on the board, also in statuses it didn't ask for
-        expect(board.pop(['ready'], { maxTaken: 2 })).toBeUndefined();
+        expect(await pop(['ready'], 2)).toBeUndefined();
 
         // moved without --take, so it is free again, and closest to done
-        board.ticket(first.id).move('in-progress');
-        expect(board.pop([], { maxTaken: 2 })?.id).toBe('DEV-1');
+        await kanban.move('DEV-1', 'in-progress');
+        expect(await pop([], 2)).toBe('DEV-1');
     });
 
-    it('does not take a ticket that was taken after it was loaded', () => {
-        const { board, tickets: [first] } = setup(1);
-        board.pop();
+    it('fails a move from a status the ticket has already left', async () => {
+        const kanban = await setup(1);
+        await kanban.move('DEV-1', 'in-progress');
 
-        expect(() => first.take()).toThrow(ConflictError);
+        await expect(kanban.move('DEV-1', 'in-review', { from: 'ready' })).rejects.toThrow(ConflictError);
+        expect((await get(kanban, 'DEV-1')).status).toBe('in-progress');
     });
 });
 
 describe('assignees', () => {
-    it('are set by a move and cleared by the next one', () => {
-        const { board, tickets: [ticket] } = setup(1);
-        ticket.move('in-progress', { assignees: ['builder', 'product-growth'] });
-        expect(board.ticket('DEV-1').meta.assignees).toEqual(['builder', 'product-growth']);
+    it('are set by a move and cleared by the next one', async () => {
+        const kanban = await setup(1);
+        await kanban.move('DEV-1', 'in-progress', { assignees: ['builder', 'product-growth'] });
+        expect((await get(kanban, 'DEV-1')).assignees).toEqual(['builder', 'product-growth']);
 
-        ticket.move('in-review');
-        expect(board.ticket('DEV-1').meta.assignees).toEqual([]);
-        expect(() => ticket.update({ assignees: ['Not A Name'] })).toThrow(/assignees/);
+        await kanban.move('DEV-1', 'in-review');
+        expect((await get(kanban, 'DEV-1')).assignees).toEqual([]);
+        await expect(kanban.update('DEV-1', { assignees: ['Not A Name'] })).rejects.toThrow(/assignees/);
     });
 });
 
 describe('visits', () => {
-    it('counts how often the ticket entered its current status', () => {
-        const { tickets: [ticket] } = setup(1);
-        expect(ticket.visits()).toBe(1);
+    it('counts how often the ticket entered its current status', async () => {
+        const kanban = await setup(1);
+        const visits = async () => (await kanban.ticket('DEV-1')).visits;
+        expect(await visits()).toBe(1);
 
-        ticket.move('in-progress');
-        ticket.move('in-review');
-        ticket.move('in-progress');
-        expect(ticket.visits()).toBe(2);
+        await kanban.move('DEV-1', 'in-progress');
+        await kanban.move('DEV-1', 'in-review');
+        await kanban.move('DEV-1', 'in-progress');
+        expect(await visits()).toBe(2);
 
-        ticket.move('ready');
-        expect(ticket.visits()).toBe(2);
+        await kanban.move('DEV-1', 'ready');
+        expect(await visits()).toBe(2);
     });
 });
 
 describe('blocking', () => {
-    it('only lets a blocked ticket move to the end column', () => {
-        const { board, tickets: [first, second] } = setup(2);
-        first.block({ ticket: second.id, reason: 'needs the API' });
+    it('only lets a blocked ticket move to the end column', async () => {
+        const kanban = await setup(2);
+        await kanban.block('DEV-1', { ticket: 'DEV-2', reason: 'needs the API' });
 
-        expect(first.edges()).toEqual({ cancelled: 'No longer needed' });
-        expect(() => first.move('in-progress')).toThrow(BlockedError);
-        expect(() => first.move('in-progress')).toThrow('DEV-1 is blocked by DEV-2');
-        expect(ids(board.blocked())).toEqual(['DEV-1']);
+        expect((await kanban.ticket('DEV-1')).edges).toEqual({ cancelled: 'No longer needed' });
+        await expect(kanban.move('DEV-1', 'in-progress')).rejects.toThrow(BlockedError);
+        await expect(kanban.move('DEV-1', 'in-progress')).rejects.toThrow('DEV-1 is blocked by DEV-2');
+        expect(ids(await kanban.blocked('development'))).toEqual(['DEV-1']);
 
-        first.move('cancelled');
-        expect(board.blocked()).toEqual([]);
+        await kanban.move('DEV-1', 'cancelled');
+        expect(await kanban.blocked('development')).toEqual([]);
     });
 
-    it('ends when every blocker is finished, and passes on why', () => {
-        const { board, tickets: [first, second, third] } = setup(3);
-        first.block({ ticket: second.id });
-        first.block({ ticket: third.id });
+    it('ends when every blocker is finished, and passes on why', async () => {
+        const kanban = await setup(3);
+        await kanban.block('DEV-1', { ticket: 'DEV-2' });
+        await kanban.block('DEV-1', { ticket: 'DEV-3' });
 
-        finish(second, 'cancelled', 'API was discontinued');
-        expect(board.ticket('DEV-1').isBlocked()).toBe(true);
+        await finish(kanban, 'DEV-2', 'cancelled', 'API was discontinued');
+        expect((await kanban.ticket('DEV-1')).blocked).toBe(true);
 
-        finish(third);
-        const ticket = board.ticket('DEV-1');
-        expect(ticket.isBlocked()).toBe(false);
-        expect(ticket.blockers()).toMatchObject([
+        await finish(kanban, 'DEV-3');
+        const view = await kanban.ticket('DEV-1');
+        expect(view.blocked).toBe(false);
+        expect(view.blockers).toMatchObject([
             { ticket: 'DEV-2', status: 'cancelled', blocking: false },
             { ticket: 'DEV-3', status: 'cancelled', blocking: false },
         ]);
-        expect(ticket.log()).toContainEqual({
+        expect(await kanban.log('DEV-1')).toContainEqual({
             type: 'blocker-finished', ticket: 'DEV-2', status: 'cancelled', comment: 'API was discontinued', at: NOW.toISOString(),
         });
     });
 
-    it('can be removed early, per ticket or for everything that is not a ticket', () => {
-        const { tickets: [first, second] } = setup(2);
-        first.block({ ticket: second.id });
-        first.block({ reason: 'waiting on the owner' });
+    it('can be removed early, per ticket or for everything that is not a ticket', async () => {
+        const kanban = await setup(2);
+        await kanban.block('DEV-1', { ticket: 'DEV-2' });
+        await kanban.block('DEV-1', { reason: 'waiting on the owner' });
 
-        first.unblock();
-        expect(first.blockers()).toMatchObject([{ ticket: 'DEV-2' }]);
-        expect(() => first.unblock()).toThrow(NotFoundError);
+        await kanban.unblock('DEV-1');
+        expect((await kanban.ticket('DEV-1')).blockers).toMatchObject([{ ticket: 'DEV-2' }]);
+        await expect(kanban.unblock('DEV-1')).rejects.toThrow(NotFoundError);
 
-        first.unblock(second.id);
-        expect(first.isBlocked()).toBe(false);
+        await kanban.unblock('DEV-1', 'DEV-2');
+        expect((await kanban.ticket('DEV-1')).blocked).toBe(false);
     });
 
-    it('replaces the reason when blocked by the same ticket again', () => {
-        const { tickets: [first, second] } = setup(2);
-        first.block({ ticket: second.id, reason: 'old' });
-        first.block({ ticket: second.id, reason: 'new' });
+    it('replaces the reason when blocked by the same ticket again', async () => {
+        const kanban = await setup(2);
+        await kanban.block('DEV-1', { ticket: 'DEV-2', reason: 'old' });
+        await kanban.block('DEV-1', { ticket: 'DEV-2', reason: 'new' });
 
-        expect(first.blockers()).toMatchObject([{ ticket: 'DEV-2', reason: 'new' }]);
+        expect((await kanban.ticket('DEV-1')).blockers).toMatchObject([{ ticket: 'DEV-2', reason: 'new' }]);
     });
 
-    it('rejects loops, and blockers that make no sense', () => {
-        const { tickets: [first, second, third, fourth] } = setup(4);
-        first.block({ ticket: second.id });
-        second.block({ ticket: third.id });
-        finish(fourth);
+    it('rejects loops, and blockers that make no sense', async () => {
+        const kanban = await setup(4);
+        await kanban.block('DEV-1', { ticket: 'DEV-2' });
+        await kanban.block('DEV-2', { ticket: 'DEV-3' });
+        await finish(kanban, 'DEV-4');
 
-        expect(() => third.block({ ticket: first.id })).toThrow(/waiting on DEV-3 itself/);
-        expect(() => first.block({ ticket: first.id })).toThrow(/waiting on DEV-1 itself/);
-        expect(() => first.block({ ticket: 'DEV-99' })).toThrow(NotFoundError);
-        expect(() => first.block({ ticket: fourth.id })).toThrow('DEV-4 is already cancelled');
-        expect(() => fourth.block({ reason: 'x' })).toThrow('DEV-4 is already cancelled');
-        expect(() => first.block({})).toThrow('needs a ticket or a reason');
+        await expect(kanban.block('DEV-3', { ticket: 'DEV-1' })).rejects.toThrow(/waiting on DEV-3 itself/);
+        await expect(kanban.block('DEV-1', { ticket: 'DEV-1' })).rejects.toThrow(/waiting on DEV-1 itself/);
+        await expect(kanban.block('DEV-1', { ticket: 'DEV-99' })).rejects.toThrow(NotFoundError);
+        await expect(kanban.block('DEV-1', { ticket: 'DEV-4' })).rejects.toThrow('DEV-4 is already cancelled');
+        await expect(kanban.block('DEV-4', { reason: 'x' })).rejects.toThrow('DEV-4 is already cancelled');
+        await expect(kanban.block('DEV-1', {})).rejects.toThrow('needs a ticket or a reason');
     });
 
-    it('works across boards', () => {
-        const { dir } = tempBoard();
-        const value = exampleConfig();
-        value.root = join(dir, 'kanban');
-        value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
-        const config = validateConfig(value);
-        const blocked = Board.find('DEV', config).createTicket({ title: 'a', priority: 1 });
-        const blocker = Board.find('support', config).createTicket({ title: 'b', priority: 1 });
+    it('works across boards', async () => {
+        const { kanban } = tempKanban((value) => {
+            value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
+        });
+        await kanban.createTicket('DEV', { title: 'a', priority: 1 });
+        await kanban.createTicket('support', { title: 'b', priority: 1 });
 
-        blocked.block({ ticket: blocker.id });
-        expect(blocked.isBlocked()).toBe(true);
-        expect(() => blocker.block({ ticket: blocked.id })).toThrow(/itself/);
+        await kanban.block('DEV-1', { ticket: 'SUP-1' });
+        expect((await kanban.ticket('DEV-1')).blocked).toBe(true);
+        await expect(kanban.block('SUP-1', { ticket: 'DEV-1' })).rejects.toThrow(/itself/);
 
-        finish(blocker);
-        expect(Board.ticket('DEV-1', config).isBlocked()).toBe(false);
-        expect(Board.ticket('DEV-1', config).log().at(-1)).toMatchObject({ type: 'blocker-finished', ticket: 'SUP-1' });
+        await finish(kanban, 'SUP-1');
+        expect((await kanban.ticket('DEV-1')).blocked).toBe(false);
+        expect((await kanban.log('DEV-1')).at(-1)).toMatchObject({ type: 'blocker-finished', ticket: 'SUP-1' });
     });
 });
 
 describe('stale', () => {
     // in ready, waiting tickets go stale after 24 hours and taken ones after 1; in in-progress after 4 and 2
-    const stale = (board: Board) => ids(board.stale().map(({ ticket }) => ticket));
+    const stale = async (kanban: Kanban) => ids((await kanban.stale('development')).map(({ ticket }) => ticket));
 
-    it('goes by the limit of each status, longest idle first', () => {
-        const { board, tickets: [first, , third] } = setup(3);
-        third.move('in-progress');
-        finish(first);
+    it('goes by the limit of each status, longest idle first', async () => {
+        const kanban = await setup(3);
+        await kanban.move('DEV-3', 'in-progress');
+        await finish(kanban, 'DEV-1');
 
         pass(5 * HOUR);
-        expect(stale(board)).toEqual(['DEV-3']);
+        expect(await stale(kanban)).toEqual(['DEV-3']);
 
-        third.comment('builder', 'still going');
+        await kanban.comment('DEV-3', 'builder', 'still going');
         pass(20 * HOUR);
-        expect(stale(board)).toEqual(['DEV-2', 'DEV-3']);
+        expect(await stale(kanban)).toEqual(['DEV-2', 'DEV-3']);
     });
 
-    it('starts counting again when a ticket is popped, by the limit for taken tickets', () => {
-        const { board } = setup(1);
+    it('starts counting again when a ticket is popped, by the limit for taken tickets', async () => {
+        const kanban = await setup(1);
         pass(23 * HOUR);
-        board.pop();
+        await kanban.pop(['development']);
         pass(HOUR);
-        expect(stale(board)).toEqual([]);
+        expect(await stale(kanban)).toEqual([]);
 
         pass(60_000);
-        expect(board.stale()).toMatchObject([{ idleMinutes: 61, limitMinutes: 60 }]);
+        expect(await kanban.stale('development')).toMatchObject([{ idleMinutes: 61, limitMinutes: 60 }]);
     });
 
-    it('has a limit for taken tickets per status', () => {
-        const { board, tickets: [first, second] } = setup(2);
-        first.take();
-        second.move('in-progress', { take: true });
+    it('has a limit for taken tickets per status', async () => {
+        const kanban = await setup(2);
+        await kanban.move('DEV-2', 'in-progress', { take: true });
+        expect((await kanban.pop(['development']))?.ticket.id).toBe('DEV-1');
 
         pass(61 * 60_000);
-        expect(stale(board)).toEqual(['DEV-1']);
+        expect(await stale(kanban)).toEqual(['DEV-1']);
 
         pass(60 * 60_000);
-        expect(stale(board).sort()).toEqual(['DEV-1', 'DEV-2']);
+        expect((await stale(kanban)).sort()).toEqual(['DEV-1', 'DEV-2']);
     });
 
-    it('finds taken tickets even in a status that never goes stale', () => {
-        const { board } = tempBoard();
-        board.createTicket({ title: 'a', priority: 1, status: 'backlog' }).take();
-        board.createTicket({ title: 'b', priority: 1, status: 'backlog' });
+    it('finds taken tickets even in a status that never goes stale', async () => {
+        const kanban = await setup(0);
+        await kanban.createTicket('development', { title: 'a', priority: 1, status: 'backlog' });
+        await kanban.pop(['development']);
+        await kanban.createTicket('development', { title: 'b', priority: 1, status: 'backlog' });
         pass(100 * HOUR);
 
-        expect(stale(board)).toEqual(['DEV-1']);
+        expect(await stale(kanban)).toEqual(['DEV-1']);
     });
 
-    it('does not count time spent blocked', () => {
-        const { board, tickets: [first, second] } = setup(2);
-        first.block({ ticket: second.id });
+    it('does not count time spent blocked', async () => {
+        const kanban = await setup(2);
+        await kanban.block('DEV-1', { ticket: 'DEV-2' });
         pass(100 * HOUR);
-        expect(stale(board)).toEqual(['DEV-2']);
+        expect(await stale(kanban)).toEqual(['DEV-2']);
 
-        finish(second);
-        expect(stale(board)).toEqual([]);
+        await finish(kanban, 'DEV-2');
+        expect(await stale(kanban)).toEqual([]);
     });
 });
 
 describe('WIP limit', () => {
     // the board allows 3 unfinished tickets
-    function full(change: (board: ReturnType<typeof exampleConfig>) => void = () => {}) {
-        const { dir } = tempBoard();
-        const value = exampleConfig();
-        value.root = join(dir, 'kanban');
-        change(value.boards.development);
+    async function full(change: (board: ReturnType<typeof exampleConfig>['boards']['development']) => void = () => {}) {
+        const kanban = await setup(5, change);
 
-        const board = new Board('development', validateConfig(value));
-        for (let i = 0; i < 5; i++) {
-            board.createTicket({ title: 'a', priority: 2, status: 'ready' });
+        for (const id of ['DEV-1', 'DEV-2', 'DEV-3']) {
+            await kanban.move(id, 'in-progress');
         }
-        [1, 2, 3].forEach((number) => board.ticket(`DEV-${number}`).move('in-progress'));
 
-        return board;
+        return kanban;
     }
 
-    it('stops new tickets from starting until one is finished', () => {
-        const board = full();
-        const ticket = board.ticket('DEV-4');
+    const wip = (kanban: Kanban) => kanban.wip('development');
 
-        expect(() => ticket.move('in-progress')).toThrow(WipLimitError);
-        expect(() => ticket.move('in-progress')).toThrow("DEV-4 can't start yet: board development is at its limit of 3 unfinished tickets");
-        expect(Object.keys(ticket.edges())).toEqual(['backlog', 'cancelled']);
-        expect(ticket.fullEdges()).toEqual(['in-progress']);
+    it('stops new tickets from starting until one is finished', async () => {
+        const kanban = await full();
 
-        board.ticket('DEV-1').move('in-review');
-        expect(() => ticket.move('in-progress')).toThrow(WipLimitError);
+        await expect(kanban.move('DEV-4', 'in-progress')).rejects.toThrow(WipLimitError);
+        await expect(kanban.move('DEV-4', 'in-progress')).rejects.toThrow("DEV-4 can't start yet: board development is at its limit of 3 unfinished tickets");
+        const view = await kanban.ticket('DEV-4');
+        expect(Object.keys(view.edges)).toEqual(['backlog', 'cancelled']);
+        expect(view.fullEdges).toEqual(['in-progress']);
 
-        board.ticket('DEV-1').move('done');
-        ticket.move('in-progress');
-        expect(board.wip()).toBe(3);
+        await kanban.move('DEV-1', 'in-review');
+        await expect(kanban.move('DEV-4', 'in-progress')).rejects.toThrow(WipLimitError);
+
+        await kanban.move('DEV-1', 'done');
+        await kanban.move('DEV-4', 'in-progress');
+        expect(await wip(kanban)).toBe(3);
     });
 
-    it('never stops a ticket that was started, forward or back', () => {
-        const board = full();
-        const ticket = board.ticket('DEV-1');
+    it('never stops a ticket that was started, forward or back', async () => {
+        const kanban = await full();
 
-        ticket.move('in-review');
-        ticket.move('in-progress');
-        ticket.move('in-review');
-        ticket.move('done');
-        expect(ticket.status).toBe('done');
+        await kanban.move('DEV-1', 'in-review');
+        await kanban.move('DEV-1', 'in-progress');
+        await kanban.move('DEV-1', 'in-review');
+        await kanban.move('DEV-1', 'done');
+        expect((await get(kanban, 'DEV-1')).status).toBe('done');
     });
 
-    it('does not count columns that opt out', () => {
-        const board = full((board) => { board.columns.review.countsTowardWip = false; });
-        board.ticket('DEV-1').move('in-review');
-        expect(board.wip()).toBe(2);
+    it('does not count columns that opt out', async () => {
+        const kanban = await full((board) => { board.columns.review.countsTowardWip = false; });
+        await kanban.move('DEV-1', 'in-review');
+        expect(await wip(kanban)).toBe(2);
 
         // going back is still allowed, even though that puts the board over its limit
-        board.ticket('DEV-4').move('in-progress');
-        board.ticket('DEV-1').move('in-progress');
-        expect(board.wip()).toBe(4);
+        await kanban.move('DEV-4', 'in-progress');
+        await kanban.move('DEV-1', 'in-progress');
+        expect(await wip(kanban)).toBe(4);
     });
 
-    it('only keeps new work out of the queue', () => {
-        const board = full();
-        board.createTicket({ title: 'a', priority: 9, status: 'backlog' });
+    it('only keeps new work out of the queue', async () => {
+        const kanban = await full();
+        await kanban.createTicket('development', { title: 'a', priority: 9, status: 'backlog' });
 
         // ready has nowhere to go, but backlog can still move to ready
-        expect(ids(board.queue())).toEqual(['DEV-1', 'DEV-2', 'DEV-3', 'DEV-6']);
+        expect(await queue(kanban)).toEqual(['DEV-1', 'DEV-2', 'DEV-3', 'DEV-6']);
 
-        board.ticket('DEV-1').move('cancelled');
-        expect(ids(board.queue())).toContain('DEV-4');
+        await kanban.move('DEV-1', 'cancelled');
+        expect(await queue(kanban)).toContain('DEV-4');
     });
 
-    it('lets a ticket start if started work is waiting on it', () => {
-        const board = full();
-        board.ticket('DEV-1').block({ ticket: 'DEV-4' });
+    it('lets a ticket start if started work is waiting on it', async () => {
+        const kanban = await full();
+        await kanban.block('DEV-1', { ticket: 'DEV-4' });
 
-        expect(ids(board.queue())).toEqual(['DEV-2', 'DEV-3', 'DEV-4']);
-        expect(board.ticket('DEV-4').fullEdges()).toEqual([]);
-        expect(() => board.ticket('DEV-5').move('in-progress')).toThrow(WipLimitError);
+        expect(await queue(kanban)).toEqual(['DEV-2', 'DEV-3', 'DEV-4']);
+        expect((await kanban.ticket('DEV-4')).fullEdges).toEqual([]);
+        await expect(kanban.move('DEV-5', 'in-progress')).rejects.toThrow(WipLimitError);
 
-        board.ticket('DEV-4').move('in-progress');
-        expect(board.wip()).toBe(4);
+        await kanban.move('DEV-4', 'in-progress');
+        expect(await wip(kanban)).toBe(4);
     });
 
-    it('lets it start through other blockers too, but only while they matter', () => {
-        const board = full();
-        board.ticket('DEV-1').block({ ticket: 'DEV-4' });
-        board.ticket('DEV-4').block({ ticket: 'DEV-5' });
-        expect(ids(board.queue())).toEqual(['DEV-2', 'DEV-3', 'DEV-5']);
+    it('lets it start through other blockers too, but only while they matter', async () => {
+        const kanban = await full();
+        await kanban.block('DEV-1', { ticket: 'DEV-4' });
+        await kanban.block('DEV-4', { ticket: 'DEV-5' });
+        expect(await queue(kanban)).toEqual(['DEV-2', 'DEV-3', 'DEV-5']);
 
         // nothing started waits on either of them any more
-        board.ticket('DEV-1').unblock('DEV-4');
-        expect(ids(board.queue())).toEqual(['DEV-1', 'DEV-2', 'DEV-3']);
-        expect(() => board.ticket('DEV-5').move('in-progress')).toThrow(WipLimitError);
+        await kanban.unblock('DEV-1', 'DEV-4');
+        expect(await queue(kanban)).toEqual(['DEV-1', 'DEV-2', 'DEV-3']);
+        await expect(kanban.move('DEV-5', 'in-progress')).rejects.toThrow(WipLimitError);
     });
 
-    it('is optional', () => {
-        const board = full((board) => { delete board.wipLimit; });
-        board.ticket('DEV-4').move('in-progress');
+    it('is optional', async () => {
+        const kanban = await full((board) => { delete board.wipLimit; });
+        await kanban.move('DEV-4', 'in-progress');
 
-        expect(board.wip()).toBe(4);
+        expect(await wip(kanban)).toBe(4);
     });
 });
 
 describe('archive', () => {
-    it('moves finished tickets to the day of their last update', () => {
-        const { board, dir, tickets: [first, second] } = setup(3);
-        finish(first);
+    const archive = async (kanban: Kanban) => ids(await kanban.archive(['development'], 30));
+    const inColumns = async (kanban: Kanban) => (await kanban.columns('development')).flatMap(({ tickets }) => ids(tickets));
+
+    it('archives finished tickets once they had no activity for long enough', async () => {
+        const kanban = await setup(3);
+        await finish(kanban, 'DEV-1');
         pass(DAY);
-        finish(second);
+        await finish(kanban, 'DEV-2');
         pass(29 * DAY);
 
         // DEV-1 is exactly 30 days old, DEV-2 29, and DEV-3 isn't finished
-        expect(ids(board.archive(30))).toEqual(['DEV-1']);
-        expect(fs.readdirSync(join(dir, 'kanban/boards/development/archives/2026/06/15/DEV-1')).sort())
-            .toEqual(['attachments', 'log.jsonl', 'meta.json', 'ticket.md']);
-        expect(fs.existsSync(join(dir, 'kanban/boards/development/tickets/DEV-1'))).toBe(false);
-        expect(linkedIn(board, 'DEV-1')).toEqual([]);
-        expect(board.archive(30)).toEqual([]);
-        expect(board.repair()).toEqual([]);
+        expect(await archive(kanban)).toEqual(['DEV-1']);
+        expect(await get(kanban, 'DEV-1')).toMatchObject({ archivedAt: new Date(NOW.getTime() + 30 * DAY).toISOString() });
+        expect(await inColumns(kanban)).toEqual(['DEV-3', 'DEV-2']);
+        expect(await archive(kanban)).toEqual([]);
     });
 
-    it('keeps tickets readable, but not writable', () => {
-        const { board, tickets: [first] } = setup(1);
-        finish(first, 'cancelled', 'not needed');
+    it('archives every board when none is given', async () => {
+        const { kanban } = tempKanban((value) => {
+            value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
+        });
+        await kanban.createTicket('DEV', { title: 'a', priority: 1 });
+        await kanban.createTicket('SUP', { title: 'a', priority: 1 });
+        await finish(kanban, 'DEV-1');
+        await finish(kanban, 'SUP-1');
         pass(30 * DAY);
-        board.archive(30);
 
-        const archived = board.ticket('DEV-1');
-        expect(archived.archived).toBe(true);
-        expect(archived.meta.updatedAt).toBe(NOW.toISOString());
-        expect(archived.log()).toHaveLength(1);
-        expect(archived.content()).toBe('');
-        expect(() => archived.move('backlog')).toThrow('DEV-1 is archived');
+        expect(ids(await kanban.archive(undefined, 30)).sort()).toEqual(['DEV-1', 'SUP-1']);
     });
 
-    it('does not block other tickets again, or reuse the number', () => {
-        const { board, tickets: [first, second] } = setup(2);
-        second.block({ ticket: first.id });
-        finish(first);
+    it('keeps tickets readable, but not writable', async () => {
+        const kanban = await setup(1);
+        await finish(kanban, 'DEV-1', 'cancelled', 'not needed');
         pass(30 * DAY);
-        board.archive(30);
+        await archive(kanban);
 
-        expect(board.ticket('DEV-2').isBlocked()).toBe(false);
-        expect(board.createTicket({ title: 'a', priority: 1 }).id).toBe('DEV-3');
+        const view = await kanban.ticket('DEV-1');
+        expect(view.ticket.archivedAt).not.toBeNull();
+        expect(view.ticket.updatedAt).toBe(NOW.toISOString());
+        expect(view.ticket.content).toBe('');
+        expect((await kanban.log('DEV-1')).map((entry) => entry.type)).toEqual(['create', 'move', 'archive']);
+        await expect(kanban.move('DEV-1', 'backlog')).rejects.toThrow('DEV-1 is archived');
+        await expect(kanban.comment('DEV-1', 'human', 'x')).rejects.toThrow('DEV-1 is archived');
     });
 
-    it('leaves a ticket alone if it was reopened after it was loaded', () => {
-        const { board, tickets: [first] } = setup(1);
-        finish(first);
+    it('does not block other tickets again, or reuse the number', async () => {
+        const kanban = await setup(2);
+        await kanban.block('DEV-2', { ticket: 'DEV-1' });
+        await finish(kanban, 'DEV-1');
         pass(30 * DAY);
-        board.ticket('DEV-1').move('backlog');
+        await archive(kanban);
 
-        expect(first.archive(new Date())).toBe(false);
-        expect(linkedIn(board, 'DEV-1')).toEqual(['backlog']);
+        expect((await kanban.ticket('DEV-2')).blocked).toBe(false);
+        expect((await kanban.createTicket('development', { title: 'a', priority: 1 })).ticket.id).toBe('DEV-3');
+    });
+
+    it('leaves a ticket alone that was reopened', async () => {
+        const kanban = await setup(1);
+        await finish(kanban, 'DEV-1');
+        pass(30 * DAY);
+        await kanban.move('DEV-1', 'backlog');
+
+        expect(await archive(kanban)).toEqual([]);
+        expect(await get(kanban, 'DEV-1')).toMatchObject({ status: 'backlog', archivedAt: null });
     });
 });

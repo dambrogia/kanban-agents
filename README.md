@@ -4,6 +4,8 @@ Kanban boards worked by agents. Tickets move through the statuses of a workflow,
 
 | Package | |
 |---|---|
+| `packages/core` | The rules: config, moves, holds, blockers, the queue, health and search queries. Operations run through a `Storage` interface |
+| `packages/store` | `Storage` on sqlite, with full-text search. postgres comes later |
 | [`packages/cli`](packages/cli/README.md) | `kanban`: boards, tickets, moves, blockers, the queue |
 | [`packages/dispatch`](packages/dispatch/README.md) | `kanban-dispatch`: turns queued tickets into agent runs, and merges their work |
 

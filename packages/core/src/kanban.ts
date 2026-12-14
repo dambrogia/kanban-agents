@@ -1,0 +1,732 @@
+import { Board, type Column } from './board.js';
+import type { KanbanConfig } from './config.js';
+import { BlockedError, ConflictError, InvalidError, MoveError, NotFoundError, WipLimitError } from './errors.js';
+import { checkLogEvent, type Activity, type LogEntry, type LogEvent, type LogRecord } from './log.js';
+import { parseSearch, type SearchResult } from './search.js';
+import { describeBlockers, Snapshot, uniqueBoards, type BlockerState, type StaleTicket } from './snapshot.js';
+import type { ActivityOptions, AttachmentInfo, Storage, Tx } from './storage.js';
+import { minutesFromNow, validateTicket, type Ticket } from './ticket.js';
+
+export type TicketCreate = {
+    title: string;
+    /** Ascending: 1 comes first. */
+    priority: number;
+    /** Must be in the start column. Defaults to the first status there. */
+    status?: string | undefined;
+    tags?: Record<string, string> | undefined;
+    assignees?: string[] | undefined;
+    /** Keeps it out of the queue for this long. The default comes from the status. */
+    delayMinutes?: number | undefined;
+    content?: string | undefined;
+    author?: string | undefined;
+};
+
+export type TicketUpdate = {
+    title?: string | undefined;
+    priority?: number | undefined;
+    assignees?: string[] | undefined;
+    /** Keeps it out of the queue for this long from now. Zero ends the wait. */
+    delayMinutes?: number | undefined;
+    content?: string | undefined;
+};
+
+export type MoveOptions = {
+    /** Fails with a ConflictError unless the ticket is still in this status. */
+    from?: string | undefined;
+    author?: string | undefined;
+    comment?: string | undefined;
+    /** Who works on it next. Cleared when left out, as the old ones were for the old status. */
+    assignees?: string[] | undefined;
+    /** Work in the new status starts right away, so keep the ticket out of the queue. */
+    take?: boolean | undefined;
+    /** Keeps it out of the queue for this long. The default comes from the new status. */
+    delayMinutes?: number | undefined;
+};
+
+export type PopOptions = {
+    /** Only these statuses. Each has to be on at least one of the boards. */
+    statuses?: string[] | undefined;
+    /**
+     * Only take one while fewer tickets than this are taken on these boards together. A pop only checks its own
+     * boards: if another group shares one of them, that group's pops use up room here too.
+     */
+    maxTaken?: number | undefined;
+};
+
+export type HealthOptions = {
+    /** How far back to look. Longer than the time between two pulls, or it fails in between. */
+    minutes: number;
+    /** Tickets that should be pulled in that time, if any were waiting. */
+    minPulled: number;
+    /** With this many tickets taken, the board counts as busy even without new pulls. */
+    minTaken?: number | undefined;
+};
+
+/** A ticket with what the rules say about it now. */
+export type TicketView = {
+    ticket: Ticket;
+    column: string;
+    /** In the end column. */
+    finished: boolean;
+    blocked: boolean;
+    looping: boolean;
+    visits: number;
+    blockers: BlockerState[];
+    /** Where it can move now, with when to choose each. */
+    edges: Record<string, string>;
+    /** Where it could move if the board wasn't at its WIP limit. */
+    fullEdges: string[];
+};
+
+export type BoardSummary = { id: string; prefix: string; label: string; wip: number; wipLimit: number | null; workflow: string | null };
+
+export type ColumnView = { column: Column; tickets: TicketView[] };
+
+type Change = {
+    changes?: Partial<Ticket>;
+    log?: LogEvent | LogEvent[];
+};
+
+/** An attachment name: relative, with / between folders, and no . or .. parts. */
+const ATTACHMENT_NAME = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
+/**
+ * Everything that changes or reads tickets. Each call is one transaction: it loads the tickets the rules need,
+ * checks the rules, and writes with the version it read, so concurrent callers can't both succeed on stale data.
+ */
+export class Kanban {
+    constructor(private readonly storage: Storage, public readonly config: KanbanConfig) {}
+
+    boards(): Board[] {
+        return Board.all(this.config);
+    }
+
+    board(idOrPrefix: string): Board {
+        return Board.find(this.config, idOrPrefix);
+    }
+
+    async boardSummaries(): Promise<BoardSummary[]> {
+        return this.read((snapshot) => this.boards().map((board) => ({
+            id: board.id,
+            prefix: board.prefix,
+            label: board.label,
+            wip: snapshot.wip(board),
+            wipLimit: board.wipLimit ?? null,
+            workflow: board.workflow ?? null,
+        })));
+    }
+
+    async createTicket(boardId: string, args: TicketCreate): Promise<TicketView> {
+        const board = this.board(boardId);
+        const status = args.status ?? board.firstStatus().id;
+
+        if (! board.isStart(status)) {
+            throw new InvalidError(`New tickets must be in the start column, but ${status} is not`);
+        }
+
+        this.checkContent(args.content);
+        const at = new Date().toISOString();
+        const draft: Ticket = {
+            id: '',
+            board: board.id,
+            title: args.title,
+            status,
+            priority: args.priority,
+            tags: args.tags ?? {},
+            assignees: args.assignees ?? [],
+            takenAt: null,
+            waitUntil: minutesFromNow(args.delayMinutes ?? board.status(status).delayMinutes),
+            blockedBy: [],
+            hold: null,
+            pendingMove: null,
+            visits: { [status]: 1 },
+            content: args.content ?? '',
+            version: 1,
+            createdBy: args.author ?? null,
+            createdAt: at,
+            updatedAt: at,
+            archivedAt: null,
+        };
+        // checked before a number is used up
+        validateTicket(draft);
+
+        return this.write(async (tx, snapshot) => {
+            const ticket = validateTicket({ ...draft, id: `${board.prefix}-${await tx.nextNumber(board.prefix)}` });
+            await tx.insert(ticket, [{ entry: { at, type: 'create', status, author: args.author } }]);
+            snapshot.set(ticket);
+
+            return this.view(snapshot, ticket);
+        });
+    }
+
+    /** Finds archived tickets too. */
+    async ticket(id: string): Promise<TicketView> {
+        return this.read(async (snapshot, tx) => this.view(snapshot, await this.find(tx, snapshot, id)));
+    }
+
+    async log(id: string): Promise<LogEntry[]> {
+        return this.read(async (snapshot, tx) => tx.log((await this.find(tx, snapshot, id)).id));
+    }
+
+    /**
+     * Moves the ticket along an edge. While it is held, the move is only checked and recorded as
+     * pendingMove, until whoever holds it commits or aborts.
+     */
+    async move(id: string, to: string, { from, ...options }: MoveOptions = {}): Promise<TicketView> {
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id);
+
+            if (from !== undefined && from !== ticket.status) {
+                throw new ConflictError(`${id}: expected status ${from}, but it is now ${ticket.status}`);
+            }
+
+            if (options.delayMinutes && options.take) {
+                throw new InvalidError(`${id} can't be taken and delayed at the same time`);
+            }
+
+            if (options.delayMinutes && snapshot.boardOf(ticket).isEnd(to)) {
+                throw new InvalidError(`${id} can't be delayed in ${to}, because it is finished there`);
+            }
+
+            return this.view(snapshot, await this.applyMove(tx, snapshot, ticket, to, options, false));
+        });
+    }
+
+    /** Ends the hold. A move made while it was held is applied now, and checked again first. */
+    async commit(id: string, author?: string): Promise<TicketView> {
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id);
+            const by = holder(ticket);
+
+            if (ticket.pendingMove === null) {
+                return this.view(snapshot, await this.save(tx, snapshot, ticket, {
+                    changes: { hold: null },
+                    log: { type: 'commit', by, author },
+                }));
+            }
+
+            const { to, at: _at, ...options } = ticket.pendingMove;
+            return this.view(snapshot, await this.applyMove(tx, snapshot, ticket, to, { ...options, author: options.author ?? author }, true));
+        });
+    }
+
+    /** Ends the hold without applying a move made while held, and puts the ticket back in the queue. */
+    async abort(id: string, reason: string, author?: string): Promise<TicketView> {
+        return this.change(id, (ticket) => ({
+            changes: { hold: null, pendingMove: null, takenAt: null },
+            log: { type: 'abort', reason, discarded: ticket.pendingMove?.to, by: holder(ticket), author },
+        }));
+    }
+
+    /** Keeps the ticket out of the queue, and makes moves wait, until commit or abort. It has to be taken first. */
+    async hold(id: string, by: string): Promise<TicketView> {
+        return this.change(id, (ticket) => {
+            if (ticket.hold !== null) {
+                throw new ConflictError(`${id} is already held by ${ticket.hold.by} since ${ticket.hold.at}`);
+            }
+
+            if (ticket.takenAt === null) {
+                throw new ConflictError(`${id} has to be taken before it can be held`);
+            }
+
+            return { changes: { hold: { by, at: new Date().toISOString() } }, log: { type: 'hold', by } };
+        });
+    }
+
+    /** Shows that whoever works on the ticket is still alive, and restarts its stale clock. */
+    async heartbeat(id: string, author?: string): Promise<TicketView> {
+        return this.change(id, (ticket) => ({ log: { type: 'heartbeat', status: ticket.status, author } }));
+    }
+
+    async update(id: string, { content, delayMinutes, ...fields }: TicketUpdate): Promise<TicketView> {
+        this.checkContent(content);
+        const changes = Object.fromEntries(
+            Object.entries({
+                ...fields,
+                content,
+                waitUntil: delayMinutes === undefined ? undefined : minutesFromNow(delayMinutes),
+            }).filter(([, value]) => value !== undefined)
+        );
+
+        return this.change(id, () => ({ changes }));
+    }
+
+    /** Fails if the ticket already has a tag with this name, unless overwrite is set. */
+    async addTag(id: string, name: string, value: string, { overwrite = false } = {}): Promise<TicketView> {
+        return this.change(id, (ticket) => {
+            if (! overwrite && Object.hasOwn(ticket.tags, name)) {
+                throw new ConflictError(`${id} already has the tag ${name}:${ticket.tags[name]}. Use --overwrite to replace it`);
+            }
+
+            return { changes: { tags: { ...ticket.tags, [name]: value } } };
+        });
+    }
+
+    async removeTag(id: string, name: string): Promise<TicketView> {
+        return this.change(id, (ticket) => {
+            if (! Object.hasOwn(ticket.tags, name)) {
+                throw new NotFoundError(`${id} has no tag ${name}`);
+            }
+
+            const { [name]: _removed, ...tags } = ticket.tags;
+            return { changes: { tags } };
+        });
+    }
+
+    async comment(id: string, author: string, comment: string): Promise<TicketView> {
+        return this.change(id, () => ({ log: { type: 'comment', author, comment } }));
+    }
+
+    /** Puts a taken ticket back in the queue, e.g. after its agent died. */
+    async release(id: string, author?: string): Promise<TicketView> {
+        return this.change(id, (ticket) => {
+            if (ticket.takenAt === null) {
+                throw new InvalidError(`${id} is not taken`);
+            }
+
+            if (ticket.hold !== null) {
+                throw new ConflictError(`${id} is held by ${ticket.hold.by}. Use abort to end the hold`);
+            }
+
+            return { changes: { takenAt: null }, log: { type: 'release', author } };
+        });
+    }
+
+    /** Without a ticket, the reason says what it waits on. Blocking by the same ticket again replaces the reason. */
+    async block(id: string, by: { ticket?: string | undefined; reason?: string | undefined }, author?: string): Promise<TicketView> {
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id);
+
+            if (by.ticket !== undefined) {
+                await this.checkBlocker(tx, snapshot, ticket, by.ticket);
+            }
+
+            if (snapshot.isFinished(ticket)) {
+                throw new InvalidError(`${id} is already ${ticket.status}`);
+            }
+
+            const others = ticket.blockedBy.filter((blocker) => blocker.ticket === undefined || blocker.ticket !== by.ticket);
+            const blocker = Object.fromEntries(Object.entries(by).filter(([, value]) => value !== undefined));
+
+            return this.view(snapshot, await this.save(tx, snapshot, ticket, {
+                changes: { blockedBy: [...others, { ...blocker, at: new Date().toISOString() }] },
+                log: { type: 'block', ...by, author },
+            }));
+        });
+    }
+
+    /** Without a ticket, removes the blockers that aren't tickets. */
+    async unblock(id: string, blocker?: string, author?: string): Promise<TicketView> {
+        return this.change(id, (ticket) => {
+            const blockedBy = ticket.blockedBy.filter((existing) => existing.ticket !== blocker);
+
+            if (blockedBy.length === ticket.blockedBy.length) {
+                throw new NotFoundError(`${id} is not blocked by ${blocker ?? 'anything other than tickets'}`);
+            }
+
+            return { changes: { blockedBy }, log: { type: 'unblock', ticket: blocker, author } };
+        });
+    }
+
+    /** The next tickets to work on, without taking them. Several boards are one queue. */
+    async peek(boardIds: string[], { statuses, count = 1 }: { statuses?: string[] | undefined; count?: number } = {}): Promise<TicketView[]> {
+        const boards = boardIds.map((id) => this.board(id));
+
+        return this.read((snapshot) => snapshot.queueOf(boards, statuses).slice(0, count).map((ticket) => this.view(snapshot, ticket)));
+    }
+
+    /** Takes the next ticket from these boards, so nobody else gets it. Its status stays the same. */
+    async pop(boardIds: string[], { statuses, maxTaken }: PopOptions = {}): Promise<TicketView | undefined> {
+        const boards = uniqueBoards(boardIds.map((id) => this.board(id)));
+
+        return this.write(async (tx, snapshot) => {
+            const queue = snapshot.queueOf(boards, statuses);
+            const taken = boards.reduce((sum, board) => sum + snapshot.taken(board).length, 0);
+            const next = queue[0];
+
+            if (next === undefined || (maxTaken !== undefined && taken >= maxTaken)) {
+                return undefined;
+            }
+
+            return this.view(snapshot, await this.save(tx, snapshot, next, {
+                changes: { takenAt: new Date().toISOString() },
+                log: { type: 'take' },
+            }));
+        });
+    }
+
+    /** The tickets in each column. Finished ones show the latest first, the others the next to work on first. */
+    async columns(boardId: string, { tags }: { tags?: Record<string, string> | undefined } = {}): Promise<ColumnView[]> {
+        const board = this.board(boardId);
+
+        return this.read((snapshot) => board.columns().map((column) => ({
+            column,
+            tickets: snapshot.inColumn(board, column)
+                .filter((ticket) => tags === undefined || hasTags(ticket, tags))
+                .sort((a, b) => column.end ? b.updatedAt.localeCompare(a.updatedAt) : 0)
+                .map((ticket) => this.view(snapshot, ticket)),
+        })));
+    }
+
+    async wip(boardId: string): Promise<number> {
+        const board = this.board(boardId);
+        return this.read((snapshot) => snapshot.wip(board));
+    }
+
+    async blocked(boardId: string): Promise<TicketView[]> {
+        const board = this.board(boardId);
+        return this.read((snapshot) => snapshot.blocked(board).map((ticket) => this.view(snapshot, ticket)));
+    }
+
+    async stale(boardId: string): Promise<StaleTicket[]> {
+        const board = this.board(boardId);
+        return this.read((snapshot) => snapshot.stale(board));
+    }
+
+    /** Takes, moves and releases on the board, oldest first. */
+    async activity(boardId: string, options: ActivityOptions = {}): Promise<Activity[]> {
+        const board = this.board(boardId);
+        return this.read((_, tx) => tx.activity(board.id, options));
+    }
+
+    /** Whether work gets done, with the numbers behind it. */
+    async health(boardId: string, { minutes, minPulled, minTaken }: HealthOptions) {
+        const board = this.board(boardId);
+
+        return this.read(async (snapshot, tx) => {
+            const since = new Date(Date.now() - minutes * 60_000);
+            const tickets = snapshot.unfinished(board);
+            const queue = snapshot.queue(board);
+            const activity = await tx.activity(board.id, { since });
+            const stale = snapshot.stale(board).map(({ ticket }) => ticket.id);
+            const looping = tickets.filter((ticket) => snapshot.isLooping(ticket)).map((ticket) => ticket.id);
+
+            const taken = snapshot.taken(board).length;
+            const blocked = tickets.filter((ticket) => snapshot.isBlocked(ticket)).length;
+            const delayed = tickets.filter((ticket) => snapshot.isDelayed(ticket)).length;
+            const withPeople = tickets.filter((ticket) => ! board.status(ticket.status).queued && ! snapshot.isBlocked(ticket)).length;
+            const pulled = activity.filter((entry) => entry.pulled).length;
+            const moved = activity.filter((entry) => entry.type === 'move').length;
+
+            // a ticket that only just arrived can't have been pulled yet
+            const waiting = queue.filter((ticket) => snapshot.idleSince(ticket) <= since.getTime()).length;
+            const busy = minTaken !== undefined && taken >= minTaken;
+            const problems: string[] = [];
+
+            if (waiting > 0 && pulled < minPulled && ! busy) {
+                problems.push(`pulled ${pulled} of at least ${minPulled} in ${minutes} minutes, while ${waiting} waited in the queue all that time`);
+            }
+
+            if (tickets.length > 0 && queue.length + taken + delayed + withPeople === 0) {
+                problems.push(`stuck: none of the ${tickets.length} unfinished tickets can be worked on, ${blocked} are blocked`);
+            }
+
+            if (stale.length > 0) {
+                problems.push(`stale: ${stale.join(', ')}`);
+            }
+
+            if (looping.length > 0) {
+                problems.push(`looping: ${looping.join(', ')}`);
+            }
+
+            return {
+                healthy: problems.length === 0,
+                problems,
+                minutes,
+                pulled,
+                moved,
+                queue: queue.length,
+                taken,
+                delayed,
+                blocked,
+                withPeople,
+                stale,
+                looping,
+            };
+        });
+    }
+
+    /** Archives finished tickets without activity for this many days. All boards when none are given. Returns the archived ones. */
+    async archive(boardIds: string[] | undefined, days: number): Promise<Ticket[]> {
+        const boards = (boardIds ?? this.boards().map((board) => board.id)).map((id) => this.board(id));
+        const cutoff = Date.now() - days * 24 * 3_600_000;
+
+        return this.write(async (tx, snapshot) => {
+            const archived: Ticket[] = [];
+            const at = new Date().toISOString();
+
+            for (const board of boards) {
+                const done = board.columns().filter((column) => column.end).flatMap((column) => snapshot.inColumn(board, column));
+
+                for (const ticket of done.filter((ticket) => Date.parse(ticket.updatedAt) <= cutoff)) {
+                    // updatedAt stays, so it still says when the ticket was last active
+                    const saved = await tx.update({ ...ticket, archivedAt: at, version: ticket.version + 1 }, ticket.version, [
+                        { entry: { at, type: 'archive' } },
+                    ]);
+                    snapshot.set(saved);
+                    archived.push(saved);
+                }
+            }
+
+            return archived;
+        });
+    }
+
+    /** Ranked by how well they match. */
+    async search(query: string, options: { boards?: string[] | undefined; archived?: boolean | undefined; limit?: number | undefined } = {}): Promise<SearchResult> {
+        const parsed = parseSearch(query);
+        const boards = options.boards?.map((id) => this.board(id).id);
+
+        return this.read((_, tx) => tx.search(parsed, { boards, archived: options.archived, limit: options.limit ?? 20 }));
+    }
+
+    async attachments(id: string): Promise<AttachmentInfo[]> {
+        return this.read(async (snapshot, tx) => tx.attachments((await this.find(tx, snapshot, id)).id));
+    }
+
+    async attachment(id: string, name: string): Promise<{ info: AttachmentInfo; bytes: Uint8Array }> {
+        return this.read(async (snapshot, tx) => {
+            const found = await tx.attachment((await this.find(tx, snapshot, id)).id, name);
+
+            if (found === undefined) {
+                throw new NotFoundError(`${id} has no attachment ${name}`);
+            }
+
+            return found;
+        });
+    }
+
+    /** Adds or replaces an attachment. */
+    async attach(id: string, name: string, bytes: Uint8Array): Promise<AttachmentInfo> {
+        if (! ATTACHMENT_NAME.test(name)) {
+            throw new InvalidError(`"${name}" must be letters, digits, dots, dashes and underscores, with / between folders`);
+        }
+
+        const { attachmentBytes, ticketAttachmentBytes } = this.config.limits;
+
+        if (bytes.byteLength > attachmentBytes) {
+            throw new InvalidError(`${name} is ${bytes.byteLength} bytes, but the most for one attachment is ${attachmentBytes}`);
+        }
+
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id);
+            const others = (await tx.attachments(ticket.id)).filter((info) => info.name !== name);
+            const total = others.reduce((sum, info) => sum + info.bytes, bytes.byteLength);
+
+            if (total > ticketAttachmentBytes) {
+                throw new InvalidError(`${id}'s attachments would be ${total} bytes, but the most is ${ticketAttachmentBytes}`);
+            }
+
+            return tx.putAttachment(ticket.id, name, bytes, new Date().toISOString());
+        });
+    }
+
+    async detach(id: string, name: string): Promise<void> {
+        await this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id);
+
+            if (! await tx.deleteAttachment(ticket.id, name)) {
+                throw new NotFoundError(`${id} has no attachment ${name}`);
+            }
+        });
+    }
+
+    private view(snapshot: Snapshot, ticket: Ticket): TicketView {
+        const board = snapshot.boardOf(ticket);
+        const archived = ticket.archivedAt !== null;
+
+        return {
+            ticket,
+            column: board.columnOf(ticket.status).id,
+            finished: board.isEnd(ticket.status),
+            blocked: snapshot.isBlocked(ticket),
+            looping: snapshot.isLooping(ticket),
+            visits: snapshot.visits(ticket),
+            blockers: snapshot.blockers(ticket),
+            edges: archived ? {} : snapshot.edges(ticket),
+            fullEdges: archived ? [] : snapshot.fullEdges(ticket),
+        };
+    }
+
+    private checkContent(content: string | undefined): void {
+        const bytes = Buffer.byteLength(content ?? '');
+        const limit = this.config.limits.ticketBytes;
+
+        if (bytes > limit) {
+            throw new InvalidError(`The ticket's markdown is ${bytes} bytes, but the most is ${limit}. Put the rest in an attachment`);
+        }
+    }
+
+    private async read<T>(work: (snapshot: Snapshot, tx: Tx) => T | Promise<T>): Promise<T> {
+        return this.storage.transaction(async (tx) => work(await Snapshot.load(tx, this.config), tx));
+    }
+
+    private async write<T>(work: (tx: Tx, snapshot: Snapshot) => Promise<T>): Promise<T> {
+        return this.storage.transaction(async (tx) => work(tx, await Snapshot.load(tx, this.config)));
+    }
+
+    private async change(id: string, fn: (ticket: Ticket) => Change): Promise<TicketView> {
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id);
+            return this.view(snapshot, await this.save(tx, snapshot, ticket, fn(ticket)));
+        });
+    }
+
+    private async find(tx: Tx, snapshot: Snapshot, id: string): Promise<Ticket> {
+        const board = Board.ofTicket(this.config, id);
+        const ticket = snapshot.get(id) ?? await tx.ticket(id);
+
+        if (ticket === undefined) {
+            throw new NotFoundError(`Ticket ${id} is not on board ${board.id}`);
+        }
+
+        if (! snapshot.get(id)) {
+            snapshot.set(ticket);
+        }
+
+        return ticket;
+    }
+
+    private async writable(tx: Tx, snapshot: Snapshot, id: string): Promise<Ticket> {
+        const ticket = await this.find(tx, snapshot, id);
+
+        if (ticket.archivedAt !== null) {
+            throw new InvalidError(`${id} is archived, so it can't be changed`);
+        }
+
+        return ticket;
+    }
+
+    /** Writes the changes and the log, and the board's activity for a take, move or release. */
+    private async save(tx: Tx, snapshot: Snapshot, ticket: Ticket, { changes = {}, log }: Change): Promise<Ticket> {
+        const events = log === undefined ? [] : [log].flat();
+        const at = new Date().toISOString();
+        // checked up front so a bad field doesn't leave only part of it written
+        events.forEach(checkLogEvent);
+        const updated = validateTicket({ ...ticket, ...changes, updatedAt: at, version: ticket.version + 1 });
+
+        // one activity line per write, on the take, move or release. An abort hands the ticket back, so it counts as a release
+        const index = events.findIndex((event) => ['take', 'move', 'release', 'abort'].includes(event.type));
+        const cause = events[index];
+        const activity: Activity | undefined = cause && {
+            at,
+            ticket: ticket.id,
+            type: cause.type === 'abort' ? 'release' : cause.type as Activity['type'],
+            from: ticket.status,
+            to: updated.status,
+            pulled: ticket.takenAt === null && updated.takenAt !== null,
+            author: cause.author,
+        };
+        const records: LogRecord[] = events.map((event, position) => ({
+            entry: { at, ...event },
+            activity: position === index ? activity : undefined,
+        }));
+
+        const saved = await tx.update(updated, ticket.version, records);
+        snapshot.set(saved);
+
+        return saved;
+    }
+
+    private async applyMove(tx: Tx, snapshot: Snapshot, ticket: Ticket, to: string, options: MoveOptions, commit: boolean): Promise<Ticket> {
+        const board = snapshot.boardOf(ticket);
+        const from = ticket.status;
+
+        if (! board.canMove(from, to)) {
+            throw new MoveError(ticket.id, from, to, Object.keys(snapshot.edges(ticket)));
+        }
+
+        // a blocked ticket can still be dropped
+        if (snapshot.isBlocked(ticket) && ! board.isEnd(to)) {
+            throw new BlockedError(`${ticket.id} is blocked by ${describeBlockers(snapshot.blockers(ticket))}`);
+        }
+
+        if (snapshot.fullEdges(ticket).includes(to)) {
+            throw new WipLimitError(`${ticket.id} can't start yet: board ${board.id} is at its limit of ${board.wipLimit} unfinished tickets`);
+        }
+
+        const move = { type: 'move', from, to, author: options.author, comment: options.comment } as const;
+
+        if (ticket.hold !== null && ! commit) {
+            const { from: _from, ...recorded } = options;
+
+            return this.save(tx, snapshot, ticket, {
+                changes: { pendingMove: { ...withoutUndefined(recorded), to, at: new Date().toISOString() } },
+                log: { ...move, type: 'pending-move' },
+            });
+        }
+
+        const saved = await this.save(tx, snapshot, ticket, {
+            changes: {
+                status: to,
+                takenAt: options.take ? new Date().toISOString() : null,
+                waitUntil: options.take ? null : minutesFromNow(options.delayMinutes ?? board.status(to).delayMinutes),
+                assignees: options.assignees ?? [],
+                visits: { ...ticket.visits, [to]: (ticket.visits[to] ?? 0) + 1 },
+                ...(commit ? { hold: null, pendingMove: null } : {}),
+            },
+            log: commit ? [{ type: 'commit', by: holder(ticket), author: options.author }, move] : move,
+        });
+
+        if (! board.isEnd(from) && board.isEnd(to)) {
+            await this.tellBlocked(tx, snapshot, saved, options.comment);
+        }
+
+        return saved;
+    }
+
+    /** Leaves a note on the tickets this one was blocking. It also restarts their stale clock. */
+    private async tellBlocked(tx: Tx, snapshot: Snapshot, finished: Ticket, comment?: string): Promise<void> {
+        const blocked = snapshot.all().filter((ticket) => ticket.blockedBy.some((blocker) => blocker.ticket === finished.id));
+
+        for (const ticket of blocked) {
+            await this.save(tx, snapshot, ticket, {
+                log: { type: 'blocker-finished', ticket: finished.id, status: finished.status, comment },
+            });
+        }
+    }
+
+    private async checkBlocker(tx: Tx, snapshot: Snapshot, ticket: Ticket, id: string): Promise<void> {
+        const blocker = snapshot.get(id) ?? (Board.all(this.config).some((board) => board.isTicketId(id)) ? await tx.ticket(id) : undefined);
+
+        if (blocker === undefined) {
+            throw new NotFoundError(`Ticket ${id} does not exist`);
+        }
+
+        if (snapshot.isFinished(blocker)) {
+            throw new InvalidError(`${id} is already ${blocker.status}, so it can't block ${ticket.id}`);
+        }
+
+        // finished blockers count here too: if one is reopened, the loop would be real
+        const seen = new Set<string>();
+        const queue = [id];
+
+        for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+            if (next === ticket.id) {
+                throw new InvalidError(`${id} can't block ${ticket.id}, because it is waiting on ${ticket.id} itself`);
+            }
+
+            if (! seen.has(next)) {
+                seen.add(next);
+                queue.push(...(snapshot.get(next)?.blockedBy ?? []).flatMap((existing) => existing.ticket ?? []));
+            }
+        }
+    }
+}
+
+function holder(ticket: Ticket): string {
+    if (ticket.hold === null) {
+        throw new ConflictError(`${ticket.id} is not held`);
+    }
+
+    return ticket.hold.by;
+}
+
+/** True if the ticket has every one of these tags, with the same value. */
+export function hasTags(ticket: Ticket, tags: Record<string, string>): boolean {
+    return Object.entries(tags).every(([name, value]) => Object.hasOwn(ticket.tags, name) && ticket.tags[name] === value);
+}
+
+function withoutUndefined<T extends object>(value: T): T {
+    return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
+}

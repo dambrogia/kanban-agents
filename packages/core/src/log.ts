@@ -1,7 +1,7 @@
-import * as fs from 'node:fs';
-import { ignoreMissing } from '#src/service/file-structure';
+import { InvalidError } from './errors.js';
 
 export type LogEvent = { author?: string | undefined } & (
+    | { type: 'create'; status: string }
     | { type: 'move'; from: string; to: string; comment?: string | undefined }
     | { type: 'comment'; comment: string }
     | { type: 'take' | 'release' }
@@ -14,9 +14,26 @@ export type LogEvent = { author?: string | undefined } & (
     | { type: 'heartbeat'; status: string }
     /** A ticket that blocked this one reached the end column. The comment is from its last move. */
     | { type: 'blocker-finished'; ticket: string; status: string; comment?: string | undefined }
+    | { type: 'archive' }
 );
 
 export type LogEntry = { at: string } & LogEvent;
+
+/** One line in the board's activity: takes, moves and releases. Comments stay in the ticket's own log. */
+export type Activity = {
+    at: string;
+    ticket: string;
+    type: 'take' | 'move' | 'release';
+    /** Where the ticket was, and where it is now. The same unless it moved. */
+    from: string;
+    to: string;
+    /** Someone started working on it: it was free before, and is taken now. */
+    pulled: boolean;
+    author?: string | undefined;
+};
+
+/** A log entry as it is stored, with its activity line if it has one. */
+export type LogRecord = { entry: LogEntry; activity?: Activity | undefined };
 
 const MAX_TEXT = 2000;
 
@@ -31,24 +48,7 @@ export function checkLogEvent(event: LogEvent): void {
         const length = text?.length ?? 0;
 
         if (length > MAX_TEXT) {
-            throw new Error(`The ${field} is ${length} characters, but the most is ${MAX_TEXT}. Put the details in the ticket's markdown`);
+            throw new InvalidError(`The ${field} is ${length} characters, but the most is ${MAX_TEXT}. Put the details in the ticket's markdown`);
         }
     }
-}
-
-export function appendLog(file: string, entry: LogEntry): void {
-    fs.appendFileSync(file, JSON.stringify(entry) + '\n');
-}
-
-/** Oldest first. */
-export function readLog(file: string): LogEntry[] {
-    const lines = (ignoreMissing(() => fs.readFileSync(file, 'utf8')) ?? '').split('\n');
-
-    return lines.filter((line) => line !== '').map((line, index) => {
-        try {
-            return JSON.parse(line);
-        } catch (error) {
-            throw new Error(`Invalid ticket log ${file}, entry ${index + 1}: ${line}`, { cause: error });
-        }
-    });
 }

@@ -1,10 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
-import { ConfigError } from '#src/service/errors';
+import { ConfigError } from './errors.js';
 
 const text = z.string().trim().min(1);
-// IDs become folder names. Lowercase only, because macOS folders ignore case.
+// IDs are used in URLs and file names. Lowercase only, because macOS folders ignore case.
 const slug = z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes');
 /** The key is the ID. An id field may repeat it, but has to match. */
 const named = z.strictObject({ id: z.exactOptional(slug), label: text });
@@ -47,9 +45,20 @@ const board = named.extend({
     workflow: z.exactOptional(slug),
 });
 
+const MB = 1024 * 1024;
+
+/** Sizes in bytes. */
+const limits = z.strictObject({
+    /** The ticket's markdown. */
+    ticketBytes: z.int().positive().default(64 * 1024),
+    /** One attachment. */
+    attachmentBytes: z.int().positive().default(10 * MB),
+    /** All of a ticket's attachments together. */
+    ticketAttachmentBytes: z.int().positive().default(50 * MB),
+});
+
 const kanbanConfig = z.strictObject({
-    root: text,
-    fileType: z.string().regex(/^[A-Za-z0-9]+$/, 'must be an extension without the dot'),
+    limits: limits.prefault({}),
     workflows: z.record(z.string(), workflow).default({}),
     boards: z.record(z.string(), board),
 }).superRefine((config, ctx) => {
@@ -83,7 +92,7 @@ const kanbanConfig = z.strictObject({
     }
 });
 
-/** Keys are IDs, which become folder names. */
+/** Keys are IDs. */
 function checkKey(key: string, issue: (message: string) => void): void {
     if (! slug.safeParse(key).success) {
         issue('must be lowercase letters, digits and dashes');
@@ -170,7 +179,8 @@ export type StatusConfig = Named<z.infer<typeof status>>;
 export type ColumnConfig = Named<Omit<z.infer<typeof column>, 'statuses'>> & { statuses: Record<string, StatusConfig> };
 /** A board with its workflow's columns filled in. */
 export type BoardConfig = Named<Omit<z.infer<typeof board>, 'columns'>> & { columns: Record<string, ColumnConfig> };
-export type KanbanConfig = { root: string; fileType: string; boards: Record<string, BoardConfig> };
+export type Limits = z.infer<typeof limits>;
+export type KanbanConfig = { limits: Limits; boards: Record<string, BoardConfig> };
 
 /** Fills in every id from its key, and each board's columns and WIP limit from its workflow. */
 function resolveConfig(input: z.infer<typeof kanbanConfig>): KanbanConfig {
@@ -178,8 +188,7 @@ function resolveConfig(input: z.infer<typeof kanbanConfig>): KanbanConfig {
         Object.fromEntries(Object.entries(record).map(([id, value]) => [id, { ...fn(value), id }]));
 
     return {
-        root: input.root,
-        fileType: input.fileType,
+        limits: input.limits,
         boards: withIds(input.boards, ({ columns: own, wipLimit, ...board }) => {
             const shared = board.workflow === undefined ? undefined : input.workflows[board.workflow];
             const limit = wipLimit ?? shared?.wipLimit;
@@ -196,18 +205,15 @@ function resolveConfig(input: z.infer<typeof kanbanConfig>): KanbanConfig {
     };
 }
 
-export function config(file: string): KanbanConfig {
-    try {
-        const parsed = validateConfig(JSON.parse(readFileSync(file, 'utf8')));
-
-        // agents run from different directories but have to share one root
-        return { ...parsed, root: resolve(dirname(file), parsed.root) };
-    } catch (error) {
-        const message = error instanceof z.ZodError ? z.prettifyError(error) : String(error);
-        throw new ConfigError(`Invalid config file ${file}:\n${message}`, { cause: error });
-    }
-}
-
+/** Throws a ConfigError that lists every problem. */
 export function validateConfig(config: unknown): KanbanConfig {
-    return resolveConfig(kanbanConfig.parse(config));
+    try {
+        return resolveConfig(kanbanConfig.parse(config));
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            throw new ConfigError(z.prettifyError(error), { cause: error });
+        }
+
+        throw error;
+    }
 }

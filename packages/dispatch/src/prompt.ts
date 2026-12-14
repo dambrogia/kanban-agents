@@ -60,7 +60,8 @@ export function render(text: string, ticket: Ticket, board: BoardInfo, date = ne
         BOARD: board.prefix,
         PROJECT: board.id,
         STATUS: ticket.status,
-        TICKET_PATH: ticket.path,
+        // empty until phase 4 of docs/kanban-agents-PLAN.md
+        TICKET_PATH: ticket.path ?? '',
         DATE: date.toISOString().slice(0, 10),
     };
 

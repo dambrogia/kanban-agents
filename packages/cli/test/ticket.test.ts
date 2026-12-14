@@ -1,152 +1,164 @@
-import * as fs from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConflictError, MoveError, NotFoundError } from '#src/service/errors';
-import { linkedIn, tempBoard } from './support/kanban.js';
+import { ConflictError, InvalidError, MoveError, NotFoundError } from '@kanban-agents/core';
+import { tempKanban } from './support/kanban.js';
 
-function setup() {
-    const { board } = tempBoard();
-    const ticket = board.createTicket({ title: 'a', priority: 3, status: 'ready', content: 'body' });
+async function setup(change?: Parameters<typeof tempKanban>[0]) {
+    const { kanban } = tempKanban(change);
+    await kanban.createTicket('development', { title: 'a', priority: 3, status: 'ready', content: 'body' });
 
-    return { board, ticket };
+    return { kanban };
 }
 
+const bytes = (text: string) => new TextEncoder().encode(text);
+
 describe('moving', () => {
-    it('updates the meta and the link, and leaves the ticket in place', () => {
-        const { board, ticket } = setup();
-        const path = ticket.path;
-        ticket.move('in-progress', { author: 'agent-1', comment: 'starting' });
-        ticket.move('in-review');
+    it('updates the ticket and logs each move', async () => {
+        const { kanban } = await setup();
+        await kanban.move('DEV-1', 'in-progress', { author: 'agent-1', comment: 'starting' });
+        const moved = await kanban.move('DEV-1', 'in-review');
 
-        const saved = board.ticket('DEV-1');
-        expect(saved.meta).toEqual(ticket.meta);
-        expect(saved.status).toBe('in-review');
-        expect(saved.log()).toEqual([
+        const saved = await kanban.ticket('DEV-1');
+        expect(saved).toEqual(moved);
+        expect(saved.ticket.status).toBe('in-review');
+        expect(await kanban.log('DEV-1')).toEqual([
+            { type: 'create', status: 'ready', at: saved.ticket.createdAt },
             { type: 'move', from: 'ready', to: 'in-progress', at: expect.any(String), author: 'agent-1', comment: 'starting' },
-            { type: 'move', from: 'in-progress', to: 'in-review', at: saved.meta.updatedAt },
+            { type: 'move', from: 'in-progress', to: 'in-review', at: saved.ticket.updatedAt },
         ]);
-        expect(saved.path).toBe(path);
-        expect(saved.content()).toBe('body');
-        expect(linkedIn(board, 'DEV-1')).toEqual(['in-review']);
-        expect(fs.realpathSync(join(board.status('in-review').path, 'DEV-1'))).toBe(fs.realpathSync(path));
+        expect(saved.ticket.content).toBe('body');
     });
 
-    it('rejects a move the edges do not allow, and says what is allowed', () => {
-        const { board, ticket } = setup();
+    it('rejects a move the edges do not allow, and says what is allowed', async () => {
+        const { kanban } = await setup();
+        const before = await kanban.ticket('DEV-1');
 
-        expect(() => ticket.move('done')).toThrow(MoveError);
-        expect(() => ticket.move('done')).toThrow('DEV-1: ready -> done is not allowed; allowed: backlog, in-progress, cancelled');
-        expect(board.ticket('DEV-1').meta).toEqual(ticket.meta);
-        expect(linkedIn(board, 'DEV-1')).toEqual(['ready']);
+        await expect(kanban.move('DEV-1', 'done')).rejects.toThrow(MoveError);
+        await expect(kanban.move('DEV-1', 'done')).rejects.toThrow('DEV-1: ready -> done is not allowed; allowed: backlog, in-progress, cancelled');
+        expect(await kanban.ticket('DEV-1')).toEqual(before);
     });
 
-    it('recreates the link if it went missing', () => {
-        const { board, ticket } = setup();
-        fs.unlinkSync(join(board.status('ready').path, 'DEV-1'));
-        ticket.move('in-progress');
-
-        expect(linkedIn(board, 'DEV-1')).toEqual(['in-progress']);
-    });
-
-    it('fails if someone else moved the ticket first', () => {
-        const { board, ticket } = setup();
-        board.ticket('DEV-1').move('in-progress');
+    it('fails if someone else moved the ticket first', async () => {
+        const { kanban } = await setup();
+        await kanban.move('DEV-1', 'in-progress');
 
         // allowed from both ready and in-progress, so only the conflict check can stop it
-        expect(() => ticket.move('cancelled')).toThrow(ConflictError);
-        expect(() => ticket.update({ priority: 1 })).toThrow(ConflictError);
-        expect(board.ticket('DEV-1').status).toBe('in-progress');
+        await expect(kanban.move('DEV-1', 'cancelled', { from: 'ready' })).rejects.toThrow(ConflictError);
+        expect((await kanban.ticket('DEV-1')).ticket.status).toBe('in-progress');
     });
 
-    it('fails if the ticket is gone', () => {
-        const { ticket } = setup();
-        fs.rmSync(ticket.path, { recursive: true });
+    it('fails if the ticket does not exist', async () => {
+        const { kanban } = await setup();
 
-        expect(() => ticket.move('in-progress')).toThrow(NotFoundError);
+        await expect(kanban.move('DEV-9', 'in-progress')).rejects.toThrow(NotFoundError);
     });
 });
 
 describe('updating', () => {
-    it('keeps fields that someone else changed', () => {
-        const { board, ticket } = setup();
-        board.ticket('DEV-1').update({ title: 'b' });
-        ticket.update({ priority: 1, content: 'new' });
+    it('keeps fields that someone else changed', async () => {
+        const { kanban } = await setup();
+        await kanban.update('DEV-1', { title: 'b' });
+        await kanban.update('DEV-1', { priority: 1, content: 'new' });
 
-        expect(board.ticket('DEV-1').meta).toMatchObject({ title: 'b', priority: 1 });
-        expect(ticket.content()).toBe('new');
+        expect((await kanban.ticket('DEV-1')).ticket).toMatchObject({ title: 'b', priority: 1, content: 'new' });
     });
 
-    it('writes nothing if a field is invalid', () => {
-        const { board, ticket } = setup();
+    it('writes nothing if a field is invalid', async () => {
+        const { kanban } = await setup();
+        const before = await kanban.ticket('DEV-1');
 
-        expect(() => ticket.update({ priority: 0, content: 'new' })).toThrow(/priority/);
-        expect(board.ticket('DEV-1').meta.priority).toBe(3);
-        expect(ticket.content()).toBe('body');
+        await expect(kanban.update('DEV-1', { priority: 0, content: 'new' })).rejects.toThrow(/priority/);
+        await expect(kanban.update('DEV-1', { assignees: ['Not Valid'], content: 'new' })).rejects.toThrow(/assignees/);
+        await expect(kanban.update('DEV-1', { extra: 1 } as never)).rejects.toThrow(/extra/);
+        await expect(kanban.update('DEV-1', { title: ' ' })).rejects.toThrow(InvalidError);
+        expect(await kanban.ticket('DEV-1')).toEqual(before);
+    });
+
+    it('limits the markdown to limits.ticketBytes, counted in bytes', async () => {
+        const { kanban } = await setup((config) => { config.limits = { ticketBytes: 10 }; });
+
+        await expect(kanban.createTicket('development', { title: 'b', priority: 1, content: 'x'.repeat(11) }))
+            .rejects.toThrow("The ticket's markdown is 11 bytes, but the most is 10");
+        await expect(kanban.update('DEV-1', { content: 'é'.repeat(6) })).rejects.toThrow(/12 bytes/);
+        expect((await kanban.ticket('DEV-1')).ticket.content).toBe('body');
+
+        await kanban.update('DEV-1', { content: 'é'.repeat(5) });
+        expect((await kanban.ticket('DEV-1')).ticket.content).toBe('é'.repeat(5));
+        // the failed create used up no number
+        expect((await kanban.createTicket('development', { title: 'b', priority: 1 })).ticket.id).toBe('DEV-2');
     });
 });
 
 describe('comments and reasons', () => {
-    it('are limited to 2000 characters, and nothing is written past that', () => {
-        const { board, ticket } = setup();
+    it('are limited to 2000 characters, and nothing is written past that', async () => {
+        const { kanban } = await setup();
+        const before = await kanban.ticket('DEV-1');
         const long = 'x'.repeat(2001);
 
-        expect(() => ticket.comment('a', long)).toThrow('The comment is 2001 characters, but the most is 2000');
-        expect(() => ticket.move('in-progress', { comment: long })).toThrow(/The comment is/);
-        expect(() => ticket.block({ reason: long })).toThrow(/The reason is/);
-        expect(board.ticket('DEV-1').meta).toEqual(ticket.meta);
-        expect(board.ticket('DEV-1').status).toBe('ready');
-        expect(ticket.log()).toEqual([]);
+        await expect(kanban.comment('DEV-1', 'a', long)).rejects.toThrow('The comment is 2001 characters, but the most is 2000');
+        await expect(kanban.move('DEV-1', 'in-progress', { comment: long })).rejects.toThrow(/The comment is/);
+        await expect(kanban.block('DEV-1', { reason: long })).rejects.toThrow(/The reason is/);
+        expect(await kanban.ticket('DEV-1')).toEqual(before);
+        expect((await kanban.log('DEV-1')).map(({ type }) => type)).toEqual(['create']);
 
-        ticket.comment('a', long.slice(1));
-        expect(ticket.log()).toHaveLength(1);
-    });
-});
-
-describe('meta.json', () => {
-    it('loads tickets from before waitUntil and keywords existed', () => {
-        const { board, ticket } = setup();
-        const { waitUntil, keywords, ...old } = ticket.meta;
-        fs.writeFileSync(join(ticket.path, 'meta.json'), JSON.stringify(old));
-
-        expect(board.ticket('DEV-1').meta).toMatchObject({ waitUntil: null, keywords: [] });
-    });
-
-    it('rejects unknown fields, naming the file', () => {
-        const { board, ticket } = setup();
-        const file = join(ticket.path, 'meta.json');
-        fs.writeFileSync(file, JSON.stringify({ ...ticket.meta, extra: 1 }));
-
-        expect(() => board.ticket('DEV-1')).toThrow(`Invalid ticket meta ${file}`);
+        await kanban.comment('DEV-1', 'a', long.slice(1));
+        expect(await kanban.log('DEV-1')).toHaveLength(2);
     });
 });
 
 describe('attachments', () => {
-    it('lists the files in its attachments folder, also in subfolders, and keeps them when archived', () => {
-        const { board } = tempBoard();
-        const ticket = board.createTicket({ title: 'a', priority: 1 });
-        expect(ticket.attachments()).toEqual([]);
+    it('are stored by name, also in subfolders, and replaced by name', async () => {
+        const { kanban } = await setup();
+        expect(await kanban.attachments('DEV-1')).toEqual([]);
 
-        fs.writeFileSync(join(ticket.attachmentsPath, 'requirements.md'), '# Requirements\n');
-        fs.mkdirSync(join(ticket.attachmentsPath, 'mocks'));
-        fs.writeFileSync(join(ticket.attachmentsPath, 'mocks', 'home.png'), 'png');
-        expect(ticket.attachments()).toEqual([
-            { name: 'mocks/home.png', path: join(ticket.attachmentsPath, 'mocks/home.png'), bytes: 3, updatedAt: expect.any(String) },
-            { name: 'requirements.md', path: join(ticket.attachmentsPath, 'requirements.md'), bytes: 15, updatedAt: expect.any(String) },
+        await kanban.attach('DEV-1', 'requirements.md', bytes('old'));
+        await kanban.attach('DEV-1', 'requirements.md', bytes('# Requirements\n'));
+        await kanban.attach('DEV-1', 'mocks/home.png', new Uint8Array([137, 80, 78, 71, 0]));
+
+        expect(await kanban.attachments('DEV-1')).toEqual([
+            { name: 'mocks/home.png', bytes: 5, sha256: expect.any(String), isText: false, updatedAt: expect.any(String) },
+            { name: 'requirements.md', bytes: 15, sha256: expect.any(String), isText: true, updatedAt: expect.any(String) },
         ]);
+        expect(new TextDecoder().decode((await kanban.attachment('DEV-1', 'requirements.md')).bytes)).toBe('# Requirements\n');
 
-        ticket.move('cancelled');
-        board.archive(0);
-        const archived = board.ticket('DEV-1');
-        expect(archived.archived).toBe(true);
-        expect(archived.attachments().map((attachment) => attachment.name)).toEqual(['mocks/home.png', 'requirements.md']);
-        expect(fs.readFileSync(join(archived.attachmentsPath, 'requirements.md'), 'utf8')).toBe('# Requirements\n');
+        await kanban.detach('DEV-1', 'mocks/home.png');
+        expect((await kanban.attachments('DEV-1')).map(({ name }) => name)).toEqual(['requirements.md']);
+        await expect(kanban.detach('DEV-1', 'mocks/home.png')).rejects.toThrow(NotFoundError);
+        await expect(kanban.attachment('DEV-1', 'mocks/home.png')).rejects.toThrow(NotFoundError);
+        await expect(kanban.attach('DEV-9', 'a.md', bytes('a'))).rejects.toThrow(NotFoundError);
     });
 
-    it('has none for tickets from before attachments existed', () => {
-        const { board } = tempBoard();
-        const ticket = board.createTicket({ title: 'a', priority: 1 });
-        fs.rmdirSync(ticket.attachmentsPath);
+    it('reject names that could leave the ticket or are not plain', async () => {
+        const { kanban } = await setup();
 
-        expect(ticket.attachments()).toEqual([]);
+        for (const name of ['../x', 'a/../b', '/abs', 'a//b', '.', 'a/./b', 'a/', 'with space.md', '']) {
+            await expect(kanban.attach('DEV-1', name, bytes('a')), name).rejects.toThrow(InvalidError);
+        }
+        expect(await kanban.attachments('DEV-1')).toEqual([]);
+    });
+
+    it('are limited in size, one by one and for the whole ticket', async () => {
+        const { kanban } = await setup((config) => { config.limits = { attachmentBytes: 10, ticketAttachmentBytes: 15 }; });
+
+        await expect(kanban.attach('DEV-1', 'a.md', bytes('x'.repeat(11)))).rejects.toThrow('a.md is 11 bytes, but the most for one attachment is 10');
+        await kanban.attach('DEV-1', 'a.md', bytes('x'.repeat(10)));
+        await expect(kanban.attach('DEV-1', 'b.md', bytes('x'.repeat(6)))).rejects.toThrow("DEV-1's attachments would be 16 bytes, but the most is 15");
+        await kanban.attach('DEV-1', 'b.md', bytes('x'.repeat(5)));
+        // replacing one counts its new size, not both
+        await kanban.attach('DEV-1', 'a.md', bytes('x'.repeat(10)));
+
+        expect((await kanban.attachments('DEV-1')).map(({ name, bytes }) => [name, bytes])).toEqual([['a.md', 10], ['b.md', 5]]);
+    });
+
+    it('stay readable when the ticket is archived, but can no longer change', async () => {
+        const { kanban } = await setup();
+        await kanban.attach('DEV-1', 'requirements.md', bytes('# Requirements\n'));
+        await kanban.move('DEV-1', 'cancelled');
+        await kanban.archive(undefined, 0);
+
+        expect((await kanban.ticket('DEV-1')).ticket.archivedAt).not.toBeNull();
+        expect((await kanban.attachments('DEV-1')).map(({ name }) => name)).toEqual(['requirements.md']);
+        expect(new TextDecoder().decode((await kanban.attachment('DEV-1', 'requirements.md')).bytes)).toBe('# Requirements\n');
+        await expect(kanban.attach('DEV-1', 'b.md', bytes('b'))).rejects.toThrow(/archived/);
+        await expect(kanban.detach('DEV-1', 'requirements.md')).rejects.toThrow(/archived/);
     });
 });

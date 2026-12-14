@@ -1,6 +1,4 @@
 {
-    "root": "./kanban",
-    "fileType": "md",
     "boards": {
         "development": {
             "label": "Development",

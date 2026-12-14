@@ -8,7 +8,7 @@ import { loadConfig, type Config } from '#src/config';
 import { Kanban } from '#src/kanban';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-const kanbanCli = here('../../../cli');
+const core = here('../../../core');
 
 // the dispatcher and the fake agent both find kanban on the PATH, as they would in a product
 process.env.PATH = `${here('../../../../node_modules/.bin')}:${process.env.PATH}`;
@@ -27,6 +27,8 @@ export type Product = {
     git: (...args: string[]) => string;
     /** Runs kanban as a person would, outside the dispatcher. */
     cli: (...args: string[]) => any;
+    /** A ticket's markdown, through kanban. */
+    content: (id: string) => string;
     /** Changes hooks in the config file, which the supervisors read themselves. */
     hook: (name: string, command: string) => void;
     /**
@@ -53,7 +55,7 @@ export function product(settings: Record<string, unknown> = {}): Product {
     git('config', 'user.email', 'test@example.com');
     git('config', 'user.name', 'test');
 
-    const board = JSON.parse(fs.readFileSync(join(kanbanCli, 'src/example.config.json'), 'utf8'));
+    const board = JSON.parse(fs.readFileSync(join(core, 'example.config.json'), 'utf8'));
     board.root = join(dir, 'board');
     const { columns, wipLimit, ...development } = board.boards.development;
     board.workflows = { delivery: { wipLimit, columns } };
@@ -91,6 +93,11 @@ export function product(settings: Record<string, unknown> = {}): Product {
         env: { ...process.env, KANBAN_CONFIG: config.kanbanConfig },
     }));
 
+    const content = (id: string) => execFileSync('kanban', ['ticket', 'view', id, '--content'], {
+        encoding: 'utf8',
+        env: { ...process.env, KANBAN_CONFIG: config.kanbanConfig },
+    });
+
     const change = (fn: (settings: any) => void) => {
         const settings = JSON.parse(fs.readFileSync(config.file, 'utf8'));
         fn(settings);
@@ -99,7 +106,7 @@ export function product(settings: Record<string, unknown> = {}): Product {
     };
 
     const result: Product = {
-        config, kanban: new Kanban(config), repo, hookLog, prompt, git, cli,
+        config, kanban: new Kanban(config), repo, hookLog, prompt, git, cli, content,
         statuses: (settings) => fs.writeFileSync(join(repo, 'workflows/delivery/statuses.json'), JSON.stringify(settings)),
         board: (change) => {
             const value = JSON.parse(fs.readFileSync(config.kanbanConfig, 'utf8'));

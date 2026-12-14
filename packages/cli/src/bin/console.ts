@@ -2,7 +2,7 @@
 import { createRequire } from 'node:module';
 import { Command } from '@commander-js/extra-typings';
 import commands from '#src/command/index';
-import { BlockedError, ConfigError, ConflictError, MoveError, NotFoundError, WipLimitError } from '#src/service/errors';
+import { BlockedError, ConfigError, ConflictError, MoveError, NotFoundError, WipLimitError } from '@kanban-agents/core';
 
 const packageJson = createRequire(import.meta.url)('../../package.json');
 

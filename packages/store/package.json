@@ -1,0 +1,45 @@
+{
+    "name": "@kanban-agents/store",
+    "description": "Where kanban-agents keeps tickets: sqlite, and later postgres",
+    "version": "0.0.1",
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist",
+        "migrations"
+    ],
+    "imports": {
+        "#src/*": "./dist/*.js"
+    },
+    "engines": {
+        "node": ">=22.12"
+    },
+    "scripts": {
+        "build": "tsc",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "test": "npm run build && vitest run",
+        "generate:sqlite": "drizzle-kit generate --dialect=sqlite --schema=src/sqlite/schema.ts --out=migrations/sqlite"
+    },
+    "dependencies": {
+        "@kanban-agents/core": "*",
+        "better-sqlite3": "^12.11.1",
+        "drizzle-orm": "^0.45.4"
+    },
+    "devDependencies": {
+        "@types/better-sqlite3": "^9.6.0",
+        "@types/node": "^24.19.5",
+        "drizzle-kit": "^0.31.11",
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.2"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/store"
+    }
+}

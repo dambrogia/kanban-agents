@@ -1,0 +1,375 @@
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import {
+    ConflictError, NotFoundError,
+    type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type SearchHit,
+    type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter, type Tx,
+} from '@kanban-agents/core';
+import * as schema from './schema.js';
+
+const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters } = schema;
+
+const MIGRATIONS = fileURLToPath(new URL('../../migrations/sqlite', import.meta.url));
+/** How long a transaction waits for another process to finish its write. */
+const BUSY_TIMEOUT_MS = 15_000;
+/** sqlite limits the parameters per statement. */
+const CHUNK = 500;
+
+type Db = BetterSQLite3Database<typeof schema>;
+
+/**
+ * Tickets in one sqlite file. Every transaction starts with BEGIN IMMEDIATE, so it holds the one write lock
+ * from its first read to its commit. Other processes wait for it, up to BUSY_TIMEOUT_MS.
+ */
+export class SqliteStorage implements Storage {
+    private readonly sqlite: Database.Database;
+    private readonly db: Db;
+    /** Transactions of this process, one after the other: they share one connection. */
+    private queue: Promise<unknown> = Promise.resolve();
+
+    constructor(file: string) {
+        if (file !== ':memory:') {
+            fs.mkdirSync(dirname(file), { recursive: true });
+        }
+
+        this.sqlite = new Database(file, { timeout: BUSY_TIMEOUT_MS });
+        this.sqlite.pragma('journal_mode = WAL');
+        this.sqlite.pragma('synchronous = NORMAL');
+        this.sqlite.pragma('foreign_keys = ON');
+        this.db = drizzle(this.sqlite, { schema });
+        migrate(this.sqlite);
+    }
+
+    async transaction<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+        const run = this.queue.then(async () => {
+            this.sqlite.exec('BEGIN IMMEDIATE');
+
+            try {
+                const result = await work(new SqliteTx(this.db));
+                this.sqlite.exec('COMMIT');
+                return result;
+            } catch (error) {
+                this.sqlite.exec('ROLLBACK');
+                throw error;
+            }
+        });
+        // the next one waits for this one, whether it fails or not
+        this.queue = run.catch(() => {});
+
+        return run;
+    }
+
+    async close(): Promise<void> {
+        await this.queue;
+        this.sqlite.close();
+    }
+}
+
+/**
+ * Applies the migrations that drizzle-kit wrote, in order. PRAGMA user_version counts the applied ones.
+ * Under BEGIN IMMEDIATE, so processes that open a new file at the same time apply each one once.
+ */
+function migrate(sqlite: Database.Database): void {
+    const journal: { entries: { idx: number; tag: string }[] } = JSON.parse(fs.readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8'));
+
+    sqlite.exec('BEGIN IMMEDIATE');
+
+    try {
+        const applied = sqlite.pragma('user_version', { simple: true }) as number;
+
+        for (const entry of journal.entries.filter((entry) => entry.idx >= applied).sort((a, b) => a.idx - b.idx)) {
+            const statements = fs.readFileSync(join(MIGRATIONS, `${entry.tag}.sql`), 'utf8').split('--> statement-breakpoint');
+            statements.filter((statement) => statement.trim() !== '').forEach((statement) => sqlite.exec(statement));
+            sqlite.pragma(`user_version = ${entry.idx + 1}`);
+        }
+
+        sqlite.exec('COMMIT');
+    } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+    }
+}
+
+type TicketRow = typeof tickets.$inferSelect;
+
+class SqliteTx implements Tx {
+    constructor(private readonly db: Db) {}
+
+    async ticket(id: string): Promise<Ticket | undefined> {
+        return (await this.tickets({ ids: [id] }))[0];
+    }
+
+    async tickets({ boards, ids, archived }: TicketFilter): Promise<Ticket[]> {
+        const where: SQL[] = [];
+
+        if (boards !== undefined) {
+            where.push(inArray(tickets.board, boards));
+        }
+
+        if (archived !== undefined) {
+            where.push(archived ? isNotNull(tickets.archivedAt) : isNull(tickets.archivedAt));
+        }
+
+        const rows = ids === undefined
+            ? this.db.select().from(tickets).where(and(...where)).all()
+            : chunks(ids).flatMap((part) => this.db.select().from(tickets).where(and(inArray(tickets.id, part), ...where)).all());
+
+        return this.complete(rows);
+    }
+
+    /** Adds the tags and blockers. */
+    private complete(rows: TicketRow[]): Ticket[] {
+        const tags = new Map<string, Record<string, string>>();
+        const blockedBy = new Map<string, Ticket['blockedBy']>();
+
+        for (const part of chunks(rows.map((row) => row.id))) {
+            for (const tag of this.db.select().from(ticketTags).where(inArray(ticketTags.ticket, part)).all()) {
+                tags.set(tag.ticket, { ...tags.get(tag.ticket), [tag.name]: tag.value });
+            }
+
+            const found = this.db.select().from(blockers).where(inArray(blockers.ticket, part)).orderBy(asc(blockers.position)).all();
+
+            for (const blocker of found) {
+                const list = blockedBy.get(blocker.ticket) ?? [];
+                list.push({
+                    ...(blocker.blockingTicket === null ? {} : { ticket: blocker.blockingTicket }),
+                    ...(blocker.reason === null ? {} : { reason: blocker.reason }),
+                    at: blocker.at,
+                });
+                blockedBy.set(blocker.ticket, list);
+            }
+        }
+
+        return rows.map((row) => ({
+            ...row,
+            hold: row.hold ?? null,
+            pendingMove: row.pendingMove ?? null,
+            tags: tags.get(row.id) ?? {},
+            blockedBy: blockedBy.get(row.id) ?? [],
+        }));
+    }
+
+    async nextNumber(prefix: string): Promise<number> {
+        const row = this.db.insert(boardCounters).values({ prefix, last: 1 })
+            .onConflictDoUpdate({ target: boardCounters.prefix, set: { last: sql`${boardCounters.last} + 1` } })
+            .returning({ last: boardCounters.last })
+            .get();
+
+        return row.last;
+    }
+
+    async insert(ticket: Ticket, log: LogRecord[]): Promise<void> {
+        const { tags: _tags, blockedBy: _blockedBy, ...row } = ticket;
+
+        this.db.insert(tickets).values(row).run();
+        this.writeRelated(ticket);
+        this.writeLog(ticket, log);
+        this.index(ticket);
+    }
+
+    async update(ticket: Ticket, expectedVersion: number, log: LogRecord[]): Promise<Ticket> {
+        const { tags: _tags, blockedBy: _blockedBy, id, ...row } = ticket;
+        const stored = { ...ticket, version: expectedVersion + 1 };
+        const result = this.db.update(tickets)
+            .set({ ...row, version: stored.version })
+            .where(and(eq(tickets.id, id), eq(tickets.version, expectedVersion)))
+            .run();
+
+        if (result.changes === 0) {
+            const current = this.db.select({ version: tickets.version }).from(tickets).where(eq(tickets.id, id)).get();
+
+            throw current === undefined
+                ? new NotFoundError(`Ticket ${id} does not exist`)
+                : new ConflictError(`${id} changed since it was read: it is at version ${current.version}, not ${expectedVersion}`);
+        }
+
+        this.db.delete(ticketTags).where(eq(ticketTags.ticket, id)).run();
+        this.db.delete(blockers).where(eq(blockers.ticket, id)).run();
+        this.writeRelated(stored);
+        this.writeLog(stored, log);
+        this.index(stored);
+
+        return stored;
+    }
+
+    private writeRelated(ticket: Ticket): void {
+        const tags = Object.entries(ticket.tags).map(([name, value]) => ({ ticket: ticket.id, name, value }));
+        const blocked = ticket.blockedBy.map((blocker, position) => ({
+            ticket: ticket.id,
+            position,
+            blockingTicket: blocker.ticket ?? null,
+            reason: blocker.reason ?? null,
+            at: blocker.at,
+        }));
+
+        if (tags.length > 0) {
+            this.db.insert(ticketTags).values(tags).run();
+        }
+
+        if (blocked.length > 0) {
+            this.db.insert(blockers).values(blocked).run();
+        }
+    }
+
+    private writeLog(ticket: Ticket, log: LogRecord[]): void {
+        if (log.length > 0) {
+            this.db.insert(ticketLog).values(log.map(({ entry, activity }) => ({
+                ticket: ticket.id,
+                board: ticket.board,
+                at: entry.at,
+                type: entry.type,
+                entry,
+                activity: activity ?? null,
+            }))).run();
+        }
+    }
+
+    /** Rewrites the ticket's row in the search table: title, content, tag values and text attachments. */
+    private index(ticket: Pick<Ticket, 'id' | 'title' | 'content' | 'tags'>): void {
+        const texts = this.db.select({ bytes: attachments.bytes }).from(attachments)
+            .where(and(eq(attachments.ticket, ticket.id), eq(attachments.isText, true)))
+            .orderBy(asc(attachments.name))
+            .all()
+            .map(({ bytes }) => bytes.toString('utf8'));
+
+        this.db.run(sql`DELETE FROM ticket_search WHERE ticket = ${ticket.id}`);
+        this.db.run(sql`INSERT INTO ticket_search (ticket, title, content, tags, attachments) VALUES (
+            ${ticket.id}, ${ticket.title}, ${ticket.content}, ${Object.values(ticket.tags).join(' ')}, ${texts.join('\n\n')}
+        )`);
+    }
+
+    private reindex(id: string): void {
+        const [ticket] = this.complete(this.db.select().from(tickets).where(eq(tickets.id, id)).all());
+
+        if (ticket !== undefined) {
+            this.index(ticket);
+        }
+    }
+
+    async log(ticket: string): Promise<LogEntry[]> {
+        return this.db.select({ entry: ticketLog.entry }).from(ticketLog)
+            .where(eq(ticketLog.ticket, ticket))
+            .orderBy(asc(ticketLog.seq))
+            .all()
+            .map(({ entry }) => entry);
+    }
+
+    async activity(board: string, { since, last }: ActivityOptions): Promise<Activity[]> {
+        const where = [eq(ticketLog.board, board), isNotNull(ticketLog.activity)];
+
+        if (since !== undefined) {
+            where.push(gte(ticketLog.at, since.toISOString()));
+        }
+
+        const query = this.db.select({ activity: ticketLog.activity }).from(ticketLog).where(and(...where)).orderBy(desc(ticketLog.seq));
+        const rows = last === undefined ? query.all() : query.limit(last).all();
+
+        return rows.map(({ activity }) => activity!).reverse();
+    }
+
+    async search(query: SearchQuery, { boards, archived, limit }: SearchOptions): Promise<SearchResult> {
+        const quote = (text: string) => `"${text.replaceAll('"', '""')}"`;
+        const include = query.terms.filter((term) => ! term.exclude).map((term) => quote(term.text));
+        const exclude = query.terms.filter((term) => term.exclude).map((term) => ` NOT ${quote(term.text)}`);
+        const match = `(${include.join(' AND ')})${exclude.join('')}`;
+
+        const where = [sql`ticket_search MATCH ${match}`];
+
+        if (boards !== undefined) {
+            where.push(boards.length === 0 ? sql`0` : sql`t.board IN (${sql.join(boards.map((board) => sql`${board}`), sql`, `)})`);
+        }
+
+        if (archived === false) {
+            where.push(sql`t.archived_at IS NULL`);
+        }
+
+        const condition = sql.join(where, sql` AND `);
+        const from = sql`FROM ticket_search s JOIN tickets t ON t.id = s.ticket WHERE ${condition}`;
+        const total = this.db.get<{ total: number }>(sql`SELECT count(*) AS total ${from}`).total;
+        // bm25 is lower for better matches. Weights as postgres has them: A 1, B 0.4, C 0.2
+        const rows = this.db.all<{ id: string; board: string; title: string; status: string; archivedAt: string | null; snippet: string }>(sql`
+            SELECT t.id AS id, t.board AS board, t.title AS title, t.status AS status, t.archived_at AS archivedAt,
+                snippet(ticket_search, -1, '[', ']', '…', 12) AS snippet
+            ${from}
+            ORDER BY bm25(ticket_search, 0, 1.0, 0.4, 0.4, 0.2), t.id
+            LIMIT ${limit}
+        `);
+
+        const hits: SearchHit[] = rows.map(({ archivedAt, ...row }) => ({ ...row, archived: archivedAt !== null }));
+
+        return { total, hits };
+    }
+
+    async attachments(ticket: string): Promise<AttachmentInfo[]> {
+        return this.db.select(infoColumns).from(attachments).where(eq(attachments.ticket, ticket)).orderBy(asc(attachments.name)).all();
+    }
+
+    async attachment(ticket: string, name: string): Promise<{ info: AttachmentInfo; bytes: Uint8Array } | undefined> {
+        const row = this.db.select({ ...infoColumns, data: attachments.bytes }).from(attachments)
+            .where(and(eq(attachments.ticket, ticket), eq(attachments.name, name)))
+            .get();
+
+        if (row === undefined) {
+            return undefined;
+        }
+
+        const { data, ...info } = row;
+        return { info, bytes: new Uint8Array(data) };
+    }
+
+    async putAttachment(ticket: string, name: string, bytes: Uint8Array, at: string): Promise<AttachmentInfo> {
+        const info: AttachmentInfo = {
+            name,
+            bytes: bytes.byteLength,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            isText: isText(bytes),
+            updatedAt: at,
+        };
+        const values = { size: info.bytes, sha256: info.sha256, isText: info.isText, updatedAt: at, bytes: Buffer.from(bytes) };
+
+        this.db.insert(attachments).values({ ticket, name, ...values })
+            .onConflictDoUpdate({ target: [attachments.ticket, attachments.name], set: values })
+            .run();
+        this.reindex(ticket);
+
+        return info;
+    }
+
+    async deleteAttachment(ticket: string, name: string): Promise<boolean> {
+        const result = this.db.delete(attachments).where(and(eq(attachments.ticket, ticket), eq(attachments.name, name))).run();
+        this.reindex(ticket);
+
+        return result.changes > 0;
+    }
+}
+
+const infoColumns = {
+    name: attachments.name,
+    bytes: attachments.size,
+    sha256: attachments.sha256,
+    isText: attachments.isText,
+    updatedAt: attachments.updatedAt,
+};
+
+/** UTF-8 without NUL bytes. */
+function isText(bytes: Uint8Array): boolean {
+    if (bytes.includes(0)) {
+        return false;
+    }
+
+    try {
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function chunks<T>(items: T[]): T[][] {
+    return Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, index) => items.slice(index * CHUNK, (index + 1) * CHUNK));
+}
