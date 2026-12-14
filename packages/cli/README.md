@@ -6,10 +6,11 @@ Kanban boards for agents, stored as plain files. Each ticket is a folder with a 
 
 Needs Node 22.12 or later.
 
+From the root of kanban-agents:
+
 ```sh
-npm install
-npm run build
-npm link          # makes `kanban` available everywhere
+npm install                 # installs and builds every package
+npm link -w packages/cli   # makes `kanban` available everywhere
 ```
 
 Copy `src/example.config.json` to a `kanban.config.json`, adjust it, and check it with `kanban board list`.

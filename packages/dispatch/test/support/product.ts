@@ -8,10 +8,10 @@ import { loadConfig, type Config } from '#src/config';
 import { Kanban } from '#src/kanban';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-const kanbanCli = here('../../node_modules/@dambrogia/kanban-cli');
+const kanbanCli = here('../../../cli');
 
 // the dispatcher and the fake agent both find kanban on the PATH, as they would in a product
-process.env.PATH = `${here('../../node_modules/.bin')}:${process.env.PATH}`;
+process.env.PATH = `${here('../../../../node_modules/.bin')}:${process.env.PATH}`;
 
 export type Product = {
     config: Config;

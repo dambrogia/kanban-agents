@@ -1,5 +1,5 @@
 {
-    "name": "@dambrogia/kanban-dispatch",
+    "name": "@kanban-agents/dispatch",
     "description": "Turns kanban tickets into agent runs, one git worktree per run",
     "version": "0.0.1",
     "type": "module",
@@ -22,7 +22,7 @@
         "test": "npm run build && vitest run"
     },
     "peerDependencies": {
-        "@dambrogia/kanban-cli": "*"
+        "@kanban-agents/cli": "*"
     },
     "dependencies": {
         "@commander-js/extra-typings": "^15.1.0",
@@ -30,9 +30,14 @@
         "zod": "^4.6.7"
     },
     "devDependencies": {
-        "@dambrogia/kanban-cli": "file:../..",
+        "@kanban-agents/cli": "*",
         "@types/node": "^24.19.5",
         "typescript": "^7.0.2",
         "vitest": "^5.1.2"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/dispatch"
     }
 }

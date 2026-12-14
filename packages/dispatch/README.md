@@ -1,6 +1,6 @@
 # kanban-dispatch
 
-Turns [kanban](../../README.md) tickets into agent runs. Every minute, it takes as many tickets as each group of boards allows, and runs the prompt for each ticket's status in its own git worktree. When the agent is done, it merges the work into the base branch.
+Turns [kanban](../cli/README.md) tickets into agent runs. Every minute, it takes as many tickets as each group of boards allows, and runs the prompt for each ticket's status in its own git worktree. When the agent is done, it merges the work into the base branch.
 
 The product decides the workflow: the boards, statuses and edges, a prompt per status, and its own agents and skills. This package only runs it.
 
@@ -9,8 +9,10 @@ The product decides the workflow: the boards, statuses and edges, a prompt per s
 In the product repo, with Node 22.12 or later:
 
 ```sh
-npm i -D github:dambrogia/kanban-cli#<tag> github:dambrogia/kanban-dispatch#<tag>
+npm i -D <cli tarball URL> <dispatch tarball URL>
 ```
+
+npm can't install a package from a folder inside a git repo, so until the packages are on npm, each kanban-agents release has `npm pack` tarballs of them attached.
 
 Add `.kanban-dispatch/` to `.gitignore`, write `kanban-dispatch.json` (below), and run it from cron as the user the agents should run as:
 
@@ -137,9 +139,11 @@ Once the conflict ticket is finished, the original ticket runs again in the same
 
 ## Development
 
+From the root of kanban-agents:
+
 ```sh
-npm install   # also builds kanban-cli from ../.. for the tests
-npm test
+npm install   # builds every package, cli included, which the tests use
+npm test -w packages/dispatch
 ```
 
 The tests create a product repo with real boards, and use `test/support/fake-claude.mjs` instead of `claude`: it follows `DO:` lines in its prompt.

@@ -1,5 +1,5 @@
 {
-    "name": "@dambrogia/kanban-cli",
+    "name": "@kanban-agents/cli",
     "description": "node console tool to manage work in kanban board",
     "keywords": [
         "node",
@@ -38,5 +38,10 @@
         "@commander-js/extra-typings": "^15.1.0",
         "commander": "^15.1.0",
         "zod": "^4.6.7"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/cli"
     }
 }
