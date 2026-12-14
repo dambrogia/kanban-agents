@@ -119,3 +119,34 @@ describe('meta.json', () => {
         expect(() => board.ticket('DEV-1')).toThrow(`Invalid ticket meta ${file}`);
     });
 });
+
+describe('attachments', () => {
+    it('lists the files in its attachments folder, also in subfolders, and keeps them when archived', () => {
+        const { board } = tempBoard();
+        const ticket = board.createTicket({ title: 'a', priority: 1 });
+        expect(ticket.attachments()).toEqual([]);
+
+        fs.writeFileSync(join(ticket.attachmentsPath, 'requirements.md'), '# Requirements\n');
+        fs.mkdirSync(join(ticket.attachmentsPath, 'mocks'));
+        fs.writeFileSync(join(ticket.attachmentsPath, 'mocks', 'home.png'), 'png');
+        expect(ticket.attachments()).toEqual([
+            { name: 'mocks/home.png', path: join(ticket.attachmentsPath, 'mocks/home.png'), bytes: 3, updatedAt: expect.any(String) },
+            { name: 'requirements.md', path: join(ticket.attachmentsPath, 'requirements.md'), bytes: 15, updatedAt: expect.any(String) },
+        ]);
+
+        ticket.move('cancelled');
+        board.archive(0);
+        const archived = board.ticket('DEV-1');
+        expect(archived.archived).toBe(true);
+        expect(archived.attachments().map((attachment) => attachment.name)).toEqual(['mocks/home.png', 'requirements.md']);
+        expect(fs.readFileSync(join(archived.attachmentsPath, 'requirements.md'), 'utf8')).toBe('# Requirements\n');
+    });
+
+    it('has none for tickets from before attachments existed', () => {
+        const { board } = tempBoard();
+        const ticket = board.createTicket({ title: 'a', priority: 1 });
+        fs.rmdirSync(ticket.attachmentsPath);
+
+        expect(ticket.attachments()).toEqual([]);
+    });
+});

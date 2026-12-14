@@ -35,6 +35,8 @@ export class FileStructure {
     content = (dir: string) => join(dir, `ticket.${this.fileType}`);
     /** Moves, comments, blocks and takes, one JSON object per line. */
     log = (dir: string) => join(dir, 'log.jsonl');
+    /** Files that agents add to a ticket, such as a spec or a review. Read and written directly. */
+    attachments = (dir: string) => join(dir, 'attachments');
 
     archives = (args: BoardArgs) => join(this.board(args), 'archives');
     /** Grouped by the UTC day of the ticket's last update. */

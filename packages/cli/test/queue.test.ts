@@ -394,7 +394,7 @@ describe('archive', () => {
         // DEV-1 is exactly 30 days old, DEV-2 29, and DEV-3 isn't finished
         expect(ids(board.archive(30))).toEqual(['DEV-1']);
         expect(fs.readdirSync(join(dir, 'kanban/boards/development/archives/2026/06/15/DEV-1')).sort())
-            .toEqual(['log.jsonl', 'meta.json', 'ticket.md']);
+            .toEqual(['attachments', 'log.jsonl', 'meta.json', 'ticket.md']);
         expect(fs.existsSync(join(dir, 'kanban/boards/development/tickets/DEV-1'))).toBe(false);
         expect(linkedIn(board, 'DEV-1')).toEqual([]);
         expect(board.archive(30)).toEqual([]);

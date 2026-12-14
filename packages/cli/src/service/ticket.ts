@@ -29,6 +29,8 @@ export type MoveOptions = {
     delayMinutes?: number | undefined;
 };
 
+export type Attachment = { name: string; path: string; bytes: number; updatedAt: string };
+
 export type BlockerState = Blocker & {
     /** Where the blocking ticket is now. Null if it isn't a ticket, or is gone. */
     status: string | null;
@@ -82,6 +84,23 @@ export class Ticket {
 
     get contentPath(): string {
         return this.board.files.content(this.path);
+    }
+
+    /** The folder for its attachments. Moves with the ticket when it is archived. */
+    get attachmentsPath(): string {
+        return this.board.files.attachments(this.path);
+    }
+
+    /** Its attachments by name, including ones in subfolders. */
+    attachments(): Attachment[] {
+        const dir = this.attachmentsPath;
+        const names = ignoreMissing(() => fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })) ?? [];
+
+        return names.sort().flatMap((name) => {
+            const path = join(dir, name);
+            const stat = fs.statSync(path);
+            return stat.isFile() ? [{ name, path, bytes: stat.size, updatedAt: stat.mtime.toISOString() }] : [];
+        });
     }
 
     private get args() {

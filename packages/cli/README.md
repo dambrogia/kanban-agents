@@ -200,6 +200,7 @@ The index is in `<root>/search`, with a line for every ticket that has keywords,
     ticket.md                                  the content
     meta.json                                  title, status, priority and so on
     log.jsonl                                  moves, comments, blocks and takes
+    attachments/                               files that belong to the ticket, such as a spec or a review
   columns/<column>/statuses/<status>/DEV-12    link to the ticket
   archives/2026/12/11/DEV-13/
   activity/2026-12-11.jsonl                    takes, moves and releases on the whole board
@@ -207,7 +208,7 @@ The index is in `<root>/search`, with a line for every ticket that has keywords,
   locks/
 ```
 
-`ticket.md` can be edited directly. Change everything else through the CLI, which locks the files. Reading them is always fine, for example to search:
+`ticket.md` and the files in `attachments/` can be edited directly. `ticket view` lists the attachments with their paths, and `attachmentsPath` is the folder to add them to. Attachments move with the ticket when it is archived. Change everything else through the CLI, which locks the files. Reading them is always fine, for example to search:
 
 ```sh
 grep -ril "login" <root>/boards/*/tickets

@@ -26,7 +26,7 @@ export function ticket(configFile: () => string | undefined) {
         )));
 
     command.command('view')
-        .description('Show everything about a ticket except its markdown, which is at "path"')
+        .description('Show everything about a ticket except its markdown, which is at "path", and its attachments, which are listed with their paths')
         .argument('<ticket>')
         .option('--content', 'print the markdown instead')
         .action((id, { content }) => {
@@ -37,7 +37,14 @@ export function ticket(configFile: () => string | undefined) {
                 return;
             }
 
-            printJson({ ...summary(ticket), blockedBy: ticket.blockers(), edges: ticket.edges(), log: ticket.log() });
+            printJson({
+                ...summary(ticket),
+                attachmentsPath: ticket.attachmentsPath,
+                attachments: ticket.attachments(),
+                blockedBy: ticket.blockers(),
+                edges: ticket.edges(),
+                log: ticket.log(),
+            });
         });
 
     command.command('status')

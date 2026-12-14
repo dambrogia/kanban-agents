@@ -60,6 +60,12 @@ describe('cli', () => {
         expect(json('ticket', 'view', 'DEV-1').log.map((entry: { type: string }) => entry.type))
             .toEqual(['take', 'move', 'comment', 'move', 'move']);
         expect(run(['ticket', 'view', 'DEV-1', '--content']).out).toBe('# Login\n');
+
+        const { attachmentsPath } = json('ticket', 'view', 'DEV-1');
+        fs.writeFileSync(join(attachmentsPath, 'plan.md'), 'plan');
+        expect(json('ticket', 'view', 'DEV-1').attachments).toEqual([
+            { name: 'plan.md', path: join(attachmentsPath, 'plan.md'), bytes: 4, updatedAt: expect.any(String) },
+        ]);
     });
 
     it('edits only what it is given, and clears lists with an empty value', () => {

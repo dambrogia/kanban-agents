@@ -16,7 +16,7 @@ kanban ticket view DEV-12 --content   # the markdown
 
 The log says what happened before you. If the ticket came back from a review, the last move has the reason.
 
-The `path` field is the markdown file. Read and edit that file directly. Never change `meta.json`, `log.jsonl`, `counter` or the links in the status folders yourself. Searching through them is fine.
+The `path` field is the markdown file. Read and edit that file directly. `attachments` lists the ticket's other files, such as a spec or a review, with their paths: read the ones your work needs. Add a file by writing it to the folder in `attachmentsPath`. Never change `meta.json`, `log.jsonl`, `counter` or the links in the status folders yourself. Searching through them is fine.
 
 ## While you work
 

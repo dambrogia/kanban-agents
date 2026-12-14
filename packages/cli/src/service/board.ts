@@ -224,6 +224,7 @@ export class Board {
         withLock(this.files.ticketLock(files), () => {
             // not recursive: fails rather than overwriting an existing ticket
             fs.mkdirSync(ticket.path);
+            fs.mkdirSync(ticket.attachmentsPath);
             fs.writeFileSync(ticket.contentPath, args.content ?? '');
             // the ticket exists once its meta does
             writeMeta(this.files.meta(ticket.path), ticket.meta);
