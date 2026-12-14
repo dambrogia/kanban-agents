@@ -1,0 +1,36 @@
+{
+    "name": "@kanban-agents/api",
+    "description": "The shapes of the kanban HTTP API, shared by the server and its clients",
+    "version": "0.0.1",
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "engines": {
+        "node": ">=22.12"
+    },
+    "scripts": {
+        "build": "tsc",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "test": "npm run build"
+    },
+    "dependencies": {
+        "@hono/zod-openapi": "^1.6.4",
+        "zod": "^4.6.7"
+    },
+    "devDependencies": {
+        "@types/node": "^24.19.5",
+        "typescript": "^7.0.2"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/api"
+    }
+}

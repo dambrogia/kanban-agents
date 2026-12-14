@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { Command, InvalidArgumentError } from '@commander-js/extra-typings';
-import type { KanbanClient } from '@kanban-agents/client';
+import { ApiError, type KanbanClient } from '@kanban-agents/client';
 import { withClient } from '#src/command/hooks';
 import { positiveInt } from '#src/command/options';
 import { printJson } from '#src/command/output';
@@ -14,7 +14,7 @@ export function config() {
     command.command('apply')
         .description('Check a config file and make it the one the server uses. Refused if a ticket is on a board or in a status it drops')
         .argument('<file>')
-        .action((file) => print((client) => client.admin.applyConfig(JSON.parse(readFileSync(file, 'utf8')))));
+        .action((file) => print((client) => client.admin.applyConfig(readConfig(file))));
 
     command.command('show')
         .description('The config the server uses, with its version')
@@ -54,4 +54,13 @@ export function token() {
 
 export function whoami() {
     return new Command('whoami').description('The name, role and scope of your token').action(() => print((client) => client.whoami()));
+}
+
+/** The config file as JSON. A file that can't be read or parsed is a config error, exit code 4. */
+function readConfig(file: string): unknown {
+    try {
+        return JSON.parse(readFileSync(file, 'utf8'));
+    } catch (error) {
+        throw new ApiError(0, { error: 'ConfigError', message: `Could not read ${file}: ${error instanceof Error ? error.message : error}`, code: 4 });
+    }
 }

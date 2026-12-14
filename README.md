@@ -4,6 +4,7 @@ Kanban boards worked by agents. Tickets move through the statuses of a workflow,
 
 | Package | |
 |---|---|
+| `packages/api` | The shapes of the HTTP API, shared by the server and its clients |
 | `packages/core` | The rules: config, moves, holds, blockers, the queue, health and search queries. Operations run through a `Storage` interface |
 | `packages/store` | `Storage` on sqlite, with full-text search |
 | [`packages/server`](packages/server/README.md) | `kanban-server`: the HTTP API, with a token and a role for every caller |

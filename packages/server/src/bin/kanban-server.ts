@@ -51,10 +51,19 @@ if (values.help) {
         fail('--role must be human or dispatcher');
     }
 
+    // the same rules as POST /admin/tokens
+    if (! /^[a-z][a-z0-9-]*$/.test(rest[1])) {
+        fail('The name must be lowercase letters, digits and dashes, starting with a letter');
+    }
+
+    if (values.days !== undefined && ! (/^\d+$/.test(values.days) && Number(values.days) >= 1 && Number(values.days) <= 3650)) {
+        fail('--days must be a whole number from 1 to 3650');
+    }
+
     const days = values.days === undefined ? undefined : Number(values.days);
     const store = storage();
     // the secret is only ever shown here
-    console.log(JSON.stringify(await createToken(store, { name: rest[1], role, minutes: days && days * 24 * 60 }), null, 2));
+    console.log(JSON.stringify(await createToken(store, { name: rest[1], role, minutes: days === undefined ? undefined : days * 24 * 60 }), null, 2));
     await store.close();
 } else if (command === 'spec' && rest[0] !== undefined) {
     writeFileSync(rest[0], `${JSON.stringify(spec(), null, 2)}\n`);

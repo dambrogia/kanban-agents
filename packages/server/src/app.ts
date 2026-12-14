@@ -1,61 +1,58 @@
 import { createRoute, OpenAPIHono, z, type RouteConfig } from '@hono/zod-openapi';
-import { ForbiddenError, Kanban, validateConfig, type KanbanConfig, type Role, type Storage } from '@kanban-agents/core';
+import type { MiddlewareHandler } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { ErrorSchema } from '@kanban-agents/api';
+import { ForbiddenError, InvalidError, Kanban, TooLargeError, validateConfig, type Role, type Storage } from '@kanban-agents/core';
 import { authenticate, type Caller } from './auth.js';
 import { NoConfigError, toHttp } from './errors.js';
 import { registerAdmin } from './routes/admin.js';
 import { registerDispatch } from './routes/dispatch.js';
 import { registerRead } from './routes/read.js';
 import { registerTickets } from './routes/tickets.js';
-import { ErrorSchema } from './schemas.js';
 
 export type Env = { Variables: { caller: Caller } };
 export type App = OpenAPIHono<Env>;
 
+/** The smallest limit for a JSON body. A ticket's markdown, escaped, fits in it at the default limit. */
+const JSON_LIMIT = 1024 * 1024;
+
 /** What the routes share: the store, and the operations under the current board config. */
 export class Context {
-    private kanban: Kanban | undefined;
-    private loaded = false;
+    private cached: { version: number; kanban: Kanban } | undefined;
 
     constructor(public readonly storage: Storage) {}
 
-    /** Fails with 503 until a board config is applied. */
-    async current(): Promise<Kanban> {
-        if (! this.loaded) {
-            const applied = await this.storage.transaction((tx) => tx.configs.current(), { readonly: true });
-            this.kanban = applied && new Kanban(this.storage, validateConfig(applied.config));
-            this.loaded = true;
-        }
+    /**
+     * The operations under the config the store has now, for this caller. Another server process on the same
+     * store may have applied a newer config, so the version is checked on every request, and again inside every
+     * write. Fails with 503 until a config is applied.
+     */
+    async current(caller?: Caller): Promise<Kanban> {
+        const applied = await this.storage.transaction((tx) => tx.configs.current(), { readonly: true });
 
-        if (this.kanban === undefined) {
+        if (applied === undefined) {
             throw new NoConfigError('No board config is applied yet. Apply one with kanban config apply');
         }
 
-        return this.kanban;
-    }
-
-    use(config: KanbanConfig): void {
-        this.kanban = new Kanban(this.storage, config);
-        this.loaded = true;
-    }
-
-    /**
-     * Fails unless the caller may change this ticket: the owner any ticket, an agent its own ticket and the
-     * tickets it created. Dispatchers have their own routes.
-     */
-    async mayChange(caller: Caller, id: string): Promise<Kanban> {
-        const kanban = await this.current();
-
-        if (caller.role === 'human' || (caller.role === 'agent' && caller.scope?.ticket === id)) {
-            return kanban;
+        if (this.cached?.version !== applied.version) {
+            this.cached = {
+                version: applied.version,
+                kanban: new Kanban(this.storage, validateConfig(applied.config), { configVersion: applied.version }),
+            };
         }
 
-        if (caller.role === 'agent' && (await kanban.ticket(id)).ticket.createdBy === caller.name) {
-            return kanban;
-        }
+        const { kanban } = this.cached;
 
-        throw new ForbiddenError(caller.role === 'agent'
-            ? `${caller.name} works on ${caller.scope?.ticket}, so it can't change ${id}`
-            : `${caller.name} is a dispatcher, which changes tickets through the /dispatch routes`);
+        return caller === undefined ? kanban : kanban.as({ tokenId: caller.id, name: caller.name, role: caller.role, scope: caller.scope });
+    }
+
+    /** The size limits of the current config, or the defaults before there is one. */
+    async limits(): Promise<{ attachmentBytes: number; ticketBytes: number }> {
+        try {
+            return (await this.current()).config.limits;
+        } catch {
+            return { attachmentBytes: JSON_LIMIT, ticketBytes: JSON_LIMIT };
+        }
     }
 }
 
@@ -72,9 +69,20 @@ const errors = {
     503: json(ErrorSchema, 'No board config is applied yet'),
 } as const;
 
+/** Fails with 403 unless the caller has one of these roles. Runs before the body is read. */
+const roleCheck = (roles: Role[]): MiddlewareHandler<Env> => async (c, next) => {
+    const { name, role } = c.get('caller');
+
+    if (! roles.includes(role)) {
+        throw new ForbiddenError(`${name} is ${role === 'agent' ? 'an' : 'a'} ${role}, and only ${roles.join(' or ')} may do this`);
+    }
+
+    await next();
+};
+
 /**
  * An OpenAPI route that answers JSON, or with responseType, markdown or a file. Its tags are the roles that may
- * call it, which the handler checks.
+ * call it, and only those get past it: the tags are the one place a route's roles are written down.
  */
 export function route<const R extends NonNullable<RouteConfig['request']> = {}, S extends z.ZodType = z.ZodType, const Code extends 200 | 201 = 200>(spec: {
     method: RouteConfig['method'];
@@ -97,6 +105,7 @@ export function route<const R extends NonNullable<RouteConfig['request']> = {}, 
         tags: spec.roles,
         summary: spec.summary,
         security: [{ token: [] }],
+        middleware: [roleCheck(spec.roles)] as const,
         request: (spec.request ?? {}) as R,
         responses: { [spec.status ?? 200]: ok, ...errors } as Record<Code, typeof ok> & typeof errors,
     });
@@ -104,6 +113,21 @@ export function route<const R extends NonNullable<RouteConfig['request']> = {}, 
 
 /** Splits a comma-separated query value. */
 export const list = (value: string | undefined) => value?.split(',').map((item) => item.trim()).filter((item) => item !== '');
+
+/** The version in an If-Match header, such as "7" or 7. */
+export function ifMatch(header: string | undefined): number | undefined {
+    if (header === undefined) {
+        return undefined;
+    }
+
+    const version = Number(header.trim().replace(/^W\//, '').replace(/^"|"$/g, ''));
+
+    if (! Number.isSafeInteger(version) || version < 1) {
+        throw new InvalidError(`If-Match must be a ticket version, such as "7", not ${header}`);
+    }
+
+    return version;
+}
 
 export function createApp(storage: Storage): { app: App; context: Context } {
     const context = new Context(storage);
@@ -117,6 +141,11 @@ export function createApp(storage: Storage): { app: App; context: Context } {
 
     app.onError((error, c) => {
         const { status, body } = toHttp(error);
+
+        if (status === 500) {
+            console.error(error);
+        }
+
         return c.json(body, status);
     });
 
@@ -130,6 +159,21 @@ export function createApp(storage: Storage): { app: App; context: Context } {
         }
 
         await next();
+    });
+
+    // a body is refused while it is read, as soon as it is too large, instead of after it is all in memory
+    app.use('*', async (c, next) => {
+        const attachment = c.req.method === 'PUT' && /^\/tickets\/[^/]+\/attachments\//.test(c.req.path);
+        const limits = await context.limits();
+        // JSON escapes each byte as at most 6 characters
+        const maxSize = attachment ? limits.attachmentBytes : Math.max(JSON_LIMIT, limits.ticketBytes * 6 + 65_536);
+
+        return bodyLimit({
+            maxSize,
+            onError: () => {
+                throw new TooLargeError(`The request body is over ${maxSize} bytes`);
+            },
+        })(c, next);
     });
 
     registerRead(app, context);

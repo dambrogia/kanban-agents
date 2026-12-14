@@ -97,7 +97,7 @@ A status that isn't listed runs with the defaults. When a move lands a ticket in
 
 The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL` and `KANBAN_TOKEN`, so `kanban` commands work without options.
 
-`KANBAN_TOKEN` is an agent token for this run only, never the dispatcher's own. The dispatcher creates it after the hold (`kanban dispatch agent-token`), named after the status's `agent` (or `agent`) with the ticket and run, such as `builder (DEV-12 3f9a2c1d)`, which is the author the log shows. It may only change the held ticket and the tickets the agent creates, comment on any ticket, and read everything. It expires after the run's timeout plus 10 minutes, and the server revokes it when the run commits or aborts. It can't move a ticket out of a status where people decide, or lift a blocker that waits on a person.
+`KANBAN_TOKEN` is an agent token for this run only, never the dispatcher's own. The dispatcher creates it right after the hold, before the `setup` hook (`kanban dispatch agent-token`), named after the status's `agent` (or `agent`) with the ticket and run, such as `builder (DEV-12 3f9a2c1d)`, which is the author the log shows. It may only change the held ticket and the tickets the agent creates, comment on any ticket, and read everything. It expires after the run's timeout plus 10 minutes, 24 hours at most, and stops working as soon as the run's hold ends: the server revokes it when the run commits or aborts. It can't move a ticket out of a status where people decide, or lift a blocker that waits on a person.
 
 A ticket in a status without a prompt, or with an invalid `statuses.json`, is blocked with the reason, and `notify` runs.
 
@@ -123,7 +123,11 @@ So a ticket only moves on once its work is in the base branch, and nothing can p
 
 ## Hooks
 
-Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. They run as the dispatcher, with its token, not the agent's.
+Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. They run as the dispatcher's Unix user, but never with its token, because they run code the agent wrote, such as tests:
+
+- `setup` and `after` get the run's agent token in `KANBAN_TOKEN`, so they can do what the agent can.
+- `afterMerge` gets an empty `KANBAN_TOKEN`: the run is over and its token revoked. `kanban` then exits with code 4, and doesn't fall back to `~/.config/kanban/client.json`.
+- `notify` runs the owner's command with the dispatcher's environment. It runs no agent code.
 
 | Hook | Runs | Used for |
 |---|---|---|

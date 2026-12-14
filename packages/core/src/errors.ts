@@ -26,6 +26,11 @@ export class ConflictError extends Error {
     override name = 'ConflictError';
 }
 
+/** The board config changed while the operation ran. Doing it again uses the new one. */
+export class ConfigChangedError extends ConflictError {
+    override name = 'ConfigChangedError';
+}
+
 export class ConfigError extends Error {
     override name = 'ConfigError';
 }

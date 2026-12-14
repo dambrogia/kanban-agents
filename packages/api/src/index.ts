@@ -1,5 +1,4 @@
 import { z } from '@hono/zod-openapi';
-import type { AttachmentInfo as StoredAttachment, LogEntry, TicketMeta, TicketView } from '@kanban-agents/core';
 
 /** The API's shapes. They are also what the kanban CLI prints, so they only grow, they don't change. */
 
@@ -34,7 +33,7 @@ export const TicketSummarySchema = z.object({
     takenAt: date.nullable(),
     waitUntil: date.nullable(),
     blockedBy: z.array(BlockerSchema),
-    hold: z.object({ by: z.string(), at: date }).nullable(),
+    hold: z.object({ by: z.string(), at: date, token: z.string().optional() }).nullable(),
     pendingMove: z.object({
         to: z.string(),
         at: date,
@@ -169,7 +168,7 @@ export const TokenSchema = z.object({
     id: z.string(),
     name: z.string(),
     role: z.enum(['human', 'dispatcher', 'agent']),
-    scope: z.object({ ticket: z.string(), run: z.string() }).nullable(),
+    scope: z.object({ ticket: z.string(), run: z.string(), holdAt: date }).nullable(),
     createdBy: z.string().nullable(),
     createdAt: date,
     expiresAt: date.nullable(),
@@ -191,29 +190,8 @@ export const ArchivedSchema = z.object({ id: z.string(), updatedAt: date, archiv
 export const CallerSchema = z.object({
     name: z.string(),
     role: z.enum(['human', 'dispatcher', 'agent']),
-    scope: z.object({ ticket: z.string(), run: z.string() }).nullable(),
+    scope: z.object({ ticket: z.string(), run: z.string(), holdAt: date }).nullable(),
 }).openapi('Caller');
-
-/** The ticket without its markdown or visit counts, and what the rules say about it. */
-export function summary({ ticket, column, blocked, looping }: TicketView<TicketMeta>): z.infer<typeof TicketSummarySchema> {
-    const { visits: _visits, ...meta } = ticket;
-    // single tickets come with their markdown, lists without
-    const { content: _content, ...shown } = meta as typeof meta & { content?: string };
-
-    return { ...shown, column, blocked, looping, archived: ticket.archivedAt !== null };
-}
-
-export function details(view: TicketView, attachments: StoredAttachment[], log: LogEntry[]): z.infer<typeof TicketDetailsSchema> {
-    return {
-        ...summary(view),
-        visits: view.visits,
-        attachments,
-        blockedBy: view.blockers,
-        edges: view.edges,
-        full: view.fullEdges,
-        log,
-    };
-}
 
 export type TicketSummary = z.infer<typeof TicketSummarySchema>;
 export type TicketDetails = z.infer<typeof TicketDetailsSchema>;
@@ -232,3 +210,9 @@ export type NewTokenInfo = z.infer<typeof NewTokenSchema>;
 export type ConfigVersionInfo = z.infer<typeof ConfigVersionSchema>;
 export type ArchivedInfo = z.infer<typeof ArchivedSchema>;
 export type CallerInfo = z.infer<typeof CallerSchema>;
+
+export const AttachedSchema = z.object({ attachment: AttachmentSchema, version: z.int() }).openapi('Attached');
+export const DetachedSchema = z.object({ attachments: z.array(AttachmentSchema), version: z.int() }).openapi('Detached');
+export type AttachedInfo = z.infer<typeof AttachedSchema>;
+export type DetachedInfo = z.infer<typeof DetachedSchema>;
+export type ErrorBody = z.infer<typeof ErrorSchema>;

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { ForbiddenError, type Role, type Storage, type TokenRecord, type TokenScope } from '@kanban-agents/core';
+import type { Role, Storage, TokenRecord, TokenScope } from '@kanban-agents/core';
 import { UnauthorizedError } from './errors.js';
 
 /** Who is calling, from their token. */
@@ -55,11 +55,4 @@ export async function authenticate(storage: Storage, header: string | undefined)
     }
 
     return { id: found.id, name: found.name, role: found.role, scope: found.scope };
-}
-
-/** Fails unless the caller has one of these roles. */
-export function allow(caller: Caller, ...roles: Role[]): void {
-    if (! roles.includes(caller.role)) {
-        throw new ForbiddenError(`${caller.name} is ${caller.role === 'agent' ? 'an' : 'a'} ${caller.role}, and only ${roles.join(' or ')} may do this`);
-    }
 }

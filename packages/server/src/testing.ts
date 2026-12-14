@@ -72,13 +72,21 @@ export async function spawnTestServer(config?: unknown): Promise<TestServer> {
     const dispatcher = token('dispatch-test', 'dispatcher');
 
     const child = spawn(process.execPath, [bin, 'serve'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+
     const url = await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            child.kill();
+            reject(new Error(`kanban-server did not start within 15 s: ${output}`));
+        }, 15_000);
         let output = '';
         child.stderr.on('data', (chunk) => {
             output += chunk;
             const found = /listening on (\S+)/.exec(output);
 
             if (found) {
+                clearTimeout(timer);
                 resolve(found[1]!);
             }
         });
@@ -102,9 +110,12 @@ export async function spawnTestServer(config?: unknown): Promise<TestServer> {
             }
         },
         close: async () => {
-            const exited = new Promise((resolve) => child.once('exit', resolve));
-            child.kill();
-            await exited;
+            if (! exited) {
+                const done = new Promise((resolve) => child.once('exit', resolve));
+                child.kill();
+                await done;
+            }
+
             fs.rmSync(dir, { recursive: true, force: true });
         },
     };

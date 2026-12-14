@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
@@ -52,10 +53,10 @@ describe('the client', () => {
         expect((await human.comment(id, 'looked at it')).id).toBe(id);
 
         const bytes = new Uint8Array([0, 1, 254, 255]);
-        expect(await human.attach(id, 'shots/1.png', bytes)).toMatchObject({ name: 'shots/1.png', bytes: 4, isText: false });
+        expect(await human.attach(id, 'shots/1.png', bytes)).toMatchObject({ attachment: { name: 'shots/1.png', bytes: 4, isText: false }, version: expect.any(Number) });
         expect(await human.attachment(id, 'shots/1.png')).toEqual(bytes);
         expect((await human.attachments(id)).map((info) => info.name)).toEqual(['shots/1.png']);
-        expect(await human.detach(id, 'shots/1.png')).toEqual([]);
+        expect(await human.detach(id, 'shots/1.png')).toEqual({ attachments: [], version: expect.any(Number) });
 
         const details = await human.ticket(id);
         expect(details).toMatchObject({ id, visits: 1, attachments: [], edges: expect.any(Object), full: [] });
@@ -121,6 +122,44 @@ describe('the client', () => {
 
         expect(error).toBeInstanceOf(ApiError);
         expect(error).toMatchObject({ status: 0, code: 1, error: 'ConnectionError', message: expect.stringContaining('http://127.0.0.1:1') });
+    });
+});
+
+describe('the client and versions', () => {
+    it('reads the version with the markdown and attachments, and writes only to the version it read', async () => {
+        const { id } = await human.createTicket({ board: 'DEV', title: 'Versioned', priority: 5, content: '# One' });
+        const read = await human.contentWithVersion(id);
+        expect(read).toEqual({ content: '# One', version: 1 });
+
+        const attached = await human.attach(id, 'a.md', new TextEncoder().encode('a'), { ifVersion: read.version });
+        expect(attached.version).toBe(2);
+        expect(await human.attachmentWithVersion(id, 'a.md')).toEqual({ bytes: new TextEncoder().encode('a'), version: 2 });
+
+        expect(await human.update(id, { content: '# Stale' }, { ifVersion: 1 }).catch(shown)).toEqual({ status: 409, code: 5, error: 'ConflictError' });
+        expect((await human.update(id, { content: '# Two' }, { ifVersion: 2 })).version).toBe(3);
+        expect((await human.detach(id, 'a.md', { ifVersion: 3 })).version).toBe(4);
+    });
+});
+
+describe('a server that does not answer', () => {
+    it('fails the call with code 1 once the timeout is over', async () => {
+        const silent = createServer(() => {});
+        await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+        onTestFinished(() => new Promise<void>((resolve) => {
+            silent.closeAllConnections();
+            silent.close(() => resolve());
+        }));
+        const { port } = silent.address() as { port: number };
+
+        const started = Date.now();
+        const error = await new KanbanClient({ url: `http://127.0.0.1:${port}`, token: 't', timeoutMs: 200 }).boards().catch((caught: unknown) => caught);
+
+        expect(error).toMatchObject({ code: 1, error: 'ConnectionError', message: expect.stringContaining('200 ms') });
+        expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it('takes its timeout from KANBAN_TIMEOUT_MS', () => {
+        expect(clientSettings({ KANBAN_URL: 'http://x', KANBAN_TOKEN: 't', KANBAN_TIMEOUT_MS: '500' })).toEqual({ url: 'http://x', token: 't', timeoutMs: 500 });
     });
 });
 

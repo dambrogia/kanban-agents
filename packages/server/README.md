@@ -12,7 +12,7 @@ kanban-server token create human --role human  # prints the owner's first token,
 kanban-server                                  # serves the API; applies migrations on start
 ```
 
-Then apply a board config with the owner's token: `kanban config apply kanban.config.json`. Until one is applied, every route but `/health` and `/openapi.json` answers 503.
+Then apply a board config with the owner's token: `kanban config apply kanban.config.json`. Until one is applied, the routes for boards, tickets and dispatch answer 503. `/health`, `/openapi.json`, `/whoami`, and `/admin/config` and `/admin/tokens` work without one.
 
 | Command | |
 |---|---|

@@ -2,9 +2,10 @@ import { z } from '@hono/zod-openapi';
 import { InvalidError, TAG_PART } from '@kanban-agents/core';
 import { list, route, type App, type Context } from '../app.js';
 import {
-    ActivitySchema, AttachmentSchema, BlockedSchema, BoardSchema, CallerSchema, ColumnSchema, details, HealthSchema, LogEntrySchema,
-    SearchResultSchema, StaleSchema, StatusSchema, summary, TicketDetailsSchema, TicketSummarySchema,
-} from '../schemas.js';
+    ActivitySchema, AttachmentSchema, BlockedSchema, BoardSchema, CallerSchema, ColumnSchema, HealthSchema, LogEntrySchema,
+    SearchResultSchema, StaleSchema, StatusSchema, TicketDetailsSchema, TicketSummarySchema,
+} from '@kanban-agents/api';
+import { details, summary } from '../present.js';
 
 const ALL = ['human', 'dispatcher', 'agent'] as const;
 const roles = [...ALL];
@@ -128,6 +129,9 @@ export function registerRead(app: App, context: Context): void {
         request: { params: ticket }, response: TicketDetailsSchema,
     }), async (c) => {
         const { view, attachments, log } = await (await context.current()).details(c.req.valid('param').id);
+        // the version, for If-Match on the next write
+        c.header('ETag', `"${view.ticket.version}"`);
+
         return c.json(details(view, attachments, log), 200);
     });
 
@@ -137,7 +141,7 @@ export function registerRead(app: App, context: Context): void {
     }), async (c) => {
         const { ticket: found } = await (await context.current()).ticket(c.req.valid('param').id);
         // not JSON, which the route's typing expects
-        return c.body(found.content, 200, { 'Content-Type': 'text/markdown; charset=utf-8' }) as never;
+        return c.body(found.content, 200, { 'Content-Type': 'text/markdown; charset=utf-8', ETag: `"${found.version}"` }) as never;
     });
 
     app.openapi(route({
@@ -156,11 +160,13 @@ export function registerRead(app: App, context: Context): void {
         response: z.string().openapi({ format: 'binary' }), responseType: 'application/octet-stream',
     }), async (c) => {
         const { id, name } = c.req.valid('param');
-        const { info, bytes } = await (await context.current()).attachment(id, name);
+        const { info, bytes, version } = await (await context.current()).attachment(id, name);
 
         return c.body(new Uint8Array(bytes), 200, {
             'Content-Type': info.isText ? 'text/plain; charset=utf-8' : 'application/octet-stream',
             'X-Sha256': info.sha256,
+            // the ticket's version: attachments are versioned with their ticket
+            ETag: `"${version}"`,
         }) as never;
     });
 

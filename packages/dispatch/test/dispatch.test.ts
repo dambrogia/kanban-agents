@@ -54,6 +54,37 @@ describe('a run that does its job', () => {
         expect(whoami.status).toBe(7);
     });
 
+    it("gives setup and after hooks the agent's token, and afterMerge none", async () => {
+        const p = await product();
+        const tokens = join(p.config.stateDir, 'tokens.log');
+        p.hook('setup', `echo "setup $KANBAN_TOKEN" >> ${tokens}`);
+        p.hook('after', `echo "after $KANBAN_TOKEN" >> ${tokens}`);
+        p.hook('afterMerge', `echo "afterMerge [$KANBAN_TOKEN]" >> ${tokens}`);
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        const [setup, after, afterMerge] = fs.readFileSync(tokens, 'utf8').trim().split('\n');
+        const token = setup!.split(' ')[1]!;
+        expect(token).toMatch(/^kanban_/);
+        expect(token).not.toBe(p.dispatcher);
+        expect(after).toBe(`after ${token}`);
+        expect(afterMerge).toBe('afterMerge []');
+    });
+
+    it("keeps hooks from the dispatcher's own client.json", async () => {
+        const p = await product();
+        const home = join(p.config.stateDir, 'home');
+        const result = join(p.config.stateDir, 'whoami.log');
+        fs.mkdirSync(join(home, '.config/kanban'), { recursive: true });
+        fs.writeFileSync(join(home, '.config/kanban/client.json'), JSON.stringify({ url: p.url, token: p.dispatcher }));
+        p.hook('afterMerge', `HOME=${home} kanban whoami > /dev/null 2>&1; echo "exit $?" >> ${result}`);
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        // an empty KANBAN_TOKEN means no token, not the file's
+        expect(fs.readFileSync(result, 'utf8').trim()).toBe('exit 4');
+    });
+
     it('fills in the prompt and keeps a log of the run', async () => {
         const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
@@ -423,8 +454,9 @@ describe('the tick', () => {
     it('recovers a run whose supervisor died', async () => {
         const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
-        p.cli('dispatch', 'pop', 'DEV');
-        p.cli('dispatch', 'hold', 'DEV-1', '--by', holder('gone'));
+        // as this dispatcher's earlier supervisor did, with its token: only the holder may end a hold
+        execFileSync('kanban', ['dispatch', 'pop', 'DEV'], { env: process.env });
+        execFileSync('kanban', ['dispatch', 'hold', 'DEV-1', '--by', holder('gone')], { env: process.env });
         writeRecord(p.config, {
             ticket: 'DEV-1', attempts: {}, conflicts: [],
             run: { id: 'gone', pid: 999_999, status: 'ready', worktree: paths(p.config).worktree('DEV-1', 'gone'), startedAt: new Date().toISOString() },

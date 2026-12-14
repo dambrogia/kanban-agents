@@ -446,6 +446,17 @@ class SqliteTokens implements TokenStore {
         return row && { ...row, scope: row.scope ?? null };
     }
 
+    async byId(id: string): Promise<TokenRecord | undefined> {
+        const row = this.db.select(tokenColumns).from(tokens).where(eq(tokens.id, id)).get();
+        return row && { ...row, scope: row.scope ?? null };
+    }
+
+    async prune(before: string): Promise<number> {
+        return this.db.delete(tokens)
+            .where(and(eq(tokens.role, 'agent'), sql`coalesce(${tokens.revokedAt}, ${tokens.expiresAt}) < ${before}`))
+            .run().changes;
+    }
+
     async list(): Promise<TokenRecord[]> {
         return this.db.select(tokenColumns).from(tokens).orderBy(desc(tokens.createdAt), asc(tokens.id)).all()
             .map((row) => ({ ...row, scope: row.scope ?? null }));

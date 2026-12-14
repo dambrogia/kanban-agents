@@ -11,7 +11,7 @@ describe('creating tickets', () => {
         expect((await kanban.ticket('DEV-1')).ticket).toEqual({
             id: 'DEV-1', board: 'development', title: 'First', status: 'backlog', priority: 2, tags: { area: 'api' }, assignees: [],
             takenAt: null, waitUntil: null, blockedBy: [], hold: null, pendingMove: null, visits: { backlog: 1 }, content: '# Hello\n',
-            version: 1, createdBy: 'human', createdAt: expect.any(String), updatedAt: created.ticket.createdAt, archivedAt: null,
+            version: 1, createdBy: 'human', createdByToken: null, createdAt: expect.any(String), updatedAt: created.ticket.createdAt, archivedAt: null,
         });
         expect((await kanban.createTicket('DEV', { title: 'By prefix', priority: 1 })).ticket.id).toBe('DEV-2');
     });

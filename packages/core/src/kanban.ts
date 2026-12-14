@@ -1,10 +1,10 @@
 import { Board, type Column } from './board.js';
 import type { KanbanConfig } from './config.js';
-import { BlockedError, ConflictError, ForbiddenError, InvalidError, MoveError, NotFoundError, TooLargeError, WipLimitError } from './errors.js';
+import { BlockedError, ConfigChangedError, ConflictError, ForbiddenError, InvalidError, MoveError, NotFoundError, TooLargeError, WipLimitError } from './errors.js';
 import { checkLogEvent, type Activity, type LogEntry, type LogEvent, type LogRecord } from './log.js';
 import { parseSearch, type SearchResult } from './search.js';
 import { describeBlockers, Snapshot, uniqueBoards, type BlockerState, type StaleTicket } from './snapshot.js';
-import type { ActivityOptions, AttachmentInfo, Storage, Tx } from './storage.js';
+import type { ActivityOptions, AttachmentInfo, Role, Storage, TokenScope, Tx } from './storage.js';
 import { minutesFromNow, validateTicket, type Ticket, type TicketMeta } from './ticket.js';
 
 export type TicketCreate = {
@@ -102,12 +102,40 @@ const ATTACHMENT_NAME = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za
 const MAX_NAME_PART = 255;
 const MAX_NAME = 1024;
 
+/** Who calls, from their token. */
+export type Actor = { tokenId: string; name: string; role: Role; scope: TokenScope | null };
+
+export type KanbanOptions = {
+    /**
+     * Who calls. Every change is checked against their role, inside its transaction: an agent changes only the
+     * ticket of its own run and the tickets its token created. Without an actor, the caller is trusted.
+     */
+    actor?: Actor | undefined;
+    /** The version of the config. Writes fail with ConfigChangedError if the store has a newer one. */
+    configVersion?: number | undefined;
+};
+
+type Allowed = Exclude<Role, 'human'>[];
+
 /**
  * Everything that changes or reads tickets. Each call is one transaction: it loads the tickets the rules need,
  * checks the rules, and writes with the version it read, so concurrent callers can't both succeed on stale data.
  */
 export class Kanban {
-    constructor(private readonly storage: Storage, public readonly config: KanbanConfig) {}
+    constructor(private readonly storage: Storage, public readonly config: KanbanConfig, private readonly options: KanbanOptions = {}) {}
+
+    /** The same operations, for this caller. */
+    as(actor: Actor): Kanban {
+        return new Kanban(this.storage, this.config, { ...this.options, actor });
+    }
+
+    private get actor(): Actor | undefined {
+        return this.options.actor;
+    }
+
+    private get isOwner(): boolean {
+        return this.actor?.role === 'human';
+    }
 
     boards(): Board[] {
         return Board.all(this.config);
@@ -154,7 +182,8 @@ export class Kanban {
             visits: { [status]: 1 },
             content: args.content ?? '',
             version: 1,
-            createdBy: args.author ?? null,
+            createdBy: args.author ?? this.actor?.name ?? null,
+            createdByToken: this.actor?.tokenId ?? null,
             createdAt: at,
             updatedAt: at,
             archivedAt: null,
@@ -164,7 +193,7 @@ export class Kanban {
 
         return this.write(async (tx, snapshot) => {
             const ticket = validateTicket({ ...draft, id: `${board.prefix}-${await tx.nextNumber(board.prefix)}` });
-            await tx.insert(ticket, [{ entry: { at, type: 'create', status, author: args.author } }]);
+            await tx.insert(ticket, [{ entry: { at, type: 'create', status, author: ticket.createdBy ?? undefined } }]);
             snapshot.set(ticket);
 
             return this.view(snapshot, ticket);
@@ -193,8 +222,10 @@ export class Kanban {
      * pendingMove, until whoever holds it commits or aborts.
      */
     async move(id: string, to: string, { from, ...options }: MoveOptions = {}): Promise<TicketView> {
+        options = { ...options, author: options.author ?? this.actor?.name, owner: options.owner || this.isOwner };
+
         return this.write(async (tx, snapshot) => {
-            const ticket = await this.writable(tx, snapshot, id);
+            const ticket = await this.writable(tx, snapshot, id, ['agent']);
 
             if (from !== undefined && from !== ticket.status) {
                 throw new ConflictError(`${id}: expected status ${from}, but it is now ${ticket.status}`);
@@ -216,11 +247,15 @@ export class Kanban {
         });
     }
 
-    /** Ends the hold. A move made while it was held is applied now, and checked again first. */
-    async commit(id: string, author?: string): Promise<TicketView> {
+    /**
+     * Ends the hold. A move made while it was held is applied now, and checked again first. The run's agent
+     * tokens are revoked in the same transaction.
+     */
+    async commit(id: string, author = this.actor?.name): Promise<TicketView> {
         return this.write(async (tx, snapshot) => {
-            const ticket = await this.writable(tx, snapshot, id);
+            const ticket = await this.writable(tx, snapshot, id, ['dispatcher'], { holder: true });
             const by = holder(ticket);
+            await tx.tokens.revokeForTicket(id, new Date().toISOString());
 
             if (ticket.pendingMove === null) {
                 return this.view(snapshot, await this.save(tx, snapshot, ticket, {
@@ -235,17 +270,31 @@ export class Kanban {
         });
     }
 
-    /** Ends the hold without applying a move made while held, and puts the ticket back in the queue. */
-    async abort(id: string, reason: string, author?: string): Promise<TicketView> {
-        return this.change(id, (ticket) => ({
-            changes: { hold: null, pendingMove: null, takenAt: null },
-            log: { type: 'abort', reason, discarded: ticket.pendingMove?.to, by: holder(ticket), author },
-        }));
+    /**
+     * Ends the hold without applying a move made while held, and puts the ticket back in the queue. The run's
+     * agent tokens are revoked in the same transaction.
+     */
+    async abort(id: string, reason: string, author = this.actor?.name): Promise<TicketView> {
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id, ['dispatcher'], { holder: true });
+            const by = holder(ticket);
+            await tx.tokens.revokeForTicket(id, new Date().toISOString());
+
+            return this.view(snapshot, await this.save(tx, snapshot, ticket, {
+                changes: { hold: null, pendingMove: null, takenAt: null },
+                log: { type: 'abort', reason, discarded: ticket.pendingMove?.to, by, author },
+            }));
+        });
     }
 
-    /** Keeps the ticket out of the queue, and makes moves wait, until commit or abort. It has to be taken first. */
+    /**
+     * Keeps the ticket out of the queue, and makes moves wait, until commit or abort. It has to be taken first.
+     * The hold records the caller's token, so only they end it.
+     */
     async hold(id: string, by: string): Promise<TicketView> {
-        return this.change(id, (ticket) => {
+        const token = this.actor?.tokenId;
+
+        return this.change(id, ['dispatcher'], (ticket) => {
             if (ticket.hold !== null) {
                 throw new ConflictError(`${id} is already held by ${ticket.hold.by} since ${ticket.hold.at}`);
             }
@@ -254,16 +303,30 @@ export class Kanban {
                 throw new ConflictError(`${id} has to be taken before it can be held`);
             }
 
-            return { changes: { hold: { by, at: new Date().toISOString() } }, log: { type: 'hold', by } };
+            return {
+                changes: { hold: { by, at: new Date().toISOString(), ...(token === undefined ? {} : { token }) } },
+                log: { type: 'hold', by, author: this.actor?.name },
+            };
         });
     }
 
     /** Shows that whoever works on the ticket is still alive, and restarts its stale clock. */
-    async heartbeat(id: string, author?: string): Promise<TicketView> {
-        return this.change(id, (ticket) => ({ log: { type: 'heartbeat', status: ticket.status, author } }));
+    async heartbeat(id: string, author = this.actor?.name): Promise<TicketView> {
+        return this.change(id, ['dispatcher'], (ticket) => ({ log: { type: 'heartbeat', status: ticket.status, author } }), { holder: true });
     }
 
-    async update(id: string, { content, delayMinutes, ...fields }: TicketUpdate): Promise<TicketView> {
+    /** Keeps the ticket out of the queue for this long from now. Zero ends the wait. For dispatchers. */
+    async delay(id: string, minutes: number): Promise<TicketView> {
+        return this.change(id, ['dispatcher'], () => ({ changes: { waitUntil: minutesFromNow(minutes) } }));
+    }
+
+    /** Replaces who works on it next. For dispatchers. */
+    async assign(id: string, assignees: string[]): Promise<TicketView> {
+        return this.change(id, ['dispatcher'], () => ({ changes: { assignees } }));
+    }
+
+    /** With ifVersion, fails with a ConflictError unless the ticket is still at that version. */
+    async update(id: string, { content, delayMinutes, ...fields }: TicketUpdate, { ifVersion }: { ifVersion?: number | undefined } = {}): Promise<TicketView> {
         this.checkContent(content);
         const changes = Object.fromEntries(
             Object.entries({
@@ -273,12 +336,12 @@ export class Kanban {
             }).filter(([, value]) => value !== undefined)
         );
 
-        return this.change(id, () => ({ changes }));
+        return this.change(id, ['agent'], () => ({ changes }), { ifVersion });
     }
 
     /** Fails if the ticket already has a tag with this name, unless overwrite is set. */
     async addTag(id: string, name: string, value: string, { overwrite = false } = {}): Promise<TicketView> {
-        return this.change(id, (ticket) => {
+        return this.change(id, ['agent'], (ticket) => {
             if (! overwrite && Object.hasOwn(ticket.tags, name)) {
                 throw new ConflictError(`${id} already has the tag ${name}:${ticket.tags[name]}. Use --overwrite to replace it`);
             }
@@ -288,7 +351,7 @@ export class Kanban {
     }
 
     async removeTag(id: string, name: string): Promise<TicketView> {
-        return this.change(id, (ticket) => {
+        return this.change(id, ['agent'], (ticket) => {
             if (! Object.hasOwn(ticket.tags, name)) {
                 throw new NotFoundError(`${id} has no tag ${name}`);
             }
@@ -298,13 +361,19 @@ export class Kanban {
         });
     }
 
+    /** Anyone may comment on any ticket. */
     async comment(id: string, author: string, comment: string): Promise<TicketView> {
-        return this.change(id, () => ({ log: { type: 'comment', author, comment } }));
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.find(tx, snapshot, id);
+            notArchived(ticket);
+
+            return this.view(snapshot, await this.save(tx, snapshot, ticket, { log: { type: 'comment', author, comment } }));
+        });
     }
 
     /** Puts a taken ticket back in the queue, e.g. after its agent died. */
-    async release(id: string, author?: string): Promise<TicketView> {
-        return this.change(id, (ticket) => {
+    async release(id: string, author = this.actor?.name): Promise<TicketView> {
+        return this.change(id, ['dispatcher'], (ticket) => {
             if (ticket.takenAt === null) {
                 throw new InvalidError(`${id} is not taken`);
             }
@@ -318,9 +387,9 @@ export class Kanban {
     }
 
     /** Without a ticket, the reason says what it waits on. Blocking by the same ticket again replaces the reason. */
-    async block(id: string, by: { ticket?: string | undefined; reason?: string | undefined }, author?: string): Promise<TicketView> {
+    async block(id: string, by: { ticket?: string | undefined; reason?: string | undefined }, author = this.actor?.name): Promise<TicketView> {
         return this.write(async (tx, snapshot) => {
-            const ticket = await this.writable(tx, snapshot, id);
+            const ticket = await this.writable(tx, snapshot, id, ['agent', 'dispatcher']);
 
             if (by.ticket !== undefined) {
                 await this.checkBlocker(tx, snapshot, ticket, by.ticket);
@@ -341,12 +410,12 @@ export class Kanban {
     }
 
     /** Without a ticket, removes the blockers that aren't tickets. Only the owner may do that: they wait on people. */
-    async unblock(id: string, blocker?: string, author?: string, { owner = false }: { owner?: boolean } = {}): Promise<TicketView> {
-        if (blocker === undefined && ! owner) {
+    async unblock(id: string, blocker?: string, author = this.actor?.name, { owner = false }: { owner?: boolean } = {}): Promise<TicketView> {
+        if (blocker === undefined && ! owner && ! this.isOwner) {
             throw new ForbiddenError(`Only the owner can lift ${id}'s blockers that aren't tickets: they wait on people`);
         }
 
-        return this.change(id, (ticket) => {
+        return this.change(id, ['agent'], (ticket) => {
             const blockedBy = ticket.blockedBy.filter((existing) => existing.ticket !== blocker);
 
             if (blockedBy.length === ticket.blockedBy.length) {
@@ -365,8 +434,9 @@ export class Kanban {
     }
 
     /** Takes the next ticket from these boards, so nobody else gets it. Its status stays the same. */
-    async pop(boardIds: string[], { statuses, maxTaken, author }: PopOptions = {}): Promise<TicketView | undefined> {
+    async pop(boardIds: string[], { statuses, maxTaken, author = this.actor?.name }: PopOptions = {}): Promise<TicketView | undefined> {
         const boards = uniqueBoards(boardIds.map((id) => this.board(id)));
+        this.allow('pop tickets', ['dispatcher']);
 
         return this.write(async (tx, snapshot) => {
             const queue = snapshot.queueOf(boards, statuses);
@@ -478,6 +548,7 @@ export class Kanban {
     /** Archives finished tickets without activity for this many days. All boards when none are given. Returns the archived ones. */
     async archive(boardIds: string[] | undefined, days: number): Promise<Ticket[]> {
         const boards = (boardIds ?? this.boards().map((board) => board.id)).map((id) => this.board(id));
+        this.allow('archive tickets', []);
         const cutoff = Date.now() - days * 24 * 3_600_000;
 
         return this.write(async (tx, snapshot) => {
@@ -509,20 +580,25 @@ export class Kanban {
         return this.read(async (snapshot, tx) => tx.attachments((await this.find(tx, snapshot, id)).id));
     }
 
-    async attachment(id: string, name: string): Promise<{ info: AttachmentInfo; bytes: Uint8Array }> {
+    /** With the ticket's version as of the read. */
+    async attachment(id: string, name: string): Promise<{ info: AttachmentInfo; bytes: Uint8Array; version: number }> {
         return this.read(async (snapshot, tx) => {
-            const found = await tx.attachment((await this.find(tx, snapshot, id)).id, name);
+            const ticket = await this.find(tx, snapshot, id);
+            const found = await tx.attachment(ticket.id, name);
 
             if (found === undefined) {
                 throw new NotFoundError(`${id} has no attachment ${name}`);
             }
 
-            return found;
+            return { ...found, version: ticket.version };
         });
     }
 
-    /** Adds or replaces an attachment. Logged, and raises the ticket's version like any other change. */
-    async attach(id: string, name: string, bytes: Uint8Array): Promise<AttachmentInfo> {
+    /**
+     * Adds or replaces an attachment. Logged, and raises the ticket's version like any other change, which it
+     * returns. With ifVersion, fails with a ConflictError unless the ticket is still at that version.
+     */
+    async attach(id: string, name: string, bytes: Uint8Array, { ifVersion }: { ifVersion?: number | undefined } = {}): Promise<{ attachment: AttachmentInfo; version: number }> {
         checkAttachmentName(name);
         const { attachmentBytes, ticketAttachmentBytes } = this.config.limits;
 
@@ -531,7 +607,7 @@ export class Kanban {
         }
 
         return this.write(async (tx, snapshot) => {
-            const ticket = await this.writable(tx, snapshot, id);
+            const ticket = await this.writable(tx, snapshot, id, ['agent'], { ifVersion });
             const others = (await tx.attachments(ticket.id)).filter((info) => info.name !== name);
             const lower = name.toLowerCase();
             // each would be a different file on some filesystems and the same on others
@@ -552,22 +628,25 @@ export class Kanban {
                 throw new TooLargeError(`${id}'s attachments would be ${total} bytes, but the most is ${ticketAttachmentBytes}`);
             }
 
-            const info = await tx.putAttachment(ticket.id, name, bytes, new Date().toISOString());
-            await this.save(tx, snapshot, ticket, { log: { type: 'attach', name, bytes: bytes.byteLength } });
+            const attachment = await tx.putAttachment(ticket.id, name, bytes, new Date().toISOString());
+            const saved = await this.save(tx, snapshot, ticket, { log: { type: 'attach', name, bytes: bytes.byteLength } });
 
-            return info;
+            return { attachment, version: saved.version };
         });
     }
 
-    async detach(id: string, name: string): Promise<void> {
-        await this.write(async (tx, snapshot) => {
-            const ticket = await this.writable(tx, snapshot, id);
+    /** Returns the attachments left, and the ticket's new version. */
+    async detach(id: string, name: string, { ifVersion }: { ifVersion?: number | undefined } = {}): Promise<{ attachments: AttachmentInfo[]; version: number }> {
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id, ['agent'], { ifVersion });
 
             if (! await tx.deleteAttachment(ticket.id, name)) {
                 throw new NotFoundError(`${id} has no attachment ${name}`);
             }
 
-            await this.save(tx, snapshot, ticket, { log: { type: 'detach', name } });
+            const saved = await this.save(tx, snapshot, ticket, { log: { type: 'detach', name } });
+
+            return { attachments: await tx.attachments(ticket.id), version: saved.version };
         });
     }
 
@@ -601,15 +680,70 @@ export class Kanban {
         return this.storage.transaction(async (tx) => work(await Snapshot.load(tx, this.config), tx), { readonly: true });
     }
 
+    /**
+     * Runs a writing transaction. With a configVersion, it first checks that the config is still current, inside
+     * the transaction, so a write can never use a config that another process has replaced.
+     */
     private async write<T>(work: (tx: Tx, snapshot: Snapshot) => Promise<T>): Promise<T> {
-        return this.storage.transaction(async (tx) => work(tx, await Snapshot.load(tx, this.config)));
+        return this.storage.transaction(async (tx) => {
+            const expected = this.options.configVersion;
+
+            if (expected !== undefined) {
+                const current = await tx.configs.current();
+
+                if (current?.version !== expected) {
+                    throw new ConfigChangedError(`The board config changed to version ${current?.version} while this ran. Try again`);
+                }
+            }
+
+            return work(tx, await Snapshot.load(tx, this.config));
+        });
     }
 
-    private async change(id: string, fn: (ticket: Ticket) => Change): Promise<TicketView> {
+    private async change(id: string, allowed: Allowed, fn: (ticket: Ticket) => Change, options: WritableOptions = {}): Promise<TicketView> {
         return this.write(async (tx, snapshot) => {
-            const ticket = await this.writable(tx, snapshot, id);
+            const ticket = await this.writable(tx, snapshot, id, allowed, options);
             return this.view(snapshot, await this.save(tx, snapshot, ticket, fn(ticket)));
         });
+    }
+
+    /** Fails unless the caller is the owner or has one of these roles. For operations not on one ticket. */
+    private allow(what: string, allowed: Allowed): void {
+        const actor = this.actor;
+
+        if (actor !== undefined && actor.role !== 'human' && ! allowed.includes(actor.role)) {
+            throw new ForbiddenError(`${actor.name} is ${article(actor.role)} ${actor.role}, and can't ${what}`);
+        }
+    }
+
+    /**
+     * Fails unless the caller may change this ticket. The owner may change any. A dispatcher, if allowed, any,
+     * except that only the one holding a ticket ends or extends its run. An agent, if allowed, only the ticket of
+     * its own run while that run holds it, and the tickets its token created while nobody holds them.
+     */
+    private authorize(ticket: TicketMeta, allowed: Allowed, { holder = false }: { holder?: boolean | undefined }): void {
+        const actor = this.actor;
+
+        if (actor === undefined || actor.role === 'human') {
+            return;
+        }
+
+        this.allow(`change ${ticket.id} this way`, allowed);
+
+        if (actor.role === 'dispatcher' && holder && ticket.hold?.token !== undefined && ticket.hold.token !== actor.tokenId) {
+            throw new ForbiddenError(`${ticket.id} is held by another dispatcher's run (${ticket.hold.by})`);
+        }
+
+        if (actor.role === 'agent') {
+            const ownRun = actor.scope?.ticket === ticket.id && ticket.hold !== null && ticket.hold.at === actor.scope.holdAt;
+            const created = ticket.createdByToken === actor.tokenId && ticket.hold === null;
+
+            if (! ownRun && ! created) {
+                throw new ForbiddenError(actor.scope?.ticket === ticket.id
+                    ? `${actor.name}'s run on ${ticket.id} is over`
+                    : `${actor.name} works on ${actor.scope?.ticket}, so it can't change ${ticket.id}`);
+            }
+        }
     }
 
     /** The whole ticket, archived or not. */
@@ -633,11 +767,14 @@ export class Kanban {
         return ticket;
     }
 
-    private async writable(tx: Tx, snapshot: Snapshot, id: string): Promise<Ticket> {
+    /** The ticket, if it isn't archived, the caller may change it, and it is at ifVersion if given. */
+    private async writable(tx: Tx, snapshot: Snapshot, id: string, allowed: Allowed, { holder, ifVersion }: WritableOptions = {}): Promise<Ticket> {
         const ticket = await this.find(tx, snapshot, id);
+        notArchived(ticket);
+        this.authorize(ticket, allowed, { holder });
 
-        if (ticket.archivedAt !== null) {
-            throw new InvalidError(`${id} is archived, so it can't be changed`);
+        if (ifVersion !== undefined && ticket.version !== ifVersion) {
+            throw new ConflictError(`${id} is at version ${ticket.version}, not ${ifVersion}: someone changed it since you read it`);
         }
 
         return ticket;
@@ -772,6 +909,22 @@ export class Kanban {
             }
         }
     }
+}
+
+type WritableOptions = {
+    /** Only the dispatcher holding the ticket may do it. */
+    holder?: boolean | undefined;
+    ifVersion?: number | undefined;
+};
+
+function notArchived(ticket: TicketMeta): void {
+    if (ticket.archivedAt !== null) {
+        throw new InvalidError(`${ticket.id} is archived, so it can't be changed`);
+    }
+}
+
+function article(role: Role): string {
+    return role === 'agent' ? 'an' : 'a';
 }
 
 function holder(ticket: TicketMeta): string {

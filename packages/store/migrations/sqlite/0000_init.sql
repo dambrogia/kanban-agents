@@ -26,6 +26,13 @@ CREATE TABLE `board_counters` (
 	`last` integer NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE `config_versions` (
+	`version` integer PRIMARY KEY NOT NULL,
+	`config` text NOT NULL,
+	`applied_by` text NOT NULL,
+	`applied_at` text NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE `search_rows` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`ticket` text NOT NULL,
@@ -69,6 +76,7 @@ CREATE TABLE `tickets` (
 	`visits` text NOT NULL,
 	`version` integer NOT NULL,
 	`created_by` text,
+	`created_by_token` text,
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL,
 	`archived_at` text,
@@ -76,4 +84,17 @@ CREATE TABLE `tickets` (
 );
 --> statement-breakpoint
 CREATE INDEX `tickets_board` ON `tickets` (`board`,`archived_at`);--> statement-breakpoint
-CREATE INDEX `tickets_open` ON `tickets` (`board`) WHERE "tickets"."archived_at" IS NULL;
+CREATE INDEX `tickets_open` ON `tickets` (`board`) WHERE "tickets"."archived_at" IS NULL;--> statement-breakpoint
+CREATE TABLE `tokens` (
+	`id` text PRIMARY KEY NOT NULL,
+	`name` text NOT NULL,
+	`role` text NOT NULL,
+	`secret_hash` text NOT NULL,
+	`scope` text,
+	`created_by` text,
+	`created_at` text NOT NULL,
+	`expires_at` text,
+	`revoked_at` text
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `tokens_secret_hash_unique` ON `tokens` (`secret_hash`);

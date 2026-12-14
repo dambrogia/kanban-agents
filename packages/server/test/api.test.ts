@@ -118,14 +118,15 @@ describe('content and attachments', () => {
 
         const bytes = new Uint8Array([0, 255, 1, 128, 10]);
         const put = await call(human, 'PUT', '/tickets/DEV-1/attachments/shots%2F1.png', undefined, { bytes });
-        expect(put.body).toMatchObject({ name: 'shots/1.png', bytes: 5, isText: false });
+        expect(put.body).toMatchObject({ attachment: { name: 'shots/1.png', bytes: 5, isText: false }, version: 2 });
 
         const got = await fetch(`${started.url}/tickets/DEV-1/attachments/shots%2F1.png`, { headers: { Authorization: `Bearer ${human}` } });
-        expect(got.headers.get('x-sha256')).toBe(put.body.sha256);
+        expect(got.headers.get('x-sha256')).toBe(put.body.attachment.sha256);
+        expect(got.headers.get('etag')).toBe('"2"');
         expect(new Uint8Array(await got.arrayBuffer())).toEqual(bytes);
 
         expect((await call(human, 'GET', '/tickets/DEV-1')).body.attachments.map((info: { name: string }) => info.name)).toEqual(['shots/1.png']);
-        expect((await call(human, 'DELETE', '/tickets/DEV-1/attachments/shots%2F1.png')).body).toEqual([]);
+        expect((await call(human, 'DELETE', '/tickets/DEV-1/attachments/shots%2F1.png')).body).toEqual({ attachments: [], version: 3 });
     });
 });
 
@@ -149,7 +150,7 @@ describe('kanban-server', () => {
         expect(await whoami.json()).toEqual({ name: 'owner', role: 'human', scope: null });
     });
 
-    it('refuses a token for an agent, and needs a database', () => {
+    it('refuses a token for an agent, a bad name or days, and needs a database', () => {
         const run = (args: string[], env: NodeJS.ProcessEnv) => {
             try {
                 execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8', env, stdio: 'pipe' });
@@ -162,6 +163,14 @@ describe('kanban-server', () => {
 
         expect(run(['token', 'create', 'x', '--role', 'agent'], { ...env, KANBAN_DB_URL: `sqlite:${join(tempDir(), 'k.db')}` })).toBe(1);
         expect(run(['token', 'create', 'x', '--role', 'human'], env)).toBe(1);
+
+        // the same rules as the API, for the name and the days
+        const withDb = { ...env, KANBAN_DB_URL: `sqlite:${join(tempDir(), 'k.db')}` };
+        expect(run(['token', 'create', 'x', '--role', 'human', '--days', 'abc'], withDb)).toBe(1);
+        expect(run(['token', 'create', 'x', '--role', 'human', '--days', '0'], withDb)).toBe(1);
+        expect(run(['token', 'create', 'x', '--role', 'human', '--days', '3651'], withDb)).toBe(1);
+        expect(run(['token', 'create', 'Bad Name', '--role', 'human'], withDb)).toBe(1);
+        expect(run(['token', 'create', 'x', '--role', 'human', '--days', '30'], withDb)).toBe(0);
     });
 
     it('writes the OpenAPI document', () => {

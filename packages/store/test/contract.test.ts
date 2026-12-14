@@ -42,6 +42,7 @@ function ticket(id: string, changes: Partial<Ticket> = {}): Ticket {
         content: '',
         version: 1,
         createdBy: null,
+        createdByToken: null,
         createdAt: AT,
         updatedAt: AT,
         archivedAt: null,
@@ -67,11 +68,12 @@ describe.each(backends)('%s storage', (_, open) => {
             tags: { size: 'light', area: 'ui' },
             assignees: ['builder'],
             blockedBy: [{ ticket: 'DEV-2', at: AT }, { reason: 'waiting on the owner', at: AT }],
-            hold: { by: 'run-1', at: AT },
+            hold: { by: 'run-1', at: AT, token: 'token-2' },
             pendingMove: { to: 'done', at: AT, take: true },
             visits: { backlog: 1, ready: 2 },
             content: '# Login\n',
             createdBy: 'human',
+            createdByToken: 'token-1',
         });
 
         await store.transaction((tx) => tx.insert(full, []));
@@ -182,22 +184,28 @@ describe.each(backends)('%s storage', (_, open) => {
     it('keeps tokens by the hash of their secret, and revokes them one by one or per ticket', async () => {
         const store = storage();
         const token = (id: string, changes: Partial<TokenRecord> = {}): TokenRecord => ({
-            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1' }, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, ...changes,
+            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: AT }, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, ...changes,
         });
         await store.transaction(async (tx) => {
             await tx.tokens.insert(token('human', { role: 'human', scope: null, createdBy: null }), 'hash-h');
             await tx.tokens.insert(token('a1'), 'hash-1');
-            await tx.tokens.insert(token('a2', { scope: { ticket: 'DEV-2', run: 'r2' } }), 'hash-2');
+            await tx.tokens.insert(token('a2', { scope: { ticket: 'DEV-2', run: 'r2', holdAt: AT } }), 'hash-2');
         });
 
         expect(await store.transaction((tx) => tx.tokens.bySecret('hash-h'))).toEqual(token('human', { role: 'human', scope: null, createdBy: null }));
         expect(await store.transaction((tx) => tx.tokens.bySecret('nope'))).toBeUndefined();
+        expect((await store.transaction((tx) => tx.tokens.byId('a1')))?.name).toBe('a1');
+        expect(await store.transaction((tx) => tx.tokens.byId('nope'))).toBeUndefined();
         expect(await store.transaction((tx) => tx.tokens.revokeForTicket('DEV-1', AT))).toBe(1);
         expect(await store.transaction((tx) => tx.tokens.revoke('a2', AT))).toBe(true);
         expect(await store.transaction((tx) => tx.tokens.revoke('a2', AT))).toBe(false);
         expect((await store.transaction((tx) => tx.tokens.list())).map((found) => [found.id, found.revokedAt])).toEqual([
             ['a1', AT], ['a2', AT], ['human', null],
         ]);
+        // only revoked or expired agent tokens, and only those older than the cutoff
+        expect(await store.transaction((tx) => tx.tokens.prune('2026-06-15T11:00:00.000Z'))).toBe(0);
+        expect(await store.transaction((tx) => tx.tokens.prune('2026-06-16T00:00:00.000Z'))).toBe(2);
+        expect((await store.transaction((tx) => tx.tokens.list())).map((found) => found.id)).toEqual(['human']);
     });
 
     it('keeps every applied config, and knows the current one', async () => {

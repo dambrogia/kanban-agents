@@ -6,10 +6,6 @@ import { createApp, openApiInfo } from './app.js';
 export { createApp, openApiInfo, type App } from './app.js';
 export { createToken, hashSecret, type Caller } from './auth.js';
 export { toHttp, type ErrorBody } from './errors.js';
-export type {
-    ActivityInfo, ArchivedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, HealthInfo, LogEntryInfo,
-    NewTokenInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
-} from './schemas.js';
 
 export type RunningServer = {
     /** http://host:port, or unix:<path>. */

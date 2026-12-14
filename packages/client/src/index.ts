@@ -2,13 +2,13 @@ import * as fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type {
-    ActivityInfo, ArchivedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, ErrorBody, HealthInfo,
-    LogEntryInfo, NewTokenInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
-} from '@kanban-agents/server';
+    ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
+    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+} from '@kanban-agents/api';
 
 export type {
-    ActivityInfo, ArchivedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, ErrorBody, HealthInfo,
-    LogEntryInfo, NewTokenInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+    ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
+    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
 };
 
 export type TicketCreate = {
@@ -52,7 +52,12 @@ export class ApiError extends Error {
     }
 }
 
-export type ClientSettings = { url: string; token: string };
+export type ClientSettings = {
+    url: string;
+    token: string;
+    /** How long a call may take before it fails as if the server can't be reached. Default 60 s. */
+    timeoutMs?: number | undefined;
+};
 
 /**
  * KANBAN_URL and KANBAN_TOKEN, then ~/.config/kanban/client.json with { "url", "token" }. Each variable wins
@@ -61,6 +66,11 @@ export type ClientSettings = { url: string; token: string };
 export function clientSettings(env: NodeJS.ProcessEnv = process.env): ClientSettings {
     const file = join(env.HOME ?? homedir(), '.config/kanban/client.json');
     let saved: Partial<ClientSettings> = {};
+
+    // set but empty means no token on purpose, such as for a hook: never fall back to the file, which may be someone else's
+    if (env.KANBAN_TOKEN === '') {
+        throw new ApiError(0, { error: 'ConfigError', message: 'KANBAN_TOKEN is empty, so there is no token to call the kanban server with', code: 4 });
+    }
 
     if (env.KANBAN_URL === undefined || env.KANBAN_TOKEN === undefined) {
         try {
@@ -79,12 +89,18 @@ export function clientSettings(env: NodeJS.ProcessEnv = process.env): ClientSett
         throw new ApiError(0, { error: 'ConfigError', message: `Set KANBAN_URL and KANBAN_TOKEN, or "url" and "token" in ${file}`, code: 4 });
     }
 
-    return { url, token };
+    const timeout = env.KANBAN_TIMEOUT_MS === undefined ? undefined : Number(env.KANBAN_TIMEOUT_MS);
+
+    return { url, token, ...(timeout !== undefined && timeout > 0 ? { timeoutMs: timeout } : {}) };
 }
 
 type Query = Record<string, string | number | boolean | undefined>;
-type Request = { query?: Query; json?: unknown; bytes?: Uint8Array };
-type As = 'json' | 'text' | 'bytes';
+type Request = { query?: Query; json?: unknown; bytes?: Uint8Array; ifVersion?: number | undefined };
+type As = 'json' | 'text' | 'bytes' | 'versioned-text' | 'versioned-bytes';
+/** For If-Match: fail with 409 unless the ticket is still at this version. */
+type Versioned = { ifVersion?: number | undefined };
+
+const DEFAULT_TIMEOUT_MS = 60_000;
 
 const path = (template: TemplateStringsArray, ...parts: string[]) =>
     template.reduce((result, piece, index) => result + piece + (index < parts.length ? encodeURIComponent(parts[index]!) : ''), '');
@@ -118,18 +134,25 @@ export class KanbanClient {
 
     ticket = (id: string) => this.get<TicketDetails>(path`/tickets/${id}`);
     content = (id: string) => this.send<string>('GET', path`/tickets/${id}/content`, {}, 'text');
+    /** The markdown with the ticket's version, for If-Match on the next write. */
+    contentWithVersion = (id: string) => this.send<{ content: string; version: number }>('GET', path`/tickets/${id}/content`, {}, 'versioned-text');
     log = (id: string) => this.get<LogEntryInfo[]>(path`/tickets/${id}/log`);
     attachments = (id: string) => this.get<AttachmentInfo[]>(path`/tickets/${id}/attachments`);
     attachment = (id: string, name: string) => this.send<Uint8Array>('GET', path`/tickets/${id}/attachments/${name}`, {}, 'bytes');
+    /** The attachment with the ticket's version, for If-Match on the next write. */
+    attachmentWithVersion = (id: string, name: string) =>
+        this.send<{ bytes: Uint8Array; version: number }>('GET', path`/tickets/${id}/attachments/${name}`, {}, 'versioned-bytes');
 
     createTicket = (body: TicketCreate) => this.send<TicketSummary>('POST', '/tickets', { json: body });
     comment = (id: string, comment: string) => this.send<TicketSummary>('POST', path`/tickets/${id}/comments`, { json: { comment } });
-    update = (id: string, body: TicketUpdate) => this.send<TicketSummary>('PATCH', path`/tickets/${id}`, { json: body });
+    update = (id: string, body: TicketUpdate, { ifVersion }: Versioned = {}) => this.send<TicketSummary>('PATCH', path`/tickets/${id}`, { json: body, ifVersion });
     addTag = (id: string, name: string, value: string, overwrite = false) =>
         this.send<TicketSummary>('PUT', path`/tickets/${id}/tags/${name}`, { json: { value, overwrite } });
     removeTag = (id: string, name: string) => this.send<TicketSummary>('DELETE', path`/tickets/${id}/tags/${name}`);
-    attach = (id: string, name: string, bytes: Uint8Array) => this.send<AttachmentInfo>('PUT', path`/tickets/${id}/attachments/${name}`, { bytes });
-    detach = (id: string, name: string) => this.send<AttachmentInfo[]>('DELETE', path`/tickets/${id}/attachments/${name}`);
+    attach = (id: string, name: string, bytes: Uint8Array, { ifVersion }: Versioned = {}) =>
+        this.send<AttachedInfo>('PUT', path`/tickets/${id}/attachments/${name}`, { bytes, ifVersion });
+    detach = (id: string, name: string, { ifVersion }: Versioned = {}) =>
+        this.send<DetachedInfo>('DELETE', path`/tickets/${id}/attachments/${name}`, { ifVersion });
     move = (id: string, body: MoveRequest) => this.send<TicketSummary>('POST', path`/tickets/${id}/move`, { json: body });
     block = (id: string, by: { ticket?: string | undefined; reason?: string | undefined }) =>
         this.send<TicketSummary>('POST', path`/tickets/${id}/block`, { json: by });
@@ -161,7 +184,7 @@ export class KanbanClient {
             this.send<NewTokenInfo>('POST', '/admin/tokens', { json: body }),
         revokeToken: (tokenId: string) => this.send<{ revoked: boolean }>('DELETE', path`/admin/tokens/${tokenId}`),
         archive: (body: { boards?: string[] | undefined; days: number }) =>
-            this.send<ArchivedInfo[]>('POST', '/admin/archive', { json: { days: body.days, boards: body.boards?.join(',') } }),
+            this.send<ArchivedInfo[]>('POST', '/admin/archive', { json: body }),
     };
 
     private action(id: string, name: string, json: object = {}) {
@@ -173,7 +196,7 @@ export class KanbanClient {
     }
 
     /** The response, or an ApiError with the server's error, or code 1 if the server can't be reached. */
-    private async send<T>(method: string, url: string, { query, json, bytes }: Request = {}, as: As = 'json'): Promise<T> {
+    private async send<T>(method: string, url: string, { query, json, bytes, ifVersion }: Request = {}, as: As = 'json'): Promise<T> {
         const search = new URLSearchParams();
 
         for (const [name, value] of Object.entries(query ?? {})) {
@@ -183,6 +206,11 @@ export class KanbanClient {
         }
 
         const headers: Record<string, string> = { Authorization: `Bearer ${this.settings.token}` };
+
+        if (ifVersion !== undefined) {
+            headers['If-Match'] = `"${ifVersion}"`;
+        }
+
         let body: RequestInit['body'];
 
         if (json !== undefined) {
@@ -197,9 +225,12 @@ export class KanbanClient {
         let response: Response;
 
         try {
-            response = await fetch(target, { method, headers, ...(body === undefined ? {} : { body }) });
+            const signal = AbortSignal.timeout(this.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+            response = await fetch(target, { method, headers, signal, ...(body === undefined ? {} : { body }) });
         } catch (error) {
-            const reason = error instanceof Error ? (error.cause as Error | undefined)?.message ?? error.message : String(error);
+            const reason = error instanceof Error && error.name === 'TimeoutError'
+                ? `no answer within ${this.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS} ms`
+                : error instanceof Error ? (error.cause as Error | undefined)?.message ?? error.message : String(error);
             throw new ApiError(0, { error: 'ConnectionError', message: `Could not reach the kanban server at ${this.settings.url}: ${reason}`, code: 1 });
         }
 
@@ -220,12 +251,22 @@ export class KanbanClient {
             });
         }
 
+        const version = Number(response.headers.get('ETag')?.replace(/"/g, ''));
+
         if (as === 'text') {
             return await response.text() as T;
         }
 
+        if (as === 'versioned-text') {
+            return { content: await response.text(), version } as T;
+        }
+
         if (as === 'bytes') {
             return new Uint8Array(await response.arrayBuffer()) as T;
+        }
+
+        if (as === 'versioned-bytes') {
+            return { bytes: new Uint8Array(await response.arrayBuffer()), version } as T;
         }
 
         return await response.json() as T;

@@ -7,6 +7,15 @@ import { Kanban, serverUrl, type BoardInfo, type Ticket } from '#src/kanban';
 import { promptFor, promptPath, render, statusSettings, type Prompt } from '#src/prompt';
 import { backOff, paths, readRecord, withLock, writeRecord } from '#src/state';
 
+/** The server's limit for an agent token. */
+const MAX_AGENT_MINUTES = 24 * 60;
+
+/** The server takes lowercase letters, digits and dashes, at most 64, for run IDs and agent names. */
+export function plainName(name: string): string {
+    const plain = name.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+/, '').slice(0, 64);
+    return plain === '' ? 'agent' : plain;
+}
+
 export type Outcome = 'moved' | 'failed' | 'blocked' | 'waiting' | 'conflict' | 'paused' | 'no-prompt';
 
 /**
@@ -41,6 +50,10 @@ export async function supervise(config: Config, id: string, runId: string): Prom
         return done('no-prompt');
     }
 
+    // the run gets its own token, which only changes this ticket while the run holds it, and the ones it creates.
+    // Everything that runs in the worktree or the repo after the agent gets that token or none, never the dispatcher's
+    const agentToken = kanban.agentToken(id, plainName(runId), plainName(prompt.agent ?? 'agent'),
+        Math.min(MAX_AGENT_MINUTES, Math.ceil((prompt.timeoutMinutes ?? config.timeoutMinutes) + 10)));
     const branch = branchOf(id);
     const worktree = paths(config).worktree(id, runId);
     const log = paths(config).log(id, runId);
@@ -52,6 +65,7 @@ export async function supervise(config: Config, id: string, runId: string): Prom
         KANBAN_WORKTREE: worktree,
         KANBAN_RUN_LOG: log,
     };
+    const runEnv = { ...env, KANBAN_TOKEN: agentToken };
 
     if (config.remote !== undefined) {
         await withLock(paths(config).lock('merge'), () => fetch(config.repo, config.remote!, config.baseBranch));
@@ -59,14 +73,9 @@ export async function supervise(config: Config, id: string, runId: string): Prom
 
     addWorktree(config.repo, worktree, branch, config.baseBranch, config.remote);
 
-    const setup = runHook(config, 'setup', worktree, env);
-    // the agent gets its own token, which only changes this ticket and the ones it creates, never the dispatcher's
-    const agentEnv = () => ({
-        ...env,
-        KANBAN_TOKEN: kanban.agentToken(id, runId, prompt.agent ?? 'agent', Math.ceil((prompt.timeoutMinutes ?? config.timeoutMinutes) + 10)),
-    });
+    const setup = runHook(config, 'setup', worktree, runEnv);
     const result = setup === 0
-        ? await runAgent(config, prompt, render(prompt.text, ticket, board), worktree, log, agentEnv(),
+        ? await runAgent(config, prompt, render(prompt.text, ticket, board), worktree, log, runEnv,
             () => kanban.heartbeat(id))
         : undefined;
 
@@ -79,7 +88,7 @@ export async function supervise(config: Config, id: string, runId: string): Prom
         return done('paused');
     }
 
-    const after = setup === 0 ? runHook(config, 'after', worktree, { ...env, KANBAN_RUN_EXIT: String(result?.code ?? 1) }) : 1;
+    const after = setup === 0 ? runHook(config, 'after', worktree, { ...runEnv, KANBAN_RUN_EXIT: String(result?.code ?? 1) }) : 1;
     commitAll(worktree, `${id}: ${ticket.status} (run ${runId})`);
 
     const why = setup !== 0
@@ -101,7 +110,8 @@ export async function supervise(config: Config, id: string, runId: string): Prom
     }
 
     if (merged?.merged) {
-        runHook(config, 'afterMerge', config.repo, env);
+        // after the commit the agent token is revoked, and the merged code is the agent's: no token at all
+        runHook(config, 'afterMerge', config.repo, { ...env, KANBAN_TOKEN: '' });
     }
 
     removeWorktree(config.repo, worktree);

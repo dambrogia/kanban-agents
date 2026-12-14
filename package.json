@@ -4,6 +4,7 @@
     "description": "Kanban boards worked by agents: the rules, the store, the kanban CLI and the dispatcher",
     "type": "module",
     "workspaces": [
+        "packages/api",
         "packages/core",
         "packages/store",
         "packages/server",

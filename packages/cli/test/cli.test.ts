@@ -117,8 +117,8 @@ describe('cli', { timeout: 30_000 }, () => {
         const file = join(home, 'plan.md');
         fs.writeFileSync(file, '# Plan\n');
 
-        expect(json('ticket', 'attach', 'DEV-1', file)).toMatchObject({ name: 'plan.md', bytes: 7, isText: true });
-        expect(json('ticket', 'attach', 'DEV-1', '-', '--name', 'shots/1.png')).toMatchObject({ name: 'shots/1.png', bytes: 0 });
+        expect(json('ticket', 'attach', 'DEV-1', file)).toMatchObject({ attachment: { name: 'plan.md', bytes: 7, isText: true }, version: 2 });
+        expect(json('ticket', 'attach', 'DEV-1', '-', '--name', 'shots/1.png')).toMatchObject({ attachment: { name: 'shots/1.png', bytes: 0 }, version: 3 });
         expect(run(['ticket', 'attach', 'DEV-1', '-']).code).toBe(1);
         expect(run(['ticket', 'attach', 'DEV-1', file, '--name', '../up.md']).code).toBe(1);
         expect(json('ticket', 'view', 'DEV-1').attachments.map((info: { name: string }) => info.name)).toEqual(['plan.md', 'shots/1.png']);
@@ -130,7 +130,7 @@ describe('cli', { timeout: 30_000 }, () => {
         expect(run(['ticket', 'attachment', 'DEV-1', 'shots/1.png']).code).toBe(0);
         expect(run(['ticket', 'attachment', 'DEV-1', 'nope.md']).code).toBe(3);
 
-        expect(json('ticket', 'detach', 'DEV-1', 'plan.md').map((info: { name: string }) => info.name)).toEqual(['shots/1.png']);
+        expect(json('ticket', 'detach', 'DEV-1', 'plan.md').attachments.map((info: { name: string }) => info.name)).toEqual(['shots/1.png']);
         expect(run(['ticket', 'detach', 'DEV-1', 'plan.md']).code).toBe(3);
     });
 
@@ -363,6 +363,10 @@ describe('cli', { timeout: 30_000 }, () => {
         expect(dropped.err).toContain('DEV-1');
         fs.writeFileSync(file, '{}');
         expect(run(['config', 'apply', file]).code).toBe(4);
+        // a file that isn't JSON, or isn't there, is a config error too
+        fs.writeFileSync(file, '{ not json');
+        expect(run(['config', 'apply', file])).toMatchObject({ code: 4, err: expect.stringContaining(file) });
+        expect(run(['config', 'apply', `${file}.missing`]).code).toBe(4);
         expect(json('config', 'show').version).toBe(2);
     });
 
@@ -412,7 +416,7 @@ describe('cli', { timeout: 30_000 }, () => {
 
         expect(context.json('whoami')).toEqual({ name: 'human', role: 'human', scope: null });
         expect(context.dispatcher('whoami')).toEqual({ name: 'dispatch-test', role: 'dispatcher', scope: null });
-        expect(context.jsonAs(agent.token)('whoami')).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1' } });
+        expect(context.jsonAs(agent.token)('whoami')).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: expect.any(String) } });
 
         // the dispatcher doesn't move tickets, the agent only its own
         const dispatcherMove = run(['ticket', 'move', 'DEV-2', 'in-progress'], { token: server.dispatcher });

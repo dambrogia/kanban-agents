@@ -186,7 +186,7 @@ describe('agent tokens', () => {
 
         expect(await call(tokens.dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-2', run: 'r1', name: 'builder', minutes: 5 }))
             .toMatchObject({ status: 409, body: { error: 'ConflictError', code: 5 } });
-        expect((await call(tokens.agent, 'GET', '/whoami')).body).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1' } });
+        expect((await call(tokens.agent, 'GET', '/whoami')).body).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: expect.any(String) } });
     });
 
     it.each(['commit', 'abort'])('are revoked by %s', async (end) => {
@@ -226,5 +226,112 @@ describe('tokens', () => {
         }
 
         expect(humanTokenId).toBeDefined();
+    });
+});
+
+describe('an agent on a ticket that is not its own', () => {
+    const changes = Object.entries(routes).filter(([, { roles }]) => roles === OWNER_AND_AGENT);
+
+    // the same calls as above, on DEV-2: not the agent's ticket, and not one it created
+    it.each(changes)('%s is refused', async (route, { call: request }) => {
+        const { call, tokens, otherAgentToken, humanTokenId } = await world();
+        const method = route.split(' ')[0]!;
+        const { path, body, bytes } = request({ otherAgentToken, humanTokenId });
+        const other = (value: unknown) => value === undefined
+            ? undefined
+            : JSON.parse(JSON.stringify(value).replaceAll('DEV-2', 'DEV-X').replaceAll('DEV-1', 'DEV-2').replaceAll('DEV-X', 'DEV-1'));
+        const reply = await call(tokens.agent, method, path.replace('DEV-1', 'DEV-2'), other(body), bytes === undefined ? {} : { bytes });
+
+        expect(reply, route).toMatchObject({ status: 403, body: { error: 'ForbiddenError', code: 7 } });
+    });
+});
+
+describe('an agent run', () => {
+    it('can no longer write once its hold is over, even before its token is revoked', async () => {
+        const { started, call, tokens } = await world();
+        expect((await call(tokens.agent, 'PATCH', '/tickets/DEV-1', { title: 'Mine' })).status).toBe(200);
+
+        // the hold ends without the server's commit, so the token stays valid
+        const { SqliteStorage } = await import('@kanban-agents/store');
+        const storage = new SqliteStorage(`${started.dir}/kanban.db`);
+        await storage.transaction(async (tx) => {
+            const ticket = (await tx.ticket('DEV-1'))!;
+            await tx.update({ ...ticket, hold: null, version: ticket.version + 1 }, ticket.version, []);
+        });
+        await storage.close();
+
+        expect((await call(tokens.agent, 'GET', '/whoami')).status).toBe(200);
+        expect(await call(tokens.agent, 'PATCH', '/tickets/DEV-1', { title: 'Late' })).toMatchObject({ status: 403, body: { message: expect.stringContaining('is over') } });
+        // a new hold is a new run, which needs a new token
+        await call(tokens.dispatcher, 'POST', '/dispatch/tickets/DEV-1/hold', { by: 'run-2' });
+        expect((await call(tokens.agent, 'PATCH', '/tickets/DEV-1', { title: 'Late' })).status).toBe(403);
+    });
+
+    it('keeps its token when the commit fails, and the ticket stays held', async () => {
+        const { call, tokens } = await world();
+        await call(tokens.agent, 'POST', '/tickets/DEV-1/move', { to: 'in-progress' });
+        await call(tokens.human, 'POST', '/tickets/DEV-1/block', { ticket: 'DEV-2' });
+
+        expect(await call(tokens.dispatcher, 'POST', '/dispatch/tickets/DEV-1/commit', {})).toMatchObject({ status: 422, body: { code: 2 } });
+        expect((await call(tokens.agent, 'GET', '/whoami')).status).toBe(200);
+        expect((await call(tokens.human, 'GET', '/tickets/DEV-1')).body.hold).toMatchObject({ by: 'run-1' });
+        // abort then ends it, token and all
+        expect((await call(tokens.dispatcher, 'POST', '/dispatch/tickets/DEV-1/abort', { reason: 'blocked' })).status).toBe(200);
+        expect((await call(tokens.agent, 'GET', '/whoami')).status).toBe(401);
+    });
+
+    it('can not change a ticket it created while another run holds it', async () => {
+        const { call, tokens } = await world();
+        const created = (await call(tokens.agent, 'POST', '/tickets', { board: 'DEV', title: 'Follow-up', priority: 1, status: 'ready' })).body;
+        expect((await call(tokens.agent, 'PATCH', `/tickets/${created.id}`, { title: 'Mine' })).status).toBe(200);
+
+        expect((await call(tokens.dispatcher, 'POST', '/dispatch/pop', { boards: ['DEV'] })).body.id).toBe(created.id);
+        await call(tokens.dispatcher, 'POST', `/dispatch/tickets/${created.id}/hold`, { by: 'run-3' });
+
+        expect((await call(tokens.agent, 'PATCH', `/tickets/${created.id}`, { title: 'Again' })).status).toBe(403);
+        expect((await call(tokens.agent, 'POST', `/tickets/${created.id}/move`, { to: 'cancelled' })).status).toBe(403);
+    });
+
+    it('goes by the token, not its name: a new token with the same name owns nothing', async () => {
+        const { call, tokens } = await world();
+        const created = (await call(tokens.agent, 'POST', '/tickets', { board: 'DEV', title: 'Follow-up', priority: 3 })).body;
+        await call(tokens.dispatcher, 'POST', '/dispatch/tickets/DEV-1/commit', {});
+        await call(tokens.dispatcher, 'POST', '/dispatch/tickets/DEV-1/hold', { by: 'run-1' });
+
+        const again = (await call(tokens.dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r1', name: 'builder', minutes: 30 })).body;
+        expect(again.name).toBe('builder (DEV-1 r1)');
+        expect((await call(again.token, 'PATCH', `/tickets/${created.id}`, { title: 'Not mine' })).status).toBe(403);
+        expect((await call(again.token, 'PATCH', '/tickets/DEV-1', { title: 'Mine' })).status).toBe(200);
+    });
+
+    it.each([
+        ['a name with a parenthesis', { name: 'builder)', run: 'r1' }],
+        ['a run with a space', { name: 'builder', run: 'r 1' }],
+        ['more than a day', { name: 'builder', run: 'r1', minutes: 1441 }],
+    ])('gets no token for %s', async (_, fields) => {
+        const { call, tokens } = await world();
+
+        expect(await call(tokens.dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', minutes: 30, ...fields }))
+            .toMatchObject({ status: 400, body: { code: 1 } });
+    });
+});
+
+describe('another dispatcher', () => {
+    it("can't end, extend or take tokens for a run it doesn't hold, while the owner can", async () => {
+        const { call, tokens, otherAgentToken } = await world();
+        const other = (await call(tokens.human, 'POST', '/admin/tokens', { name: 'dispatch-ops', role: 'dispatcher' })).body.token as string;
+
+        for (const [path, body] of [
+            ['/dispatch/tickets/DEV-1/commit', {}],
+            ['/dispatch/tickets/DEV-1/abort', { reason: 'mine now' }],
+            ['/dispatch/tickets/DEV-1/heartbeat', {}],
+            ['/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r5', name: 'builder', minutes: 5 }],
+        ] as const) {
+            expect(await call(other, 'POST', path, body), path).toMatchObject({ status: 403, body: { code: 7 } });
+        }
+
+        expect(await call(other, 'DELETE', `/dispatch/agent-tokens/${otherAgentToken}`)).toMatchObject({ status: 403, body: { code: 7 } });
+        expect((await call(tokens.human, 'POST', '/dispatch/tickets/DEV-1/heartbeat', {})).status).toBe(200);
+        expect((await call(tokens.human, 'POST', '/dispatch/tickets/DEV-1/commit', {})).status).toBe(200);
     });
 });

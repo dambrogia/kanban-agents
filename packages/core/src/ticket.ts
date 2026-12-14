@@ -52,7 +52,8 @@ export const ticketSchema = z.strictObject({
     waitUntil: date.nullable(),
     blockedBy: z.array(blocker),
     /** Someone runs work on the ticket that isn't finished yet, such as a dispatcher merging it. Moves wait for them. */
-    hold: z.strictObject({ by: text, at: date }).nullable(),
+    /** token is the ID of the dispatcher's token that holds it, so only that dispatcher ends the run. */
+    hold: z.strictObject({ by: text, at: date, token: z.string().optional() }).nullable(),
     /** The move made while held. Applied by commit, discarded by abort. */
     pendingMove: pendingMove.nullable(),
     /** How many times the ticket entered each status. */
@@ -63,6 +64,8 @@ export const ticketSchema = z.strictObject({
     version: z.int().positive(),
     /** Who created it. */
     createdBy: z.string().nullable(),
+    /** The ID of the token that created it. An agent may change the tickets its own token created. */
+    createdByToken: z.string().nullable(),
     createdAt: date,
     updatedAt: date,
     /** Set once a finished ticket is archived. It can't change after that. */

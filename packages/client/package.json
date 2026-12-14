@@ -31,5 +31,7 @@
         "url": "git+https://github.com/dambrogia/kanban-agents.git",
         "directory": "packages/client"
     },
-    "dependencies": {}
+    "dependencies": {
+        "@kanban-agents/api": "*"
+    }
 }

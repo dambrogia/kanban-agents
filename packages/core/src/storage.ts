@@ -40,8 +40,8 @@ export type AttachmentInfo = {
 /** Who calls: the owner, a dispatcher, or an agent in one run. */
 export type Role = 'human' | 'dispatcher' | 'agent';
 
-/** An agent token works on one ticket, in one run. */
-export type TokenScope = { ticket: string; run: string };
+/** An agent token works on one ticket, in one run: the hold that started at holdAt. */
+export type TokenScope = { ticket: string; run: string; holdAt: string };
 
 /** A token without its secret, which only exists as a hash. */
 export type TokenRecord = {
@@ -63,6 +63,9 @@ export interface TokenStore {
     insert(token: TokenRecord, secretHash: string): Promise<void>;
     /** Revoked and expired ones too: the caller decides. */
     bySecret(secretHash: string): Promise<TokenRecord | undefined>;
+    byId(id: string): Promise<TokenRecord | undefined>;
+    /** Deletes agent tokens that were revoked or expired before this time. Returns how many. */
+    prune(before: string): Promise<number>;
     /** Newest first. */
     list(): Promise<TokenRecord[]>;
     /** Returns false if there was no such token that wasn't revoked yet. */
