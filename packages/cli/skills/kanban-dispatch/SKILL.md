@@ -14,25 +14,24 @@ The board decides which ticket is next and where it can go. It doesn't know whic
 1. Take it. `null` means there is nothing to do, or enough is running already.
 
    ```sh
-   kanban board pop DEV --max-taken=<limit>
+   kanban dispatch pop DEV --max-taken=<limit>
    ```
 
-   Use the boards and the limit you were given for how many tickets may run at once, for example `kanban board pop DEV OPS --max-taken=2`. Several boards are one queue. Several dispatchers can run at the same time: together they never go over it, as long as every ticket you start stays taken (step 2).
+   Use the boards and the limit you were given for how many tickets may run at once, for example `kanban dispatch pop DEV OPS --max-taken=2`. Several boards are one queue. Several dispatchers can run at the same time: together they never go over it, as long as every ticket you start stays taken (step 2).
 
-2. Look at its `status`. Does the work happen there, or does it have to move first?
+2. Hold it for the run, say who works on it, and get the agent a token of its own. Your dispatcher token can't move tickets: only the agent's can, and only this one.
 
-   - **It happens there**, for example after a failed review: hand it out as it is.
-   - **It has to move first**, for example from `ready`: choose from the `edges` in `kanban ticket status DEV-12`, then move it **with `--take`**. Without it, the ticket goes back in the queue and is handed out twice.
+   ```sh
+   kanban dispatch hold DEV-12 --by <run>
+   kanban dispatch assign DEV-12 <agent>
+   kanban dispatch agent-token DEV-12 --run <run> --name <agent> --minutes <how long the run may take>
+   ```
 
-     ```sh
-     kanban ticket move DEV-12 in-progress --take --assign=<agent>
-     ```
+3. Start the agent with the ticket ID and `KANBAN_TOKEN` set to that token, never yours. The agent moves the ticket. While you hold it, the move is only recorded.
 
-3. Give the agent the ticket ID, and say whether it or you will move the ticket afterwards.
+4. When the agent is done, apply its move with `kanban dispatch commit DEV-12`, or discard it with `kanban dispatch abort DEV-12 --reason "…"`. Both end the agent's token.
 
-When the work is done, the ticket is moved without `--take`. That puts it back in the queue for the next stage.
-
-If you can't hand out a ticket that you took, give it back with `kanban ticket release DEV-12`.
+If you can't hand out a ticket that you took, give it back with `kanban dispatch release DEV-12`.
 
 ### When the board is full
 
@@ -51,7 +50,7 @@ The CLI prevents this: a ticket can start despite the limit while started work i
 
 The board can still get stuck when the blocker isn't a ticket, because the CLI can't do anything about those. If `pop` keeps returning `null` while `wip` is at the limit, run `kanban board blocked DEV`:
 
-- **A blocker without a `ticket`:** someone has to sort out what its `reason` says. Chase it, then run `kanban ticket unblock`.
+- **A blocker without a `ticket`:** a person has to sort out what its `reason` says. Tell the owner: only they can unblock it.
 - **A blocker with a `ticket`:** look at that ticket with `kanban ticket status`. It may be taken by an agent that died, or be blocked itself.
 
 Don't unblock or drop tickets just to get below the limit.
@@ -70,14 +69,14 @@ kanban board stale DEV
 
 | `takenAt` | What it means | What to do |
 |---|---|---|
-| set | The agent probably died | Check that it is really gone, then `kanban ticket release DEV-12 --author <you>` |
+| set | The agent probably died | Check that it is really gone, then `kanban dispatch release DEV-12` |
 | `null` | Nobody picked it up | Hand it out, or find out what it is waiting for |
 
 ```sh
 kanban board blocked DEV
 ```
 
-- If `ticket` is missing, it waits on something else, described in `reason`. Chase that, and unblock the ticket when it is sorted out.
+- If `ticket` is missing, it waits on a person, described in `reason`. Only the owner can unblock it.
 - When a blocking ticket is finished, the block ends by itself. Before you hand out the ticket that was blocked, look at `blockedBy` in `kanban ticket status`. If the blocker was dropped instead of done, check that the ticket still makes sense.
 
 If `looping` is true on a ticket, including one you just got from `pop`, it is going in circles. Don't hand it out again: get a person to look at it. If you already took it, leave it taken until they decide, or `pop` gives it to you again.

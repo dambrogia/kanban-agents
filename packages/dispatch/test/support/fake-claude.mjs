@@ -19,6 +19,9 @@ for (const line of prompt.split('\n').filter((line) => line.startsWith('DO: ')))
         kanban('ticket', 'block', ticket, `--by=${args[0]}`, `--reason=${args.slice(1).join(' ')}`);
     } else if (action === 'delay') {
         kanban('ticket', 'edit', ticket, `--delay-minutes=${args[0]}`);
+    } else if (action === 'env') {
+        const { KANBAN_URL = null, KANBAN_TOKEN = null, KANBAN_CONFIG = null } = process.env;
+        fs.writeFileSync(args[0], JSON.stringify({ KANBAN_URL, KANBAN_TOKEN, KANBAN_CONFIG }));
     } else if (action === 'sleep') {
         await new Promise((done) => setTimeout(done, Number(args[0])));
     } else if (action === 'print') {

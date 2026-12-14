@@ -1,50 +1,95 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
-import { tempKanban } from './support/kanban.js';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { KanbanClient } from '@kanban-agents/client';
+import { spawnTestServer } from '@kanban-agents/server/testing';
 
 const bin = fileURLToPath(new URL('../dist/bin/console.js', import.meta.url));
 
-/** Runs the built CLI from a folder below the config file. kanban works on the same database directly. */
-function setup() {
-    const { kanban, configFile, dir } = tempKanban();
-    const cwd = join(dir, 'some/folder');
-    fs.mkdirSync(cwd, { recursive: true });
+/** A fresh copy of the example config, as JSON to change. */
+const exampleConfig = () => JSON.parse(fs.readFileSync(new URL('../../core/example.config.json', import.meta.url), 'utf8'));
 
-    const { KANBAN_CONFIG, KANBAN_DATABASE, ...env } = process.env;
-    const run = (args: string[], options: { input?: string; env?: NodeJS.ProcessEnv; cwd?: string } = {}) => {
+type Run = { input?: string; token?: string | undefined; env?: Record<string, string | undefined> };
+
+/**
+ * A server in its own process with the example config after change(), and the built CLI to call it. The CLI gets
+ * only HOME, KANBAN_URL and KANBAN_TOKEN, with a HOME of its own, so a real client.json is never read.
+ */
+async function setup(change: (config: ReturnType<typeof exampleConfig>) => void = () => {}) {
+    const config = exampleConfig();
+    change(config);
+    const server = await spawnTestServer(config);
+    onTestFinished(() => server.close());
+
+    const home = fs.mkdtempSync(join(tmpdir(), 'kanban-cli-'));
+    onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
+
+    const run = (args: string[], options: Run = {}) => {
+        const { input = '', env = {} } = options;
+        // token: undefined leaves KANBAN_TOKEN out
+        const token = 'token' in options ? options.token : server.human;
+        const merged = { HOME: home, KANBAN_URL: server.url, KANBAN_TOKEN: token, ...env };
         const result = spawnSync(process.execPath, [bin, ...args], {
-            cwd: options.cwd ?? cwd, encoding: 'utf8', env: { ...env, ...options.env }, input: options.input ?? '',
+            cwd: home,
+            encoding: 'utf8',
+            input,
+            env: Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== undefined)) as NodeJS.ProcessEnv,
         });
         return { code: result.status, out: result.stdout, err: result.stderr };
     };
-    const json = (...args: string[]) => {
-        const result = run(args);
+    const jsonAs = (token: string) => (...args: string[]) => {
+        const result = run(args, { token });
         expect(result).toMatchObject({ code: 0, err: '' });
         return JSON.parse(result.out);
     };
 
-    return { kanban, configFile, dir, run, json };
+    return {
+        server,
+        home,
+        run,
+        /** As the owner. */
+        json: jsonAs(server.human),
+        /** As the dispatcher. */
+        dispatcher: jsonAs(server.dispatcher),
+        jsonAs,
+        /** The owner, through the API, for setting things up. */
+        api: new KanbanClient({ url: server.url, token: server.human }),
+        /** Makes a ticket look this many days older, as the server can't be given a fake clock. */
+        backdate: (id: string, days: number) => {
+            const db = new DatabaseSync(join(server.dir, 'kanban.db'));
+            const at = new Date(Date.now() - days * 24 * 3_600_000).toISOString();
+            db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(at, id);
+            db.close();
+        },
+    };
 }
 
-describe('cli', () => {
-    it('takes a ticket from new to done', () => {
-        const { run, json } = setup();
+/** Pops a ticket and holds it as the dispatcher, and gets a token for its agent. */
+function agentFor(context: Awaited<ReturnType<typeof setup>>, id: string, name = 'builder') {
+    context.dispatcher('dispatch', 'hold', id, '--by', 'run-1');
+    return context.dispatcher('dispatch', 'agent-token', id, '--run', 'r1', '--name', name, '--minutes', '30');
+}
+
+describe('cli', { timeout: 30_000 }, () => {
+    it('takes a ticket from new to done', async () => {
+        const context = await setup();
+        const { run, json, dispatcher } = context;
         const created = run(
-            ['ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready', '--tag', 'size:light, area:ui', '--file', '-', '--author', 'pm'],
+            ['ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready', '--tag', 'size:light, area:ui', '--file', '-'],
             { input: '# Login\n' }
         );
-        expect(JSON.parse(created.out)).toMatchObject({ id: 'DEV-1', status: 'ready', tags: { size: 'light', area: 'ui' }, createdBy: 'pm', version: 1 });
+        expect(JSON.parse(created.out)).toMatchObject({ id: 'DEV-1', status: 'ready', tags: { size: 'light', area: 'ui' }, createdBy: 'human', version: 1 });
         expect(JSON.parse(created.out)).not.toHaveProperty('content');
 
         expect(json('board', 'peek', 'DEV')).toMatchObject([{ id: 'DEV-1', takenAt: null }]);
-        const popped = json('board', 'pop', 'development');
+        const popped = dispatcher('dispatch', 'pop', 'development');
         expect(popped).toMatchObject({ id: 'DEV-1', blocked: false, column: 'todo', archived: false });
-        expect(popped).not.toHaveProperty('path');
-        expect(json('board', 'pop', 'DEV')).toBeNull();
-        expect(json('board', 'pop', 'DEV', '--max-taken=1')).toBeNull();
+        expect(dispatcher('dispatch', 'pop', 'DEV')).toBeNull();
+        expect(dispatcher('dispatch', 'pop', 'DEV', '--max-taken=1')).toBeNull();
 
         expect(json('ticket', 'status', 'DEV-1')).toMatchObject({
             current: 'ready', visits: 1, blocked: false, blockedBy: [],
@@ -53,20 +98,23 @@ describe('cli', () => {
         expect(json('ticket', 'move', 'DEV-1', 'in-progress', '--assign=builder', '--take')).toMatchObject({
             assignees: ['builder'], takenAt: expect.any(String),
         });
-        expect(json('board', 'pop', 'DEV')).toBeNull();
-        json('ticket', 'comment', 'DEV-1', 'halfway', '--author', 'builder');
-        json('ticket', 'move', 'DEV-1', 'in-review', '--comment', 'ready', '--author', 'builder');
+        expect(dispatcher('dispatch', 'pop', 'DEV')).toBeNull();
+        json('ticket', 'comment', 'DEV-1', 'halfway');
+        json('ticket', 'move', 'DEV-1', 'in-review', '--comment', 'ready');
         json('ticket', 'move', 'DEV-1', 'done');
 
-        expect(json('ticket', 'view', 'DEV-1').log.map((entry: { type: string }) => entry.type))
-            .toEqual(['create', 'take', 'move', 'comment', 'move', 'move']);
+        const view = json('ticket', 'view', 'DEV-1');
+        expect(view.log.map((entry: { type: string }) => entry.type)).toEqual(['create', 'take', 'move', 'comment', 'move', 'move']);
+        // the author is the token's name
+        expect(view.log.map((entry: { author?: string }) => entry.author)).toEqual(['human', 'dispatch-test', 'human', 'human', 'human', 'human']);
         expect(run(['ticket', 'view', 'DEV-1', '--content']).out).toBe('# Login\n');
+        expect(run(['ticket', 'comment', 'DEV-1', 'x', '--author', 'pm']).code).toBe(1);
     });
 
-    it('attaches, prints, saves and detaches files', () => {
-        const { dir, run, json } = setup();
+    it('attaches, prints, saves and detaches files', async () => {
+        const { home, run, json } = await setup();
         json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1');
-        const file = join(dir, 'plan.md');
+        const file = join(home, 'plan.md');
         fs.writeFileSync(file, '# Plan\n');
 
         expect(json('ticket', 'attach', 'DEV-1', file)).toMatchObject({ name: 'plan.md', bytes: 7, isText: true });
@@ -76,9 +124,10 @@ describe('cli', () => {
         expect(json('ticket', 'view', 'DEV-1').attachments.map((info: { name: string }) => info.name)).toEqual(['plan.md', 'shots/1.png']);
 
         expect(run(['ticket', 'attachment', 'DEV-1', 'plan.md'])).toEqual({ code: 0, out: '# Plan\n', err: '' });
-        const out = join(dir, 'out/plan.md');
+        const out = join(home, 'out/plan.md');
         expect(run(['ticket', 'attachment', 'DEV-1', 'plan.md', '--out', out]).code).toBe(0);
         expect(fs.readFileSync(out, 'utf8')).toBe('# Plan\n');
+        expect(run(['ticket', 'attachment', 'DEV-1', 'shots/1.png']).code).toBe(0);
         expect(run(['ticket', 'attachment', 'DEV-1', 'nope.md']).code).toBe(3);
 
         expect(json('ticket', 'detach', 'DEV-1', 'plan.md').map((info: { name: string }) => info.name)).toEqual(['shots/1.png']);
@@ -86,20 +135,20 @@ describe('cli', () => {
     });
 
     it('edits only what it is given, and clears lists with an empty value', async () => {
-        const { kanban, json, run } = setup();
-        await kanban.createTicket('DEV', { title: 'a', priority: 1, tags: { area: 'ui' }, assignees: ['pm'], content: 'body' });
+        const { api, json, run } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, tags: { area: 'ui' }, assignees: ['pm'], content: 'body' });
 
         expect(json('ticket', 'edit', 'DEV-1', '--title', 'b')).toMatchObject({
             title: 'b', priority: 1, tags: { area: 'ui' }, assignees: ['pm'],
         });
         expect(json('ticket', 'edit', 'DEV-1', '--assign=')).toMatchObject({ title: 'b', assignees: [] });
-        expect((await kanban.ticket('DEV-1')).ticket.content).toBe('body');
+        expect(await api.content('DEV-1')).toBe('body');
         expect(run(['ticket', 'edit', 'DEV-1', '--tags=x']).code).toBe(1);
         expect(run(['ticket', 'edit', 'DEV-1', '--keywords=x']).code).toBe(1);
     });
 
-    it('adds and removes tags one at a time', () => {
-        const { run, json } = setup();
+    it('adds and removes tags one at a time', async () => {
+        const { run, json } = await setup();
         json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--tag', 'project:dga', '--tag=env:prod');
 
         expect(json('ticket', 'tag', 'add', 'DEV-1', '--tag', 'needs', '--value', 'human').tags)
@@ -130,9 +179,9 @@ describe('cli', () => {
     });
 
     it('searches the words of tickets, best match first', async () => {
-        const { kanban, run, json } = setup();
-        await kanban.createTicket('DEV', { title: 'Login fails', priority: 1, content: 'Times out on single sign on.' });
-        await kanban.createTicket('DEV', { title: 'Billing', priority: 1, content: 'No login after the billing change.' });
+        const { api, run, json, backdate } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'Login fails', priority: 1, content: 'Times out on single sign on.' });
+        await api.createTicket({ board: 'DEV', title: 'Billing', priority: 1, content: 'No login after the billing change.' });
         json('ticket', 'new', 'DEV', '--title', 'Old login', '--priority', '1', '--status', 'ready');
         json('ticket', 'move', 'DEV-3', 'cancelled');
 
@@ -149,7 +198,8 @@ describe('cli', () => {
         expect(json('search', 'login', '-n', '1')).toMatchObject({ total: 3, hits: [expect.anything()] });
         expect(json('search', 'login', '--board=DEV').total).toBe(3);
 
-        await kanban.archive(undefined, 0);
+        backdate('DEV-3', 2);
+        expect(json('board', 'archive', '--days=1')).toMatchObject([{ id: 'DEV-3' }]);
         expect(ids('old')).toEqual(['DEV-3']);
         expect(ids('old', '--no-archived')).toEqual([]);
 
@@ -160,10 +210,10 @@ describe('cli', () => {
     });
 
     it('shows only the tickets with all of the given tags', async () => {
-        const { kanban, json } = setup();
-        await kanban.createTicket('DEV', { title: 'a', priority: 1, tags: { project: 'dga', env: 'prod' } });
-        await kanban.createTicket('DEV', { title: 'b', priority: 1, tags: { project: 'dga' } });
-        await kanban.createTicket('DEV', { title: 'c', priority: 1, tags: { project: 'gs' } });
+        const { api, json } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, tags: { project: 'dga', env: 'prod' } });
+        await api.createTicket({ board: 'DEV', title: 'b', priority: 1, tags: { project: 'dga' } });
+        await api.createTicket({ board: 'DEV', title: 'c', priority: 1, tags: { project: 'gs' } });
 
         const ids = (...tags: string[]) => json('board', 'view', 'DEV', ...tags)
             .flatMap((column: { tickets: { id: string }[] }) => column.tickets.map((ticket) => ticket.id));
@@ -176,15 +226,15 @@ describe('cli', () => {
     });
 
     it('draws the board', async () => {
-        const { kanban, run, json } = setup();
-        await kanban.createTicket('DEV', { title: 'A title that is | far too long', priority: 1 });
-        await kanban.createTicket('DEV', { title: 'b', priority: 2 });
-        await kanban.createTicket('DEV', { title: 'c', priority: 3 });
-        await kanban.createTicket('DEV', { title: 'd', priority: 4, status: 'ready' });
-        await kanban.pop(['DEV'], { statuses: ['backlog'] });
-        await kanban.pop(['DEV'], { statuses: ['backlog'] });
-        await kanban.release('DEV-1');
-        await kanban.move('DEV-4', 'in-progress');
+        const { api, run, json, dispatcher } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'A title that is | far too long', priority: 1 });
+        await api.createTicket({ board: 'DEV', title: 'b', priority: 2 });
+        await api.createTicket({ board: 'DEV', title: 'c', priority: 3 });
+        await api.createTicket({ board: 'DEV', title: 'd', priority: 4, status: 'ready' });
+        dispatcher('dispatch', 'pop', 'DEV', '--status', 'backlog');
+        dispatcher('dispatch', 'pop', 'DEV', '--status', 'backlog');
+        dispatcher('dispatch', 'release', 'DEV-1');
+        json('ticket', 'move', 'DEV-4', 'in-progress');
 
         expect(run(['board', 'view', 'DEV', '--rows', '2', '--table']).out).toBe([
             '| To Do                                  | Active                | Review | Complete |',
@@ -196,15 +246,15 @@ describe('cli', () => {
             'Work in progress: 1 of 3',
             '',
         ].join('\n'));
-        expect(json('board', 'view', 'DEV', '--rows', '2')[0]).toMatchObject({
-            id: 'todo', total: 3, tickets: [{ id: 'DEV-1' }, { id: 'DEV-2' }],
+        expect(json('board', 'view', 'DEV', '--rows', '2')[0]).toEqual({
+            id: 'todo', label: 'To Do', total: 3, tickets: [expect.objectContaining({ id: 'DEV-1' }), expect.objectContaining({ id: 'DEV-2' })],
         });
     });
 
     it('shows blocked tickets with all their blockers', async () => {
-        const { kanban, run, json } = setup();
+        const { api, run, json } = await setup();
         for (const priority of [1, 2, 3]) {
-            await kanban.createTicket('DEV', { title: 'a', priority });
+            await api.createTicket({ board: 'DEV', title: 'a', priority });
         }
         json('ticket', 'block', 'DEV-1', '--by=DEV-2', '--reason=Needs the API');
         json('ticket', 'block', 'DEV-1', '--by=DEV-3');
@@ -228,8 +278,8 @@ describe('cli', () => {
         expect(json('board', 'blocked', 'DEV')).toMatchObject([{ id: 'DEV-1', blockedBy: [{ ticket: 'DEV-3' }] }]);
     });
 
-    it('lists boards and statuses, and runs the housekeeping', () => {
-        const { json, run } = setup();
+    it('lists boards and statuses, and runs the housekeeping', async () => {
+        const { json, run } = await setup();
 
         expect(json('board', 'list')).toEqual([
             { id: 'development', prefix: 'DEV', label: 'Development', wip: 0, wipLimit: 3, workflow: null },
@@ -241,25 +291,28 @@ describe('cli', () => {
         expect(json('board', 'stale', 'DEV')).toEqual([]);
         expect(json('board', 'archive', '--days=30')).toEqual([]);
         expect(run(['board', 'repair', 'DEV']).code).toBe(1);
+        expect(run(['board', 'pop', 'DEV']).code).toBe(1);
     });
 
     it('archives finished tickets, which stay readable but not writable', async () => {
-        const { kanban, json, run } = setup();
+        const { json, run, backdate } = await setup();
         json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1');
         json('ticket', 'move', 'DEV-1', 'cancelled');
 
         expect(json('board', 'archive', 'DEV', '--days=1')).toEqual([]);
-        // --days is 1 or more, and the ticket only just finished
-        expect((await kanban.archive(undefined, 0)).map((ticket) => ticket.id)).toEqual(['DEV-1']);
+        backdate('DEV-1', 2);
+        expect(json('board', 'archive', 'DEV', '--days=1')).toMatchObject([{ id: 'DEV-1', archivedAt: expect.any(String) }]);
         expect(json('board', 'archive', '--days=1')).toEqual([]);
         expect(json('ticket', 'view', 'DEV-1')).toMatchObject({ archived: true, edges: {} });
-        expect(run(['ticket', 'comment', 'DEV-1', 'x', '--author', 'pm']).err).toContain('is archived');
+        const comment = run(['ticket', 'comment', 'DEV-1', 'x']);
+        expect(comment.code).toBe(1);
+        expect(comment.err).toContain('is archived');
         expect(json('board', 'view', 'DEV')[3].total).toBe(0);
     });
 
     it('delays tickets, and reports the activity and health of the board', async () => {
-        const { kanban, run, json } = setup();
-        await kanban.createTicket('DEV', { title: 'a', priority: 1, status: 'ready' });
+        const { api, run, json, dispatcher } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, status: 'ready' });
 
         expect(json('ticket', 'move', 'DEV-1', 'in-progress', '--delay-minutes=15')).toMatchObject({
             waitUntil: expect.any(String), looping: false,
@@ -269,80 +322,160 @@ describe('cli', () => {
         expect(run(['board', 'view', 'DEV', '--table']).out).toContain('DEV-1 a (in-progress, delayed)');
 
         json('ticket', 'edit', 'DEV-1', '--delay-minutes=0');
-        json('board', 'pop', 'DEV');
+        dispatcher('dispatch', 'pop', 'DEV');
         expect(json('board', 'activity', 'DEV', '-n', '1', '--minutes=5')).toMatchObject([{ ticket: 'DEV-1', type: 'take', pulled: true }]);
 
-        json('ticket', 'release', 'DEV-1');
+        dispatcher('dispatch', 'release', 'DEV-1');
         json('ticket', 'block', 'DEV-1', '--reason=x');
         const unhealthy = run(['board', 'health', 'DEV']);
         expect(unhealthy.code).toBe(6);
         expect(JSON.parse(unhealthy.out)).toMatchObject({ healthy: false, problems: [expect.stringContaining('stuck')] });
+
+        dispatcher('dispatch', 'delay', 'DEV-1', '10');
+        expect(json('ticket', 'view', 'DEV-1').waitUntil).toEqual(expect.any(String));
     });
 
-    it('runs boards from a shared workflow, and lists which one', () => {
-        const { configFile, json } = setup();
-        const value = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    it('applies a config, and runs boards from a shared workflow', async () => {
+        const { home, json, run } = await setup();
+        json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+
+        const value = exampleConfig();
         const { columns, wipLimit, ...development } = value.boards.development;
         value.workflows = { delivery: { wipLimit, columns } };
         value.boards = { development: { ...development, workflow: 'delivery' }, shop: { label: 'Shop', prefix: 'SHOP', workflow: 'delivery' } };
-        fs.writeFileSync(configFile, JSON.stringify(value));
+        const other = { ...value.boards.development, prefix: 'OTH' };
+        const file = join(home, 'kanban.config.json');
+        fs.writeFileSync(file, JSON.stringify(value));
 
+        expect(json('config', 'apply', file)).toMatchObject({ version: 2, appliedBy: 'human' });
+        expect(json('config', 'show')).toMatchObject({ version: 2, config: { workflows: { delivery: { wipLimit: 3 } } } });
         expect(json('board', 'list')).toMatchObject([
             { id: 'development', workflow: 'delivery', wipLimit: 3 },
             { id: 'shop', prefix: 'SHOP', workflow: 'delivery', wipLimit: 3 },
         ]);
         json('ticket', 'new', 'SHOP', '--title', 'a', '--priority', '1', '--status', 'ready');
         expect(json('ticket', 'move', 'SHOP-1', 'in-progress')).toMatchObject({ status: 'in-progress', column: 'active' });
+
+        // dropping a board that has a ticket is refused, and so is a config that isn't valid
+        fs.writeFileSync(file, JSON.stringify({ ...value, boards: { shop: value.boards.shop, other } }));
+        const dropped = run(['config', 'apply', file]);
+        expect(dropped.code).toBe(4);
+        expect(dropped.err).toContain('DEV-1');
+        fs.writeFileSync(file, '{}');
+        expect(run(['config', 'apply', file]).code).toBe(4);
+        expect(json('config', 'show').version).toBe(2);
     });
 
     it('peeks and pops across several boards', async () => {
-        const { kanban, configFile, json } = setup();
-        const value = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-        value.boards.ops = { ...value.boards.development, id: 'ops', prefix: 'OPS' };
-        fs.writeFileSync(configFile, JSON.stringify(value));
-        await kanban.createTicket('DEV', { title: 'a', priority: 2 });
+        const { api, json, dispatcher } = await setup((value) => {
+            value.boards.ops = { ...value.boards.development, id: 'ops', prefix: 'OPS' };
+        });
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 2 });
         json('ticket', 'new', 'OPS', '--title', 'digest', '--priority', '1');
 
         expect(json('board', 'peek', 'DEV', 'ops', '-n', '5').map(({ id }: { id: string }) => id)).toEqual(['OPS-1', 'DEV-1']);
-        expect(json('board', 'pop', 'DEV', 'OPS', '--max-taken=1')).toMatchObject({ id: 'OPS-1' });
-        expect(json('board', 'pop', 'DEV', 'OPS', '--max-taken=1')).toBeNull();
-        expect(json('board', 'pop', 'DEV', '--max-taken=1')).toMatchObject({ id: 'DEV-1' });
+        expect(dispatcher('dispatch', 'pop', 'DEV', 'OPS', '--max-taken=1')).toMatchObject({ id: 'OPS-1' });
+        expect(dispatcher('dispatch', 'pop', 'DEV', 'OPS', '--max-taken=1')).toBeNull();
+        expect(dispatcher('dispatch', 'pop', 'DEV', '--max-taken=1')).toMatchObject({ id: 'DEV-1' });
     });
 
-    it('holds, commits and aborts', async () => {
-        const { kanban, run, json } = setup();
-        await kanban.createTicket('DEV', { title: 'a', priority: 1, status: 'ready' });
-        json('board', 'pop', 'DEV');
-        json('ticket', 'hold', 'DEV-1', '--by', 'run-1');
+    it('holds, commits and aborts as the dispatcher', async () => {
+        const { api, run, json, dispatcher, server } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, status: 'ready' });
+        dispatcher('dispatch', 'pop', 'DEV');
+        dispatcher('dispatch', 'hold', 'DEV-1', '--by', 'run-1');
 
         expect(json('ticket', 'move', 'DEV-1', 'in-progress')).toMatchObject({ status: 'ready', pendingMove: { to: 'in-progress' } });
         expect(json('ticket', 'status', 'DEV-1')).toMatchObject({ current: 'ready', hold: { by: 'run-1' }, pendingMove: { to: 'in-progress' } });
-        json('ticket', 'heartbeat', 'DEV-1', '--author', 'run-1');
-        expect(json('ticket', 'commit', 'DEV-1')).toMatchObject({ status: 'in-progress', hold: null });
+        dispatcher('dispatch', 'heartbeat', 'DEV-1');
+        expect(dispatcher('dispatch', 'commit', 'DEV-1')).toMatchObject({ status: 'in-progress', hold: null });
 
-        json('board', 'pop', 'DEV');
-        json('ticket', 'hold', 'DEV-1', '--by', 'run-2');
-        expect(run(['ticket', 'hold', 'DEV-1', '--by', 'run-3']).code).toBe(5);
-        expect(run(['ticket', 'release', 'DEV-1']).code).toBe(5);
-        expect(json('ticket', 'abort', 'DEV-1', '--reason', 'tests failed')).toMatchObject({ status: 'in-progress', takenAt: null, hold: null });
-        expect(run(['ticket', 'commit', 'DEV-1']).code).toBe(5);
+        dispatcher('dispatch', 'pop', 'DEV');
+        dispatcher('dispatch', 'hold', 'DEV-1', '--by', 'run-2');
+        const as = (...args: string[]) => run(args, { token: server.dispatcher }).code;
+        expect(as('dispatch', 'hold', 'DEV-1', '--by', 'run-3')).toBe(5);
+        expect(as('dispatch', 'release', 'DEV-1')).toBe(5);
+        expect(dispatcher('dispatch', 'abort', 'DEV-1', '--reason', 'tests failed')).toMatchObject({ status: 'in-progress', takenAt: null, hold: null });
+        expect(as('dispatch', 'commit', 'DEV-1')).toBe(5);
+        expect(dispatcher('dispatch', 'assign', 'DEV-1', 'reviewer,qa').assignees).toEqual(['reviewer', 'qa']);
+        expect(dispatcher('dispatch', 'block', 'DEV-1', '--reason', 'Owner: the key').blocked).toBe(true);
+    });
+
+    it('lets each role do only its own work', async () => {
+        const context = await setup();
+        const { api, run, server } = context;
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, status: 'ready' });
+        await api.createTicket({ board: 'DEV', title: 'b', priority: 2, status: 'ready' });
+        context.dispatcher('dispatch', 'pop', 'DEV');
+        const agent = agentFor(context, 'DEV-1');
+        expect(agent).toMatchObject({ name: 'builder (DEV-1 r1)', token: expect.any(String) });
+
+        expect(context.json('whoami')).toEqual({ name: 'human', role: 'human', scope: null });
+        expect(context.dispatcher('whoami')).toEqual({ name: 'dispatch-test', role: 'dispatcher', scope: null });
+        expect(context.jsonAs(agent.token)('whoami')).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1' } });
+
+        // the dispatcher doesn't move tickets, the agent only its own
+        const dispatcherMove = run(['ticket', 'move', 'DEV-2', 'in-progress'], { token: server.dispatcher });
+        expect(dispatcherMove.code).toBe(7);
+        expect(dispatcherMove.err).toContain('dispatcher');
+        expect(context.jsonAs(agent.token)('ticket', 'move', 'DEV-1', 'in-progress')).toMatchObject({ pendingMove: { to: 'in-progress' } });
+        expect(run(['ticket', 'move', 'DEV-2', 'in-progress'], { token: agent.token }).code).toBe(7);
+        expect(run(['dispatch', 'pop', 'DEV'], { token: agent.token }).code).toBe(7);
+        expect(run(['token', 'list'], { token: server.dispatcher }).code).toBe(7);
+
+        // commit ends the run, and the agent's token with it
+        context.dispatcher('dispatch', 'commit', 'DEV-1');
+        expect(context.json('ticket', 'view', 'DEV-1').status).toBe('in-progress');
+        expect(run(['whoami'], { token: agent.token }).code).toBe(7);
+    });
+
+    it('creates, lists and revokes tokens', async () => {
+        const { json, run } = await setup();
+        const created = json('token', 'create', 'dispatch-ops', '--role', 'dispatcher', '--days', '30');
+        expect(created).toMatchObject({ name: 'dispatch-ops', role: 'dispatcher', token: expect.stringMatching(/^kanban_/), expiresAt: expect.any(String) });
+
+        expect(run(['whoami'], { token: created.token }).code).toBe(0);
+        const listed = json('token', 'list');
+        expect(listed.map((token: { name: string }) => token.name)).toEqual(expect.arrayContaining(['human', 'dispatch-test', 'dispatch-ops']));
+        expect(JSON.stringify(listed)).not.toContain(created.token);
+
+        expect(json('token', 'revoke', created.id)).toEqual({ revoked: true });
+        const revoked = run(['whoami'], { token: created.token });
+        expect(revoked.code).toBe(7);
+        expect(revoked.err).toContain('revoked');
+        expect(run(['token', 'revoke', created.id]).code).toBe(3);
+        expect(run(['token', 'create', 'x', '--role', 'agent']).code).toBe(1);
+    });
+
+    it('takes the server from client.json when the environment does not name it', async () => {
+        const { home, run, server } = await setup();
+        const missing = run(['board', 'list'], { token: undefined, env: { KANBAN_URL: undefined } });
+        expect(missing.code).toBe(4);
+        expect(missing.err).toContain('KANBAN_URL and KANBAN_TOKEN');
+
+        fs.mkdirSync(join(home, '.config/kanban'), { recursive: true });
+        fs.writeFileSync(join(home, '.config/kanban/client.json'), JSON.stringify({ url: server.url, token: server.dispatcher }));
+        const fromFile = run(['whoami'], { token: undefined, env: { KANBAN_URL: undefined } });
+        expect(JSON.parse(fromFile.out)).toMatchObject({ name: 'dispatch-test' });
+        // a variable wins over the file
+        expect(JSON.parse(run(['whoami'], { env: { KANBAN_URL: undefined } }).out)).toMatchObject({ name: 'human' });
     });
 
     it('uses a different exit code for each kind of failure', async () => {
-        const { kanban, configFile, dir, run } = setup();
-        await kanban.createTicket('DEV', { title: 'a', priority: 1, status: 'ready' });
-        await kanban.block('DEV-1', { reason: 'x' });
-        await kanban.createTicket('DEV', { title: 'b', priority: 1, status: 'ready' });
+        const { api, home, run, json } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, status: 'ready' });
+        await api.block('DEV-1', { reason: 'x' });
+        await api.createTicket({ board: 'DEV', title: 'b', priority: 1, status: 'ready' });
 
         expect(run(['ticket', 'move', 'DEV-2', 'done'])).toEqual({
             code: 2, out: '', err: 'error: DEV-2: ready -> done is not allowed; allowed: backlog, in-progress, cancelled\n',
         });
         expect(run(['ticket', 'move', 'DEV-1', 'in-progress']).code).toBe(2);
         for (let i = 0; i < 4; i++) {
-            await kanban.createTicket('DEV', { title: 'c', priority: 1, status: 'ready' });
+            await api.createTicket({ board: 'DEV', title: 'c', priority: 1, status: 'ready' });
         }
         for (const id of ['DEV-3', 'DEV-4', 'DEV-5']) {
-            await kanban.move(id, 'in-progress');
+            json('ticket', 'move', id, 'in-progress');
         }
         expect(run(['ticket', 'move', 'DEV-6', 'in-progress']).code).toBe(2);
         expect(run(['ticket', 'view', 'DEV-9']).code).toBe(3);
@@ -351,31 +484,15 @@ describe('cli', () => {
         expect(run(['ticket', 'move', 'DEV-2', 'in-progress', '--from', 'backlog']).code).toBe(5);
         expect(run(['ticket', 'new', 'DEV', '--title', 'a', '--priority', 'high']).code).toBe(1);
 
-        const big = join(dir, 'big.md');
+        const big = join(home, 'big.md');
         fs.writeFileSync(big, 'x'.repeat(64 * 1024 + 1));
         const tooBig = run(['ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--file', big]);
-        expect(tooBig.code).toBe(1);
+        expect(tooBig.code).toBe(8);
         expect(tooBig.err).toContain('the most is 65536');
 
-        expect(run(['board', 'list'], { cwd: '/' }).code).toBe(4);
-        expect(run(['board', 'list'], { cwd: '/', env: { KANBAN_CONFIG: configFile } }).code).toBe(0);
-        expect(run(['-c', configFile, 'board', 'list'], { cwd: '/' }).code).toBe(0);
-        fs.writeFileSync(configFile, '{}');
-        expect(run(['board', 'list']).code).toBe(4);
-    });
-
-    it('takes the database from KANBAN_DATABASE, or needs a root', () => {
-        const { configFile, dir, run } = setup();
-        const other = join(dir, 'other.db');
-
-        expect(run(['ticket', 'new', 'DEV', '--title', 'a', '--priority', '1'], { env: { KANBAN_DATABASE: other } }).code).toBe(0);
-        expect(fs.existsSync(other)).toBe(true);
-        expect(run(['ticket', 'view', 'DEV-1']).code).toBe(3);
-
-        const { root: _root, ...rest } = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-        fs.writeFileSync(configFile, JSON.stringify(rest));
-        const missing = run(['board', 'list']);
-        expect(missing.code).toBe(4);
-        expect(missing.err).toContain('needs "root"');
+        expect(run(['board', 'list'], { token: 'kanban_nope' }).code).toBe(7);
+        const unreachable = run(['board', 'list'], { env: { KANBAN_URL: 'http://127.0.0.1:1' } });
+        expect(unreachable.code).toBe(1);
+        expect(unreachable.err).toContain('Could not reach the kanban server');
     });
 });

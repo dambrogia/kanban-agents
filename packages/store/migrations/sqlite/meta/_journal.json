@@ -15,6 +15,13 @@
       "when": 1797285946358,
       "tag": "0001_search",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797287776485,
+      "tag": "0002_tokens",
+      "breakpoints": true
     }
   ]
 }

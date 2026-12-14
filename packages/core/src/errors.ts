@@ -34,3 +34,13 @@ export class ConfigError extends Error {
 export class InvalidError extends Error {
     override name = 'InvalidError';
 }
+
+/** Over a size limit, such as the markdown or an attachment. */
+export class TooLargeError extends InvalidError {
+    override name = 'TooLargeError';
+}
+
+/** The caller may not do this, such as an agent moving a ticket out of a status where people decide. */
+export class ForbiddenError extends Error {
+    override name = 'ForbiddenError';
+}

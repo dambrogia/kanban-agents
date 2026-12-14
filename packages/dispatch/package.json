@@ -26,11 +26,13 @@
     },
     "dependencies": {
         "@commander-js/extra-typings": "^15.1.0",
+        "@kanban-agents/client": "*",
         "commander": "^15.1.0",
         "zod": "^4.6.7"
     },
     "devDependencies": {
         "@kanban-agents/cli": "*",
+        "@kanban-agents/server": "*",
         "@types/node": "^24.19.5",
         "typescript": "^7.0.2",
         "vitest": "^5.1.2"

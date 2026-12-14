@@ -37,7 +37,49 @@ export type AttachmentInfo = {
     updatedAt: string;
 };
 
+/** Who calls: the owner, a dispatcher, or an agent in one run. */
+export type Role = 'human' | 'dispatcher' | 'agent';
+
+/** An agent token works on one ticket, in one run. */
+export type TokenScope = { ticket: string; run: string };
+
+/** A token without its secret, which only exists as a hash. */
+export type TokenRecord = {
+    id: string;
+    /** The author of everything done with it, such as human, dispatch-dev or builder (DGA-12 r3). */
+    name: string;
+    role: Role;
+    scope: TokenScope | null;
+    createdBy: string | null;
+    createdAt: string;
+    expiresAt: string | null;
+    revokedAt: string | null;
+};
+
+/** The board config, as applied to the store. */
+export type ConfigVersion = { version: number; config: unknown; appliedBy: string; appliedAt: string };
+
+export interface TokenStore {
+    insert(token: TokenRecord, secretHash: string): Promise<void>;
+    /** Revoked and expired ones too: the caller decides. */
+    bySecret(secretHash: string): Promise<TokenRecord | undefined>;
+    /** Newest first. */
+    list(): Promise<TokenRecord[]>;
+    /** Returns false if there was no such token that wasn't revoked yet. */
+    revoke(id: string, at: string): Promise<boolean>;
+    /** Revokes the agent tokens of a ticket, such as when its run ends. Returns how many. */
+    revokeForTicket(ticket: string, at: string): Promise<number>;
+}
+
+export interface ConfigStore {
+    current(): Promise<ConfigVersion | undefined>;
+    add(config: unknown, appliedBy: string, appliedAt: string): Promise<ConfigVersion>;
+}
+
 export interface Tx {
+    tokens: TokenStore;
+    configs: ConfigStore;
+
     /** With its markdown. */
     ticket(id: string): Promise<Ticket | undefined>;
     /** Without their markdown, which lists and the rules don't need. */

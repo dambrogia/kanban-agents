@@ -1,6 +1,6 @@
 # kanban-dispatch
 
-Turns [kanban](../cli/README.md) tickets into agent runs. Every minute, it takes as many tickets as each group of boards allows, and runs the prompt for each ticket's status in its own git worktree. When the agent is done, it merges the work into the base branch.
+Turns [kanban](../cli/README.md) tickets into agent runs, through the kanban server. Every minute, it takes as many tickets as each group of boards allows, and runs the prompt for each ticket's status in its own git worktree. When the agent is done, it merges the work into the base branch.
 
 The product decides the workflow: the boards, statuses and edges, a prompt per status, and its own agents and skills. This package only runs it.
 
@@ -13,6 +13,14 @@ npm i -D <cli tarball URL> <dispatch tarball URL>
 ```
 
 npm can't install a package from a folder inside a git repo, so until the packages are on npm, each kanban-agents release has `npm pack` tarballs of them attached.
+
+The dispatcher talks to the kanban server through the `kanban` CLI, with a token of the `dispatcher` role. The owner creates one with `kanban token create dispatch-dev --role dispatcher`. Give it to the user the dispatcher runs as, in `~/.config/kanban/client.json` (mode 600):
+
+```json
+{ "url": "http://127.0.0.1:7420", "token": "kanban_…" }
+```
+
+`KANBAN_URL` and `KANBAN_TOKEN` in its environment work too, and win over the file. Everything the dispatcher does is logged under the token's name.
 
 Add `.kanban-dispatch/` to `.gitignore`, write `kanban-dispatch.json` (below), and run it from cron as the user the agents should run as:
 
@@ -28,7 +36,6 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 
 ```json
 {
-    "kanbanConfig": "./kanban.config.json",
     "remote": "origin",
     "groups": [
         { "boards": ["AB", "DGA"], "maxTaken": 2 },
@@ -46,12 +53,12 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 
 | Field | Default | |
 |---|---|---|
-| `kanbanConfig` | | The board config. Its `root` should be an absolute path, because worktrees don't contain git-ignored files |
+| `url` | `KANBAN_URL`, then `url` in `~/.config/kanban/client.json` | The kanban server. The token never goes in this file |
 | `repo` | `.` | The main checkout. It has to stay on `baseBranch` |
 | `baseBranch` | `main` | Runs start from it and merge back into it |
 | `remote` | none | Shares the base branch with other dispatchers, such as one per user, each with its own clone. Runs start from the remote's base branch, and every merge is pushed. Without it, merges stay in `repo` |
 | `stateDir` | `.kanban-dispatch` | Run records, logs and worktrees |
-| `groups` | | Boards that share a limit of taken tickets. **Don't put a board in two groups**: see `kanban board pop --help` |
+| `groups` | | Boards that share a limit of taken tickets. **Don't put a board in two groups**: see `kanban dispatch pop --help` |
 | `promptsDir` | | The prompts, in a folder per workflow: see below |
 | `hooks` | none | See below |
 | `conflicts` | | Where merge conflicts are filed as tickets. The board has to be in `groups`, because the conflict is resolved in this dispatcher's checkout |
@@ -65,7 +72,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 
 ## Prompts
 
-`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}` (the prefix), `{{PROJECT}}` (the board's ID), `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown; empty until phase 4 of docs/kanban-agents-PLAN.md copies ticket files into the worktree) and `{{DATE}}` are filled in:
+`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}` (the prefix), `{{PROJECT}}` (the board's ID), `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown; empty for now) and `{{DATE}}` are filled in:
 
 ```markdown
 Build ticket {{TICKET}}. Its spec is in {{TICKET_PATH}}. When done, move it with `kanban ticket move {{TICKET}} <status>`.
@@ -88,15 +95,17 @@ How each status runs is in `<promptsDir>/<workflow>/statuses.json`, so it is set
 
 A status that isn't listed runs with the defaults. When a move lands a ticket in a status with `queued: false` in the board config, where a person does the work, `notify` runs with the level `action`. So it does when the agent blocks the ticket on a reason instead of on another ticket: only a person can lift that kind of blocker.
 
-The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS` and `KANBAN_CONFIG`, so `kanban` commands work without options.
+The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL` and `KANBAN_TOKEN`, so `kanban` commands work without options.
+
+`KANBAN_TOKEN` is an agent token for this run only, never the dispatcher's own. The dispatcher creates it after the hold (`kanban dispatch agent-token`), named after the status's `agent` (or `agent`) with the ticket and run, such as `builder (DEV-12 3f9a2c1d)`, which is the author the log shows. It may only change the held ticket and the tickets the agent creates, comment on any ticket, and read everything. It expires after the run's timeout plus 10 minutes, and the server revokes it when the run commits or aborts. It can't move a ticket out of a status where people decide, or lift a blocker that waits on a person.
 
 A ticket in a status without a prompt, or with an invalid `statuses.json`, is blocked with the reason, and `notify` runs.
 
 ## A run
 
-1. `tick` fast-forwards the main checkout from `remote`, if there is one, so prompts, configs and hooks that others pushed take effect. If that fails, it notifies and goes on with what is checked out. Then it recovers runs whose supervisor died, and pops tickets until each group is at its limit. It holds each one (`kanban ticket hold`) and starts a supervisor for it in the background.
+1. `tick` fast-forwards the main checkout from `remote`, if there is one, so prompts, configs and hooks that others pushed take effect. If that fails, it notifies and goes on with what is checked out. Then it recovers runs whose supervisor died, and pops tickets until each group is at its limit. It holds each one (`kanban dispatch hold`) and starts a supervisor for it in the background.
 2. The supervisor creates a worktree on `kanban/<ticket>` from the base branch, after fetching it from `remote` if there is one, and runs the `setup` hook in it.
-3. It runs the agent, with a timeout for the whole process group, and sends `kanban ticket heartbeat` every `heartbeatMinutes`. Because the ticket is held, the agent's `kanban ticket move` is checked but only recorded: the ticket stays in its status, and taken.
+3. It runs the agent, with a timeout for the whole process group, and sends `kanban dispatch heartbeat` every `heartbeatMinutes`. Because the ticket is held, the agent's `kanban ticket move` is checked but only recorded: the ticket stays in its status, and taken.
 4. It runs the `after` hook in the worktree, commits whatever is left, and merges the branch into the base branch, one merge at a time. With `remote`, it first brings the base branch up to date, and pushes after the merge. If another dispatcher pushed in between, it undoes its merge and does it again on top, up to 3 times before it counts as a failed merge. Then it runs `afterMerge` in the main checkout, and removes the worktree.
 5. It ends the hold:
    - **The work is merged and the agent moved the ticket:** `commit` applies the move. If the move no longer fits, for example because the board reached its WIP limit meanwhile, the hold is aborted without counting an attempt. The work stays merged.
@@ -114,7 +123,7 @@ So a ticket only moves on once its work is in the base branch, and nothing can p
 
 ## Hooks
 
-Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_CONFIG`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`.
+Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. They run as the dispatcher, with its token, not the agent's.
 
 | Hook | Runs | Used for |
 |---|---|---|
@@ -133,17 +142,17 @@ Once the conflict ticket is finished, the original ticket runs again in the same
 
 ## Known limits
 
-- **One machine.** Locks and run records are files in `stateDir`, and the board has to be on the same machine. Several dispatchers, such as one per user, each need their own config, `stateDir` and clone, and `remote` to share their merges.
+- **One machine per dispatcher.** Locks and run records are files in `stateDir`. Several dispatchers, such as one per user, each need their own config, `stateDir` and clone, and `remote` to share their merges.
 - **Holds name the user.** A ticket held by a run shows `kanban-dispatch:<user>:<run>`, and each dispatcher only recovers its own.
-- **A crash between `pop` and `hold`** leaves a ticket taken without a run. `kanban board stale` reports it once `takenStaleAfterMinutes` have passed, and `kanban ticket release` puts it back.
+- **A crash between `pop` and `hold`** leaves a ticket taken without a run. `kanban board stale` reports it once `takenStaleAfterMinutes` have passed, and `kanban dispatch release` puts it back.
 
 ## Development
 
 From the root of kanban-agents:
 
 ```sh
-npm install   # builds every package, cli included, which the tests use
+npm install   # builds every package, cli and server included, which the tests use
 npm test -w packages/dispatch
 ```
 
-The tests create a product repo with real boards, and use `test/support/fake-claude.mjs` instead of `claude`: it follows `DO:` lines in its prompt.
+The tests start a kanban server in its own process for each test, create a product repo with real boards, and use `test/support/fake-claude.mjs` instead of `claude`: it follows `DO:` lines in its prompt.

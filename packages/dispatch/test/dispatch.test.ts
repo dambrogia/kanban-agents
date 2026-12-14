@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -7,13 +7,13 @@ import { loadConfig } from '#src/config';
 import { holder } from '#src/kanban';
 import { paths, readRecord, writeRecord } from '#src/state';
 import { tick } from '#src/tick';
-import { hooks, product } from './support/product.js';
+import { hooks, product, type Product } from './support/product.js';
 
-const run = (p: ReturnType<typeof product>) => tick(p.config, { wait: true });
+const run = (p: Product) => tick(p.config, { wait: true });
 
 describe('a run that does its job', () => {
     it('runs the prompt for the status in a worktree, merges it and cleans up', async () => {
-        const p = product();
+        const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
 
         expect(await run(p)).toEqual({ started: ['DEV-1'], recovered: [] });
@@ -30,8 +30,32 @@ describe('a run that does its job', () => {
         expect(readRecord(p.config, 'DEV-1')).toEqual({ ticket: 'DEV-1', attempts: {}, conflicts: [] });
     });
 
+    it('gives the agent a token of its own, which ends with the run', async () => {
+        const p = await product();
+        const seen = join(p.config.stateDir, 'agent-env.json');
+        p.statuses({ ready: { agent: 'builder' } });
+        p.prompt('todo', 'ready', `DO: env ${seen}`, 'DO: move in-progress');
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        const env = JSON.parse(fs.readFileSync(seen, 'utf8'));
+        expect(env).toMatchObject({ KANBAN_URL: p.url, KANBAN_CONFIG: null });
+        expect(env.KANBAN_TOKEN).not.toBe(p.dispatcher);
+
+        // the agent's move is logged under its token's name, and the dispatcher's hold under its own
+        const log = p.cli('ticket', 'view', 'DEV-1').log;
+        const agent = expect.stringMatching(/^builder \(DEV-1 [0-9a-f]{8}\)$/);
+        expect(log.find((entry: { type: string }) => entry.type === 'pending-move')).toMatchObject({ author: agent });
+        expect(log.find((entry: { type: string }) => entry.type === 'move')).toMatchObject({ author: agent });
+        expect(log.find((entry: { type: string }) => entry.type === 'take')).toMatchObject({ author: 'dispatch-test' });
+
+        // revoked when the run committed
+        const whoami = spawnSync('kanban', ['whoami'], { encoding: 'utf8', env: { ...process.env, KANBAN_TOKEN: env.KANBAN_TOKEN } });
+        expect(whoami.status).toBe(7);
+    });
+
     it('fills in the prompt and keeps a log of the run', async () => {
-        const p = product();
+        const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
 
@@ -41,7 +65,7 @@ describe('a run that does its job', () => {
     });
 
     it('keeps the ticket held, and its move only recorded, until the work is merged', async () => {
-        const p = product();
+        const p = await product();
         const seen = join(p.config.stateDir, 'seen.json');
         p.hook('after', `kanban ticket view $KANBAN_TICKET > ${seen}`);
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
@@ -56,7 +80,7 @@ describe('a run that does its job', () => {
     });
 
     it('runs each status as its agent, with its model or the default one', async () => {
-        const p = product({ model: 'sonnet' });
+        const p = await product({ model: 'sonnet' });
         p.statuses({ ready: { agent: 'builder', model: 'opus', maxTurns: 30 } });
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
@@ -76,7 +100,7 @@ describe('a run that does its job', () => {
     });
 
     it('assigns the next status\'s agent, and tells a person when the ticket waits on them', async () => {
-        const p = product();
+        const p = await product();
         p.statuses({ 'in-progress': { agent: 'reviewer' } });
         p.board((config) => { config.workflows.delivery.columns.active.statuses['in-progress'].queued = false; });
         p.cli('ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready');
@@ -87,7 +111,7 @@ describe('a run that does its job', () => {
     });
 
     it('blocks a ticket whose statuses.json is invalid, like one without a prompt', async () => {
-        const p = product();
+        const p = await product();
         p.statuses({ ready: { agent: 'Not An Agent' } });
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
@@ -97,7 +121,7 @@ describe('a run that does its job', () => {
     });
 
     it('accepts an agent that blocks the ticket instead of moving it', async () => {
-        const p = product();
+        const p = await product();
         p.prompt('todo', 'ready', 'DO: block waiting on the owner');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
@@ -108,7 +132,7 @@ describe('a run that does its job', () => {
     });
 
     it('accepts an agent that asks to run again later instead of moving', async () => {
-        const p = product();
+        const p = await product();
         p.prompt('todo', 'ready', 'DO: delay 600');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
@@ -120,7 +144,7 @@ describe('a run that does its job', () => {
     });
 
     it('does not tell a person when the agent blocks on another ticket', async () => {
-        const p = product();
+        const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'deploy', '--priority', '2', '--status', 'backlog');
         p.prompt('todo', 'ready', 'DO: block-by DEV-1 deploy first');
         p.cli('ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--status', 'ready');
@@ -133,7 +157,7 @@ describe('a run that does its job', () => {
 
 describe('a run that fails', () => {
     it('is released with a delay, and blocked for a person after too many attempts', async () => {
-        const p = product();
+        const p = await product();
         p.prompt('todo', 'ready', 'DO: write work.txt half');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
 
@@ -152,7 +176,7 @@ describe('a run that fails', () => {
     });
 
     it('does not merge when the after hook fails, and retries', async () => {
-        const p = product({ hooks: { after: 'exit 3' } });
+        const p = await product({ hooks: { after: 'exit 3' } });
         p.prompt('todo', 'ready', 'DO: write work.txt done');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
@@ -163,7 +187,7 @@ describe('a run that fails', () => {
     });
 
     it('discards the move when the work is not merged', async () => {
-        const p = product({ hooks: { after: 'exit 3' } });
+        const p = await product({ hooks: { after: 'exit 3' } });
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
 
@@ -175,8 +199,8 @@ describe('a run that fails', () => {
 
     it('keeps the merged work but not the move when the move no longer fits', async () => {
         // the board fills up while the run is going: the after hook starts three other tickets
-        const p = product({ groups: [{ boards: ['DEV'], maxTaken: 1 }], conflicts: { board: 'DEV', status: 'ready' } });
-        p.hook('after', 'for t in DEV-2 DEV-3 DEV-4; do kanban ticket move $t in-progress > /dev/null; done');
+        const p = await product({ groups: [{ boards: ['DEV'], maxTaken: 1 }], conflicts: { board: 'DEV', status: 'ready' } });
+        p.hook('after', `for t in DEV-2 DEV-3 DEV-4; do KANBAN_TOKEN=${p.human} kanban ticket move $t in-progress > /dev/null; done`);
         for (const priority of [1, 2, 2, 2]) {
             p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', String(priority), '--status', 'ready');
         }
@@ -189,7 +213,7 @@ describe('a run that fails', () => {
     });
 
     it('stops a run that takes too long', async () => {
-        const p = product({ timeoutMinutes: 0.01 });
+        const p = await product({ timeoutMinutes: 0.01 });
         p.prompt('todo', 'ready', 'DO: sleep 30000', 'DO: move in-progress');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         const started = Date.now();
@@ -201,17 +225,17 @@ describe('a run that fails', () => {
     }, 30_000);
 
     it('sends heartbeats while it runs, so the ticket does not look stale', async () => {
-        const p = product({ heartbeatMinutes: 0.005 });
+        const p = await product({ heartbeatMinutes: 0.005 });
         p.prompt('todo', 'ready', 'DO: sleep 1500', 'DO: move in-progress');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
 
         expect(p.cli('ticket', 'view', 'DEV-1').log.filter((entry: { type: string }) => entry.type === 'heartbeat'))
-            .toContainEqual(expect.objectContaining({ status: 'ready', author: 'kanban-dispatch' }));
+            .toContainEqual(expect.objectContaining({ status: 'ready', author: 'dispatch-test' }));
     });
 
     it('blocks a ticket whose status has no prompt', async () => {
-        const p = product();
+        const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1');
         await run(p);
 
@@ -220,11 +244,11 @@ describe('a run that fails', () => {
     });
 
     it('looks for the prompts of a board with its own columns under its ID', async () => {
-        const p = product();
-        const settings = JSON.parse(fs.readFileSync(p.config.kanbanConfig, 'utf8'));
-        const { workflow, ...ops } = settings.boards.ops;
-        settings.boards.ops = { ...ops, columns: settings.workflows[workflow].columns };
-        fs.writeFileSync(p.config.kanbanConfig, JSON.stringify(settings));
+        const p = await product();
+        p.board((settings) => {
+            const { workflow, ...ops } = settings.boards.ops;
+            settings.boards.ops = { ...ops, columns: settings.workflows[workflow].columns };
+        });
         fs.mkdirSync(join(p.repo, 'workflows/ops/todo'), { recursive: true });
         fs.copyFileSync(join(p.repo, 'workflows/delivery/todo/ready.md'), join(p.repo, 'workflows/ops/todo/ready.md'));
         p.git('add', '-A');
@@ -239,7 +263,7 @@ describe('a run that fails', () => {
 
 describe('usage limits and expired logins', () => {
     it('pause the queue without counting an attempt', async () => {
-        const p = product();
+        const p = await product();
         p.prompt('todo', 'ready', 'DO: print {"type":"error","error":{"type":"rate_limit_error"}}', 'DO: exit 1');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
@@ -259,7 +283,7 @@ describe('usage limits and expired logins', () => {
 
 describe('merge conflicts', () => {
     it('become a ticket that blocks the original, with what is needed to resolve them', async () => {
-        const p = product();
+        const p = await product();
         p.prompt('todo', 'ready', 'DO: write shared.txt from the run', 'DO: move in-progress');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '2', '--status', 'ready');
         // someone changes the same file on main while the run is going: the setup hook stands in for that
@@ -269,7 +293,7 @@ describe('merge conflicts', () => {
         await run(p);
 
         const conflict = p.cli('ticket', 'view', 'OPS-1');
-        expect(conflict).toMatchObject({ title: 'Merge conflict: kanban/DEV-1 into main', priority: 1, status: 'ready', tags: { kind: 'merge-conflict' }, createdBy: 'kanban-dispatch' });
+        expect(conflict).toMatchObject({ title: 'Merge conflict: kanban/DEV-1 into main', priority: 1, status: 'ready', tags: { kind: 'merge-conflict' }, createdBy: 'dispatch-test' });
         const content = p.content('OPS-1');
         expect(content).toContain(`- Repository: ${p.repo}`);
         expect(content).toContain('- Target branch: main');
@@ -307,7 +331,7 @@ describe('a remote shared with another dispatcher', () => {
     };
 
     it('starts runs from the remote and pushes every merge', async () => {
-        const p = product();
+        const p = await product();
         const { other, otherDir } = p.addRemote();
         pushFromOther(other, otherDir, 'before.txt');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
@@ -322,7 +346,7 @@ describe('a remote shared with another dispatcher', () => {
     });
 
     it('merges again on top, when the other dispatcher pushed first', async () => {
-        const p = product();
+        const p = await product();
         const { other, otherDir } = p.addRemote();
         // the other dispatcher pushes right before this one does, once
         const hook = join(p.repo, '.git/hooks/pre-push');
@@ -346,7 +370,7 @@ describe('a remote shared with another dispatcher', () => {
     });
 
     it('updates the main checkout from the remote on every tick, so new prompts are used', async () => {
-        const p = product();
+        const p = await product();
         const { other, otherDir } = p.addRemote();
         fs.writeFileSync(join(otherDir, 'workflows/delivery/todo/ready.md'), 'DO: write pushed.txt yes\nDO: move in-progress\n');
         other('commit', '-qam', 'new prompt');
@@ -359,7 +383,7 @@ describe('a remote shared with another dispatcher', () => {
     });
 
     it('keeps the work on its branch when it can not push', async () => {
-        const p = product();
+        const p = await product();
         const { origin } = p.addRemote();
         fs.writeFileSync(join(p.repo, '.git/hooks/pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
         const before = p.git('rev-parse', 'main');
@@ -376,8 +400,8 @@ describe('a remote shared with another dispatcher', () => {
 });
 
 describe('the config', () => {
-    it('needs the conflicts board to be one this dispatcher runs', () => {
-        const p = product();
+    it('needs the conflicts board to be one this dispatcher runs', async () => {
+        const p = await product();
         const settings = JSON.parse(fs.readFileSync(p.config.file, 'utf8'));
         fs.writeFileSync(p.config.file, JSON.stringify({ ...settings, groups: [{ boards: ['DEV'], maxTaken: 1 }] }));
 
@@ -387,7 +411,7 @@ describe('the config', () => {
 
 describe('the tick', () => {
     it('starts no more runs than a group allows', async () => {
-        const p = product({ groups: [{ boards: ['DEV'], maxTaken: 1 }, { boards: ['OPS'], maxTaken: 1 }] });
+        const p = await product({ groups: [{ boards: ['DEV'], maxTaken: 1 }, { boards: ['OPS'], maxTaken: 1 }] });
         p.prompt('todo', 'ready', 'DO: sleep 300', 'DO: move in-progress');
         for (const board of ['DEV', 'DEV', 'OPS']) {
             p.cli('ticket', 'new', board, '--title', 'a', '--priority', '1', '--status', 'ready');
@@ -397,10 +421,10 @@ describe('the tick', () => {
     });
 
     it('recovers a run whose supervisor died', async () => {
-        const p = product();
+        const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
-        p.cli('board', 'pop', 'DEV');
-        p.cli('ticket', 'hold', 'DEV-1', '--by', holder('gone'));
+        p.cli('dispatch', 'pop', 'DEV');
+        p.cli('dispatch', 'hold', 'DEV-1', '--by', holder('gone'));
         writeRecord(p.config, {
             ticket: 'DEV-1', attempts: {}, conflicts: [],
             run: { id: 'gone', pid: 999_999, status: 'ready', worktree: paths(p.config).worktree('DEV-1', 'gone'), startedAt: new Date().toISOString() },
@@ -413,7 +437,7 @@ describe('the tick', () => {
     });
 
     it('does nothing while paused', async () => {
-        const p = product();
+        const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         fs.mkdirSync(p.config.stateDir, { recursive: true });
         fs.writeFileSync(paths(p.config).pause(), '');

@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
+import { ApiError, clientSettings } from '@kanban-agents/client';
 import type { Config } from '#src/config';
 import { KanbanError } from '#src/errors';
 
-/** What kanban-cli prints for a ticket. Only the fields the dispatcher uses. */
+/** What the kanban CLI prints for a ticket. Only the fields the dispatcher uses. */
 export type Ticket = {
     id: string;
     title: string;
@@ -20,14 +21,14 @@ export type Ticket = {
     /** What the ticket waits on: another ticket, or, without one, a person. */
     blockedBy: { ticket?: string; reason?: string; at: string; blocking: boolean }[];
     assignees: string[];
-    /** The ticket's markdown file. Not printed by kanban until phase 4 of docs/kanban-agents-PLAN.md copies it into the worktree. */
+    /** The ticket's markdown file. kanban doesn't print it while tickets live in the database. */
     path?: string;
 };
 
-/** What kanban-cli prints for a board. */
+/** What the kanban CLI prints for a board. */
 export type BoardInfo = { id: string; prefix: string; workflow: string | null };
 
-/** What kanban-cli prints for a status. */
+/** What the kanban CLI prints for a status. */
 export type StatusInfo = { id: string; queued: boolean };
 
 export const AUTHOR = 'kanban-dispatch';
@@ -35,12 +36,29 @@ export const AUTHOR = 'kanban-dispatch';
 /** Who holds a ticket during a run, so recovery can tell its own holds from anyone else's, and the log shows which user ran it. */
 export const holder = (run: string) => `${AUTHOR}:${userInfo().username}:${run}`;
 
-/** Calls the kanban CLI that the product installed, through its JSON output and exit codes. */
+/** The kanban server: the config's url, then KANBAN_URL, then "url" in ~/.config/kanban/client.json. */
+export function serverUrl(config: Config): string {
+    if (config.url !== undefined) {
+        return config.url;
+    }
+
+    try {
+        return clientSettings().url;
+    } catch (error) {
+        throw new KanbanError(error instanceof Error ? error.message : String(error), error instanceof ApiError ? error.code : 4);
+    }
+}
+
+/**
+ * Calls the kanban CLI that the product installed, through its JSON output and exit codes. It talks to the server
+ * with the dispatcher's token: KANBAN_TOKEN, or ~/.config/kanban/client.json. Everything it does is logged under that
+ * token's name.
+ */
 export class Kanban {
     constructor(private config: Config) {}
 
     pop(boards: string[], maxTaken: number): Ticket | null {
-        return this.json(['board', 'pop', ...boards, `--max-taken=${maxTaken}`]);
+        return this.json(['dispatch', 'pop', ...boards, `--max-taken=${maxTaken}`]);
     }
 
     /** The board a ticket is on, going by its prefix. */
@@ -60,7 +78,7 @@ export class Kanban {
     }
 
     assign(id: string, assignees: string[]): void {
-        this.json(['ticket', 'edit', id, `--assign=${assignees.join(',')}`]);
+        this.json(['dispatch', 'assign', id, assignees.join(',')]);
     }
 
     view(id: string): Ticket {
@@ -68,34 +86,38 @@ export class Kanban {
     }
 
     release(id: string): void {
-        this.json(['ticket', 'release', id, '--author', AUTHOR]);
+        this.json(['dispatch', 'release', id]);
     }
 
     hold(id: string, by: string): void {
-        this.json(['ticket', 'hold', id, '--by', by]);
+        this.json(['dispatch', 'hold', id, '--by', by]);
     }
 
-    /** Applies the agent's move. Throws a KanbanError with code 2 if it no longer fits. */
+    /** Applies the agent's move. Throws a KanbanError with code 2 if it no longer fits. Revokes the run's agent tokens. */
     commit(id: string): void {
-        this.json(['ticket', 'commit', id, '--author', AUTHOR]);
+        this.json(['dispatch', 'commit', id]);
     }
 
-    /** Discards the agent's move and releases the ticket. */
+    /** Discards the agent's move and releases the ticket. Revokes the run's agent tokens. */
     abort(id: string, reason: string): void {
-        this.json(['ticket', 'abort', id, `--reason=${reason}`, '--author', AUTHOR]);
+        this.json(['dispatch', 'abort', id, `--reason=${reason}`]);
     }
 
     heartbeat(id: string): void {
-        this.json(['ticket', 'heartbeat', id, '--author', AUTHOR]);
+        this.json(['dispatch', 'heartbeat', id]);
     }
 
     delay(id: string, minutes: number): void {
-        this.json(['ticket', 'edit', id, `--delay-minutes=${Math.ceil(minutes)}`]);
+        this.json(['dispatch', 'delay', id, String(Math.ceil(minutes))]);
     }
 
     block(id: string, by: { ticket?: string; reason?: string }): void {
-        this.json(['ticket', 'block', id, '--author', AUTHOR,
-            ...(by.ticket ? [`--by=${by.ticket}`] : []), ...(by.reason ? [`--reason=${by.reason}`] : [])]);
+        this.json(['dispatch', 'block', id, ...(by.ticket ? [`--by=${by.ticket}`] : []), ...(by.reason ? [`--reason=${by.reason}`] : [])]);
+    }
+
+    /** A token for the agent of this run, which the server revokes when the run commits or aborts. Returns its secret. */
+    agentToken(id: string, run: string, agent: string, minutes: number): string {
+        return this.json<{ token: string }>(['dispatch', 'agent-token', id, '--run', run, '--name', agent, `--minutes=${minutes}`]).token;
     }
 
     create(board: string, ticket: { title: string; priority: number; status: string; content: string; tags?: Record<string, string> }): Ticket {
@@ -103,7 +125,7 @@ export class Kanban {
 
         return this.json([
             'ticket', 'new', board, '--title', ticket.title, `--priority=${ticket.priority}`, `--status=${ticket.status}`,
-            ...tags, '--file', '-', '--author', AUTHOR,
+            ...tags, '--file', '-',
         ], ticket.content);
     }
 
@@ -111,7 +133,7 @@ export class Kanban {
         const result = spawnSync(process.env.KANBAN_BIN ?? 'kanban', args, {
             encoding: 'utf8',
             input,
-            env: { ...process.env, KANBAN_CONFIG: this.config.kanbanConfig },
+            env: { ...process.env, ...(this.config.url === undefined ? {} : { KANBAN_URL: this.config.url }) },
         });
 
         if (result.error) {

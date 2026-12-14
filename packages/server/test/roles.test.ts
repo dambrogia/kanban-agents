@@ -1,0 +1,230 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spec } from '../src/index.js';
+import { server } from './support.js';
+
+type Role = 'human' | 'dispatcher' | 'agent';
+type Call = { path: string; body?: unknown; bytes?: Uint8Array };
+
+const ALL: Role[] = ['human', 'dispatcher', 'agent'];
+const OWNER_AND_AGENT: Role[] = ['human', 'agent'];
+const DISPATCH: Role[] = ['human', 'dispatcher'];
+const OWNER: Role[] = ['human'];
+
+/**
+ * Every route of the API: who may call it, and a call that passes validation, so a refusal can only come from
+ * the role. Ticket routes act on DEV-1, which the agent token works on.
+ */
+const routes: Record<string, { roles: Role[]; call: (context: { otherAgentToken: string; humanTokenId: string }) => Call }> = {
+    'GET /whoami': { roles: ALL, call: () => ({ path: '/whoami' }) },
+    'GET /boards': { roles: ALL, call: () => ({ path: '/boards' }) },
+    'GET /boards/{board}': { roles: ALL, call: () => ({ path: '/boards/DEV' }) },
+    'GET /boards/{board}/statuses': { roles: ALL, call: () => ({ path: '/boards/DEV/statuses' }) },
+    'GET /boards/{board}/columns': { roles: ALL, call: () => ({ path: '/boards/DEV/columns' }) },
+    'GET /boards/{board}/activity': { roles: ALL, call: () => ({ path: '/boards/DEV/activity' }) },
+    'GET /boards/{board}/health': { roles: ALL, call: () => ({ path: '/boards/DEV/health' }) },
+    'GET /boards/{board}/blocked': { roles: ALL, call: () => ({ path: '/boards/DEV/blocked' }) },
+    'GET /boards/{board}/stale': { roles: ALL, call: () => ({ path: '/boards/DEV/stale' }) },
+    'GET /peek': { roles: ALL, call: () => ({ path: '/peek?boards=DEV' }) },
+    'GET /search': { roles: ALL, call: () => ({ path: '/search?q=login' }) },
+    'GET /tickets/{id}': { roles: ALL, call: () => ({ path: '/tickets/DEV-1' }) },
+    'GET /tickets/{id}/content': { roles: ALL, call: () => ({ path: '/tickets/DEV-1/content' }) },
+    'GET /tickets/{id}/log': { roles: ALL, call: () => ({ path: '/tickets/DEV-1/log' }) },
+    'GET /tickets/{id}/attachments': { roles: ALL, call: () => ({ path: '/tickets/DEV-1/attachments' }) },
+    'GET /tickets/{id}/attachments/{name}': { roles: ALL, call: () => ({ path: '/tickets/DEV-1/attachments/spec.md' }) },
+    'POST /tickets': { roles: ALL, call: () => ({ path: '/tickets', body: { board: 'DEV', title: 'New', priority: 3 } }) },
+    'POST /tickets/{id}/comments': { roles: ALL, call: () => ({ path: '/tickets/DEV-1/comments', body: { comment: 'hi' } }) },
+    'PATCH /tickets/{id}': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1', body: { title: 'Renamed' } }) },
+    'PUT /tickets/{id}/tags/{name}': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1/tags/size', body: { value: 'light', overwrite: true } }) },
+    'DELETE /tickets/{id}/tags/{name}': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1/tags/area' }) },
+    'PUT /tickets/{id}/attachments/{name}': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1/attachments/notes.md', bytes: new TextEncoder().encode('notes') }) },
+    'DELETE /tickets/{id}/attachments/{name}': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1/attachments/spec.md' }) },
+    'POST /tickets/{id}/move': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1/move', body: { to: 'in-progress' } }) },
+    'POST /tickets/{id}/block': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1/block', body: { ticket: 'DEV-2' } }) },
+    'POST /tickets/{id}/unblock': { roles: OWNER_AND_AGENT, call: () => ({ path: '/tickets/DEV-1/unblock', body: { ticket: 'DEV-2' } }) },
+    'POST /dispatch/pop': { roles: DISPATCH, call: () => ({ path: '/dispatch/pop', body: { boards: ['DEV'] } }) },
+    'POST /dispatch/tickets/{id}/hold': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/hold', body: { by: 'run-2' } }) },
+    'POST /dispatch/tickets/{id}/heartbeat': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/heartbeat', body: {} }) },
+    'POST /dispatch/tickets/{id}/commit': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/commit', body: {} }) },
+    'POST /dispatch/tickets/{id}/abort': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/abort', body: { reason: 'stopped' } }) },
+    'POST /dispatch/tickets/{id}/release': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/release', body: {} }) },
+    'POST /dispatch/tickets/{id}/delay': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/delay', body: { minutes: 5 } }) },
+    'POST /dispatch/tickets/{id}/assign': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/assign', body: { assignees: ['builder'] } }) },
+    'POST /dispatch/tickets/{id}/block': { roles: DISPATCH, call: () => ({ path: '/dispatch/tickets/DEV-1/block', body: { reason: 'Owner: a key' } }) },
+    'POST /dispatch/agent-tokens': { roles: DISPATCH, call: () => ({ path: '/dispatch/agent-tokens', body: { ticket: 'DEV-1', run: 'r9', name: 'builder', minutes: 5 } }) },
+    'DELETE /dispatch/agent-tokens/{tokenId}': { roles: DISPATCH, call: ({ otherAgentToken }) => ({ path: `/dispatch/agent-tokens/${otherAgentToken}` }) },
+    'GET /admin/config': { roles: OWNER, call: () => ({ path: '/admin/config' }) },
+    'POST /admin/config': { roles: OWNER, call: () => ({ path: '/admin/config', body: 'config' }) },
+    'GET /admin/tokens': { roles: OWNER, call: () => ({ path: '/admin/tokens' }) },
+    'POST /admin/tokens': { roles: OWNER, call: () => ({ path: '/admin/tokens', body: { name: 'dispatch-ops', role: 'dispatcher' } }) },
+    'DELETE /admin/tokens/{tokenId}': { roles: OWNER, call: ({ humanTokenId }) => ({ path: `/admin/tokens/${humanTokenId}` }) },
+    'POST /admin/archive': { roles: OWNER, call: () => ({ path: '/admin/archive', body: { days: 30 } }) },
+};
+
+/** DEV-1 popped and held by the dispatcher with an agent token, DEV-2 waiting, and a spare token of each kind to revoke. */
+async function world(change?: (config: any) => void) {
+    const { server: started, config, call } = await server(change);
+    const { human, dispatcher } = started;
+
+    expect((await call(human, 'POST', '/tickets', { board: 'DEV', title: 'Fix login', priority: 1, status: 'ready', tags: { area: 'ui' }, content: '# Login' })).status).toBe(201);
+    expect((await call(human, 'POST', '/tickets', { board: 'DEV', title: 'API', priority: 2, status: 'ready' })).status).toBe(201);
+    await call(human, 'PUT', '/tickets/DEV-1/attachments/spec.md', undefined, { bytes: new TextEncoder().encode('# Spec') });
+    expect((await call(dispatcher, 'POST', '/dispatch/pop', { boards: ['DEV'] })).body.id).toBe('DEV-1');
+    await call(dispatcher, 'POST', '/dispatch/tickets/DEV-1/hold', { by: 'run-1' });
+
+    const agent = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r1', name: 'builder', minutes: 30 })).body;
+    const other = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r2', name: 'reviewer', minutes: 30 })).body;
+    const spare = (await call(human, 'POST', '/admin/tokens', { name: 'spare', role: 'human' })).body;
+
+    return { started, config, call, tokens: { human, dispatcher, agent: agent.token as string }, otherAgentToken: other.id as string, humanTokenId: spare.id as string };
+}
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe('routes by role', () => {
+    const documented = Object.entries((spec() as { paths: Record<string, Record<string, unknown>> }).paths)
+        .flatMap(([path, methods]) => Object.keys(methods).map((method) => `${method.toUpperCase()} ${path}`));
+    const open = ['GET /health', 'GET /openapi.json'];
+
+    it('has a role rule for every route in the spec, and no rule for a route that is gone', () => {
+        expect(documented.filter((route) => ! open.includes(route)).sort()).toEqual(Object.keys(routes).sort());
+    });
+
+    it.each(Object.entries(routes))('%s', async (route, { roles, call: request }) => {
+        const { config, call, tokens, otherAgentToken, humanTokenId } = await world();
+        const method = route.split(' ')[0]!;
+        const { path, body, bytes } = request({ otherAgentToken, humanTokenId });
+
+        // the agent first: the dispatcher's commit or abort would revoke its token
+        for (const role of ['agent', 'dispatcher', 'human'] as Role[]) {
+            const reply = await call(tokens[role], method, path, body === 'config' ? config : body, bytes === undefined ? {} : { bytes });
+
+            if (roles.includes(role)) {
+                expect([401, 403], `${role} ${route}: ${JSON.stringify(reply.body)}`).not.toContain(reply.status);
+                expect(reply.status, `${role} ${route}: ${JSON.stringify(reply.body)}`).toBeLessThan(500);
+            } else {
+                expect(reply, `${role} ${route}`).toMatchObject({ status: 403, body: { error: 'ForbiddenError', code: 7 } });
+            }
+        }
+    });
+
+    it('lets anyone reach the health check and the spec without a token', async () => {
+        const { call } = await server();
+
+        expect((await call(undefined, 'GET', '/health')).status).toBe(200);
+        expect((await call(undefined, 'GET', '/openapi.json')).body.paths['/boards']).toBeDefined();
+    });
+});
+
+describe('an agent', () => {
+    it('changes its own ticket and the tickets it created, but no others', async () => {
+        const { call, tokens } = await world();
+        const created = await call(tokens.agent, 'POST', '/tickets', { board: 'DEV', title: 'Follow-up', priority: 3 });
+
+        expect(created.body.createdBy).toBe('builder (DEV-1 r1)');
+        expect((await call(tokens.agent, 'PATCH', '/tickets/DEV-1', { title: 'Own' })).status).toBe(200);
+        expect((await call(tokens.agent, 'PATCH', `/tickets/${created.body.id}`, { title: 'Created' })).status).toBe(200);
+        expect(await call(tokens.agent, 'PATCH', '/tickets/DEV-2', { title: 'Other' })).toMatchObject({ status: 403, body: { code: 7 } });
+        expect((await call(tokens.agent, 'PUT', '/tickets/DEV-2/tags/a', { value: 'b' })).status).toBe(403);
+        expect((await call(tokens.agent, 'POST', '/tickets/DEV-2/move', { to: 'in-progress' })).status).toBe(403);
+    });
+
+    it('comments on any ticket, as itself', async () => {
+        const { call, tokens } = await world();
+
+        expect((await call(tokens.agent, 'POST', '/tickets/DEV-2/comments', { comment: 'Seen this' })).status).toBe(200);
+        expect((await call(tokens.human, 'GET', '/tickets/DEV-2/log')).body.at(-1)).toMatchObject({ type: 'comment', author: 'builder (DEV-1 r1)' });
+    });
+
+    it('lifts ticket blockers, but not the ones that wait on the owner', async () => {
+        const { call, tokens } = await world();
+        await call(tokens.agent, 'POST', '/tickets/DEV-1/block', { ticket: 'DEV-2' });
+        await call(tokens.agent, 'POST', '/tickets/DEV-1/block', { reason: 'Owner: a key' });
+
+        expect((await call(tokens.agent, 'POST', '/tickets/DEV-1/unblock', { ticket: 'DEV-2' })).status).toBe(200);
+        expect(await call(tokens.agent, 'POST', '/tickets/DEV-1/unblock', {})).toMatchObject({ status: 403, body: { error: 'ForbiddenError', code: 7 } });
+        expect((await call(tokens.human, 'POST', '/tickets/DEV-1/unblock', {})).status).toBe(200);
+    });
+
+    it('does not move a ticket out of a status where people decide, while the owner does', async () => {
+        const { call, tokens } = await world((config) => {
+            config.boards.development.columns.todo.statuses.backlog.queued = false;
+        });
+        const created = (await call(tokens.agent, 'POST', '/tickets', { board: 'DEV', title: 'Needs the owner', priority: 3, status: 'backlog' })).body;
+
+        expect(await call(tokens.agent, 'POST', `/tickets/${created.id}/move`, { to: 'ready' })).toMatchObject({ status: 403, body: { code: 7 } });
+        expect((await call(tokens.human, 'POST', `/tickets/${created.id}/move`, { to: 'ready' })).body.status).toBe('ready');
+    });
+
+    it('moves its held ticket only as pending, until the dispatcher commits', async () => {
+        const { call, tokens } = await world();
+        const moved = await call(tokens.agent, 'POST', '/tickets/DEV-1/move', { to: 'in-progress', comment: 'starting' });
+
+        expect(moved.body).toMatchObject({ status: 'ready', pendingMove: { to: 'in-progress' } });
+        const committed = await call(tokens.dispatcher, 'POST', '/dispatch/tickets/DEV-1/commit', {});
+        expect(committed.body).toMatchObject({ status: 'in-progress', pendingMove: null, hold: null });
+        expect((await call(tokens.human, 'GET', '/tickets/DEV-1/log')).body.filter((entry: any) => entry.type === 'move'))
+            .toEqual([expect.objectContaining({ author: 'builder (DEV-1 r1)', comment: 'starting' })]);
+    });
+});
+
+describe('a dispatcher', () => {
+    it('creates tickets and comments, but changes them only through /dispatch', async () => {
+        const { call, tokens } = await world();
+
+        expect((await call(tokens.dispatcher, 'POST', '/tickets', { board: 'DEV', title: 'Conflict', priority: 1 })).body.createdBy).toBe('dispatch-test');
+        expect((await call(tokens.dispatcher, 'POST', '/tickets/DEV-2/comments', { comment: 'note' })).status).toBe(200);
+        expect((await call(tokens.dispatcher, 'PATCH', '/tickets/DEV-2', { title: 'x' })).status).toBe(403);
+        expect((await call(tokens.dispatcher, 'POST', '/tickets/DEV-2/move', { to: 'in-progress' })).status).toBe(403);
+        expect((await call(tokens.dispatcher, 'PUT', '/tickets/DEV-2/tags/a', { value: 'b' })).status).toBe(403);
+        expect((await call(tokens.dispatcher, 'POST', '/dispatch/tickets/DEV-2/assign', { assignees: ['builder'] })).body.assignees).toEqual(['builder']);
+    });
+});
+
+describe('agent tokens', () => {
+    it('are only for a held ticket, and named after the agent, the ticket and the run', async () => {
+        const { call, tokens } = await world();
+
+        expect(await call(tokens.dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-2', run: 'r1', name: 'builder', minutes: 5 }))
+            .toMatchObject({ status: 409, body: { error: 'ConflictError', code: 5 } });
+        expect((await call(tokens.agent, 'GET', '/whoami')).body).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1' } });
+    });
+
+    it.each(['commit', 'abort'])('are revoked by %s', async (end) => {
+        const { call, tokens } = await world();
+
+        await call(tokens.dispatcher, 'POST', `/dispatch/tickets/DEV-1/${end}`, end === 'abort' ? { reason: 'stopped' } : {});
+        expect(await call(tokens.agent, 'GET', '/whoami')).toMatchObject({ status: 401, body: { error: 'UnauthorizedError', code: 7 } });
+    });
+
+    it('expire after their minutes', async () => {
+        const { call, tokens } = await world();
+        const short = (await call(tokens.dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r3', name: 'builder', minutes: 1 })).body;
+
+        expect((await call(short.token, 'GET', '/whoami')).status).toBe(200);
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+        expect(await call(short.token, 'GET', '/whoami')).toMatchObject({ status: 401, body: { message: expect.stringContaining('expired') } });
+    });
+
+    it('can be revoked one by one', async () => {
+        const { call, tokens, otherAgentToken } = await world();
+
+        expect((await call(tokens.dispatcher, 'DELETE', `/dispatch/agent-tokens/${otherAgentToken}`)).body).toEqual({ revoked: true });
+        // only agent tokens go this way
+        const humans = (await call(tokens.human, 'GET', '/admin/tokens')).body.filter((token: any) => token.role === 'human');
+        expect((await call(tokens.dispatcher, 'DELETE', `/dispatch/agent-tokens/${humans[0].id}`)).status).toBe(404);
+    });
+});
+
+describe('tokens', () => {
+    it('are refused when unknown, revoked or missing', async () => {
+        const { call, tokens, humanTokenId } = await world();
+        const spare = (await call(tokens.human, 'POST', '/admin/tokens', { name: 'other', role: 'human' })).body;
+        await call(tokens.human, 'DELETE', `/admin/tokens/${spare.id}`);
+
+        for (const token of ['kanban_nope', spare.token, undefined]) {
+            expect(await call(token, 'GET', '/boards')).toMatchObject({ status: 401, body: { error: 'UnauthorizedError', code: 7 } });
+        }
+
+        expect(humanTokenId).toBeDefined();
+    });
+});

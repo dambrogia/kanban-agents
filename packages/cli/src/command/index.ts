@@ -1,5 +1,7 @@
+import { config, token, whoami } from '#src/command/admin';
 import { board } from '#src/command/board';
+import { dispatch } from '#src/command/dispatch';
 import { search } from '#src/command/search';
 import { ticket } from '#src/command/ticket';
 
-export default [board, ticket, search];
+export default [board, ticket, search, dispatch, config, token, whoami];

@@ -1,0 +1,50 @@
+{
+    "name": "@kanban-agents/server",
+    "description": "The kanban HTTP API: boards and tickets for the owner, dispatchers and agents, each with their own token",
+    "version": "0.0.1",
+    "type": "module",
+    "bin": {
+        "kanban-server": "bin/kanban-server.js"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./testing": {
+            "types": "./dist/testing.d.ts",
+            "default": "./dist/testing.js"
+        }
+    },
+    "files": [
+        "bin",
+        "dist"
+    ],
+    "engines": {
+        "node": ">=22.12"
+    },
+    "scripts": {
+        "build": "tsc",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "test": "npm run build && vitest run",
+        "spec": "node dist/bin/kanban-server.js spec ../client/openapi.json"
+    },
+    "dependencies": {
+        "@hono/node-server": "^2.1.12",
+        "@hono/zod-openapi": "^1.6.4",
+        "@kanban-agents/core": "*",
+        "@kanban-agents/store": "*",
+        "hono": "^5.0.3",
+        "zod": "^4.6.7"
+    },
+    "devDependencies": {
+        "@types/node": "^24.19.5",
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.2"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/server"
+    }
+}

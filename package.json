@@ -6,6 +6,8 @@
     "workspaces": [
         "packages/core",
         "packages/store",
+        "packages/server",
+        "packages/client",
         "packages/cli",
         "packages/dispatch"
     ],

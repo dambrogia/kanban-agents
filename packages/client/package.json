@@ -1,0 +1,35 @@
+{
+    "name": "@kanban-agents/client",
+    "description": "A typed client for the kanban HTTP API",
+    "version": "0.0.1",
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "engines": {
+        "node": ">=22.12"
+    },
+    "scripts": {
+        "build": "tsc",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "test": "npm run build && vitest run"
+    },
+    "devDependencies": {
+        "@kanban-agents/server": "*",
+        "@types/node": "^24.19.5",
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.2"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/client"
+    },
+    "dependencies": {}
+}

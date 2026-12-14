@@ -1,0 +1,36 @@
+import {
+    BlockedError, ConfigError, ConflictError, ForbiddenError, InvalidError, MoveError, NotFoundError, TooLargeError, WipLimitError,
+} from '@kanban-agents/core';
+
+/** No valid token. */
+export class UnauthorizedError extends Error {
+    override name = 'UnauthorizedError';
+}
+
+/** Nothing works before the owner applies a board config. */
+export class NoConfigError extends Error {
+    override name = 'NoConfigError';
+}
+
+/** What every error response has. code is the exit code the kanban CLI uses for it. */
+export type ErrorBody = { error: string; message: string; code: number };
+
+export type HttpError = { status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 500 | 503; body: ErrorBody };
+
+/** The HTTP status and the CLI's exit code for each kind of error. */
+export function toHttp(error: unknown): HttpError {
+    const message = error instanceof Error ? error.message : String(error);
+    const body = (code: number) => ({ error: error instanceof Error ? error.name : 'Error', message, code });
+
+    if (error instanceof NotFoundError) return { status: 404, body: body(3) };
+    if (error instanceof MoveError || error instanceof BlockedError || error instanceof WipLimitError) return { status: 422, body: body(2) };
+    if (error instanceof ConflictError) return { status: 409, body: body(5) };
+    if (error instanceof ConfigError) return { status: 400, body: body(4) };
+    if (error instanceof TooLargeError) return { status: 413, body: body(8) };
+    if (error instanceof InvalidError) return { status: 400, body: body(1) };
+    if (error instanceof ForbiddenError) return { status: 403, body: body(7) };
+    if (error instanceof UnauthorizedError) return { status: 401, body: body(7) };
+    if (error instanceof NoConfigError) return { status: 503, body: body(4) };
+
+    return { status: 500, body: { error: 'InternalError', message, code: 1 } };
+}

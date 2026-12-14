@@ -1,6 +1,6 @@
 import { Board, type Column } from './board.js';
 import type { KanbanConfig } from './config.js';
-import { BlockedError, ConflictError, InvalidError, MoveError, NotFoundError, WipLimitError } from './errors.js';
+import { BlockedError, ConflictError, ForbiddenError, InvalidError, MoveError, NotFoundError, TooLargeError, WipLimitError } from './errors.js';
 import { checkLogEvent, type Activity, type LogEntry, type LogEvent, type LogRecord } from './log.js';
 import { parseSearch, type SearchResult } from './search.js';
 import { describeBlockers, Snapshot, uniqueBoards, type BlockerState, type StaleTicket } from './snapshot.js';
@@ -41,6 +41,11 @@ export type MoveOptions = {
     take?: boolean | undefined;
     /** Keeps it out of the queue for this long. The default comes from the new status. */
     delayMinutes?: number | undefined;
+    /**
+     * Made by the owner. Only the owner may move a ticket out of a status where people do the work
+     * (queued: false): that is how they answer.
+     */
+    owner?: boolean | undefined;
 };
 
 export type PopOptions = {
@@ -51,6 +56,8 @@ export type PopOptions = {
      * boards: if another group shares one of them, that group's pops use up room here too.
      */
     maxTaken?: number | undefined;
+    /** Who takes it, for the log. */
+    author?: string | undefined;
 };
 
 export type HealthOptions = {
@@ -201,6 +208,10 @@ export class Kanban {
                 throw new InvalidError(`${id} can't be delayed in ${to}, because it is finished there`);
             }
 
+            if (! options.owner && ! snapshot.boardOf(ticket).status(ticket.status).queued) {
+                throw new ForbiddenError(`${id} is in ${ticket.status}, where people decide. Only the owner can move it on`);
+            }
+
             return this.view(snapshot, await this.applyMove(tx, snapshot, ticket, to, options, false));
         });
     }
@@ -218,6 +229,7 @@ export class Kanban {
                 }));
             }
 
+            // the move was checked when it was recorded, including who may make it
             const { to, at: _at, ...options } = ticket.pendingMove;
             return this.view(snapshot, await this.applyMove(tx, snapshot, ticket, to, { ...options, author: options.author ?? author }, true));
         });
@@ -328,8 +340,12 @@ export class Kanban {
         });
     }
 
-    /** Without a ticket, removes the blockers that aren't tickets. */
-    async unblock(id: string, blocker?: string, author?: string): Promise<TicketView> {
+    /** Without a ticket, removes the blockers that aren't tickets. Only the owner may do that: they wait on people. */
+    async unblock(id: string, blocker?: string, author?: string, { owner = false }: { owner?: boolean } = {}): Promise<TicketView> {
+        if (blocker === undefined && ! owner) {
+            throw new ForbiddenError(`Only the owner can lift ${id}'s blockers that aren't tickets: they wait on people`);
+        }
+
         return this.change(id, (ticket) => {
             const blockedBy = ticket.blockedBy.filter((existing) => existing.ticket !== blocker);
 
@@ -349,7 +365,7 @@ export class Kanban {
     }
 
     /** Takes the next ticket from these boards, so nobody else gets it. Its status stays the same. */
-    async pop(boardIds: string[], { statuses, maxTaken }: PopOptions = {}): Promise<TicketView | undefined> {
+    async pop(boardIds: string[], { statuses, maxTaken, author }: PopOptions = {}): Promise<TicketView | undefined> {
         const boards = uniqueBoards(boardIds.map((id) => this.board(id)));
 
         return this.write(async (tx, snapshot) => {
@@ -363,7 +379,7 @@ export class Kanban {
 
             return this.view(snapshot, await this.save(tx, snapshot, next, {
                 changes: { takenAt: new Date().toISOString() },
-                log: { type: 'take' },
+                log: { type: 'take', author },
             }));
         });
     }
@@ -511,7 +527,7 @@ export class Kanban {
         const { attachmentBytes, ticketAttachmentBytes } = this.config.limits;
 
         if (bytes.byteLength > attachmentBytes) {
-            throw new InvalidError(`${name} is ${bytes.byteLength} bytes, but the most for one attachment is ${attachmentBytes}`);
+            throw new TooLargeError(`${name} is ${bytes.byteLength} bytes, but the most for one attachment is ${attachmentBytes}`);
         }
 
         return this.write(async (tx, snapshot) => {
@@ -533,7 +549,7 @@ export class Kanban {
             }
 
             if (total > ticketAttachmentBytes) {
-                throw new InvalidError(`${id}'s attachments would be ${total} bytes, but the most is ${ticketAttachmentBytes}`);
+                throw new TooLargeError(`${id}'s attachments would be ${total} bytes, but the most is ${ticketAttachmentBytes}`);
             }
 
             const info = await tx.putAttachment(ticket.id, name, bytes, new Date().toISOString());
@@ -577,7 +593,7 @@ export class Kanban {
         const limit = this.config.limits.ticketBytes;
 
         if (bytes > limit) {
-            throw new InvalidError(`The ticket's markdown is ${bytes} bytes, but the most is ${limit}. Put the rest in an attachment`);
+            throw new TooLargeError(`The ticket's markdown is ${bytes} bytes, but the most is ${limit}. Put the rest in an attachment`);
         }
     }
 
@@ -691,7 +707,7 @@ export class Kanban {
         const move = { type: 'move', from, to, author: options.author, comment: options.comment } as const;
 
         if (ticket.hold !== null && ! commit) {
-            const { from: _from, ...recorded } = options;
+            const { from: _from, owner: _owner, ...recorded } = options;
 
             return this.save(tx, snapshot, ticket, {
                 changes: { pendingMove: { ...withoutUndefined(recorded), to, at: new Date().toISOString() } },

@@ -1,11 +1,15 @@
 // Runs from dist in its own process:
 // race.mjs <config> <start time> <process number> create <count> | move <id> <status> | pop [max taken] | pop-boards <boards,…:max taken> <boards,…:max taken> | start | block <process count> | tagged <count> | tag
-import { Kanban } from '@kanban-agents/core';
-import { openStorage } from '@kanban-agents/store';
-import { loadConfig } from '../../dist/command/hooks.js';
+import * as fs from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { Kanban, validateConfig } from '@kanban-agents/core';
+import { openStorage } from '../../dist/index.js';
 
 const [configFile, startAt, number, action, ...args] = process.argv.slice(2);
-const { config, database } = loadConfig(configFile);
+// the test's config file: the boards, and root, the folder of the database
+const { root, ...boards } = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+const config = validateConfig(boards);
+const database = join(resolve(dirname(configFile), root), 'kanban.db');
 // opened before the start, so every process only writes at the same moment
 const storage = openStorage(database);
 const kanban = new Kanban(storage, config);

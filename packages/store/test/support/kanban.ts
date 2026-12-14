@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { onTestFinished } from 'vitest';
 import { Kanban, validateConfig } from '@kanban-agents/core';
-import { SqliteStorage } from '@kanban-agents/store';
+import { SqliteStorage } from '#src/sqlite/storage';
 
 /** A fresh copy of the example config, as JSON to change. */
 export const exampleConfig = () => JSON.parse(

@@ -1,31 +1,25 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
 import { Command } from '@commander-js/extra-typings';
+import { ApiError } from '@kanban-agents/client';
 import commands from '#src/command/index';
-import { BlockedError, ConfigError, ConflictError, MoveError, NotFoundError, WipLimitError } from '@kanban-agents/core';
 
 const packageJson = createRequire(import.meta.url)('../../package.json');
 
 const program = new Command('kanban')
     .description(packageJson.description)
-    .option('-c, --config <config>', 'kanban json config file (default: KANBAN_CONFIG, then the nearest kanban.config.json)')
     .version(packageJson.version)
-    .addHelpText('after', '\nExit codes: 1 general, 2 move not allowed, 3 not found, 4 invalid config, 5 changed by someone else, 6 unhealthy board');
+    .addHelpText('after', `
+The server is KANBAN_URL with KANBAN_TOKEN, or "url" and "token" in ~/.config/kanban/client.json.
 
-commands.forEach((command) => program.addCommand(command(() => program.opts().config)));
+Exit codes: 1 general, 2 move not allowed, 3 not found, 4 invalid or missing config, 5 changed by someone else,
+6 unhealthy board, 7 not allowed for your token, 8 over a size limit`);
+
+commands.forEach((command) => program.addCommand(command()));
 
 try {
     await program.parseAsync();
 } catch (error) {
     console.error(`error: ${error instanceof Error ? error.message : error}`);
-    process.exitCode = exitCode(error);
-}
-
-function exitCode(error: unknown): number {
-    if (error instanceof MoveError || error instanceof BlockedError || error instanceof WipLimitError) return 2;
-    if (error instanceof NotFoundError) return 3;
-    if (error instanceof ConfigError) return 4;
-    if (error instanceof ConflictError) return 5;
-
-    return 1;
+    process.exitCode = error instanceof ApiError ? error.code : 1;
 }

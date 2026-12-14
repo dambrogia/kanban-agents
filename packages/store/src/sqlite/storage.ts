@@ -9,12 +9,13 @@ import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
     ConflictError, NotFoundError,
     type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type SearchHit,
-    type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter, type TicketMeta, type Tx,
+    type ConfigStore, type ConfigVersion, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
+    type TicketMeta, type TokenRecord, type TokenStore, type Tx,
 } from '@kanban-agents/core';
 import { snippet } from '../snippet.js';
 import * as schema from './schema.js';
 
-const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows } = schema;
+const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows, tokens, configVersions } = schema;
 const { content: _content, ...metaColumns } = getTableColumns(tickets);
 
 const MIGRATIONS = fileURLToPath(new URL('../../migrations/sqlite', import.meta.url));
@@ -115,7 +116,13 @@ function migrate(sqlite: Database.Database): void {
 type MetaRow = Omit<typeof tickets.$inferSelect, 'content'>;
 
 class SqliteTx implements Tx {
-    constructor(private readonly db: Db) {}
+    readonly tokens: TokenStore;
+    readonly configs: ConfigStore;
+
+    constructor(private readonly db: Db) {
+        this.tokens = new SqliteTokens(db);
+        this.configs = new SqliteConfigs(db);
+    }
 
     async ticket(id: string): Promise<Ticket | undefined> {
         const row = this.db.select().from(tickets).where(eq(tickets.id, id)).get();
@@ -425,4 +432,49 @@ function chunks<T>(items: T[]): T[][] {
 
 function tagText(tags: Record<string, string>): string {
     return Object.keys(tags).sort().map((name) => tags[name]).join(' ');
+}
+
+class SqliteTokens implements TokenStore {
+    constructor(private readonly db: Db) {}
+
+    async insert(token: TokenRecord, secretHash: string): Promise<void> {
+        this.db.insert(tokens).values({ ...token, secretHash }).run();
+    }
+
+    async bySecret(secretHash: string): Promise<TokenRecord | undefined> {
+        const row = this.db.select(tokenColumns).from(tokens).where(eq(tokens.secretHash, secretHash)).get();
+        return row && { ...row, scope: row.scope ?? null };
+    }
+
+    async list(): Promise<TokenRecord[]> {
+        return this.db.select(tokenColumns).from(tokens).orderBy(desc(tokens.createdAt), asc(tokens.id)).all()
+            .map((row) => ({ ...row, scope: row.scope ?? null }));
+    }
+
+    async revoke(id: string, at: string): Promise<boolean> {
+        return this.db.update(tokens).set({ revokedAt: at }).where(and(eq(tokens.id, id), isNull(tokens.revokedAt))).run().changes > 0;
+    }
+
+    async revokeForTicket(ticket: string, at: string): Promise<number> {
+        return this.db.update(tokens).set({ revokedAt: at })
+            .where(and(eq(tokens.role, 'agent'), isNull(tokens.revokedAt), sql`json_extract(${tokens.scope}, '$.ticket') = ${ticket}`))
+            .run().changes;
+    }
+}
+
+const { secretHash: _secretHash, ...tokenColumns } = getTableColumns(tokens);
+
+class SqliteConfigs implements ConfigStore {
+    constructor(private readonly db: Db) {}
+
+    async current(): Promise<ConfigVersion | undefined> {
+        return this.db.select().from(configVersions).orderBy(desc(configVersions.version)).limit(1).get();
+    }
+
+    async add(config: unknown, appliedBy: string, appliedAt: string): Promise<ConfigVersion> {
+        const version = ((await this.current())?.version ?? 0) + 1;
+        const row = { version, config, appliedBy, appliedAt };
+        this.db.insert(configVersions).values(row).run();
+        return row;
+    }
 }

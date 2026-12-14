@@ -3,7 +3,7 @@ import { runAgent } from '#src/agent';
 import { addWorktree, branchOf, commitAll, deleteBranch, fetch, merge, removeWorktree } from '#src/git';
 import { notify, runHook } from '#src/hooks';
 import { ConfigError, KanbanError } from '#src/errors';
-import { Kanban, type BoardInfo, type Ticket } from '#src/kanban';
+import { Kanban, serverUrl, type BoardInfo, type Ticket } from '#src/kanban';
 import { promptFor, promptPath, render, statusSettings, type Prompt } from '#src/prompt';
 import { backOff, paths, readRecord, withLock, writeRecord } from '#src/state';
 
@@ -48,7 +48,7 @@ export async function supervise(config: Config, id: string, runId: string): Prom
         KANBAN_TICKET: id,
         KANBAN_BOARD: id.slice(0, id.lastIndexOf('-')),
         KANBAN_STATUS: ticket.status,
-        KANBAN_CONFIG: config.kanbanConfig,
+        KANBAN_URL: serverUrl(config),
         KANBAN_WORKTREE: worktree,
         KANBAN_RUN_LOG: log,
     };
@@ -60,8 +60,13 @@ export async function supervise(config: Config, id: string, runId: string): Prom
     addWorktree(config.repo, worktree, branch, config.baseBranch, config.remote);
 
     const setup = runHook(config, 'setup', worktree, env);
+    // the agent gets its own token, which only changes this ticket and the ones it creates, never the dispatcher's
+    const agentEnv = () => ({
+        ...env,
+        KANBAN_TOKEN: kanban.agentToken(id, runId, prompt.agent ?? 'agent', Math.ceil((prompt.timeoutMinutes ?? config.timeoutMinutes) + 10)),
+    });
     const result = setup === 0
-        ? await runAgent(config, prompt, render(prompt.text, ticket, board), worktree, log, env,
+        ? await runAgent(config, prompt, render(prompt.text, ticket, board), worktree, log, agentEnv(),
             () => kanban.heartbeat(id))
         : undefined;
 

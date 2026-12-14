@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
+import { spawnTestServer } from '@kanban-agents/server/testing';
 import { loadConfig, type Config } from '#src/config';
 import { Kanban } from '#src/kanban';
 
@@ -15,6 +16,12 @@ process.env.PATH = `${here('../../../../node_modules/.bin')}:${process.env.PATH}
 
 export type Product = {
     config: Config;
+    /** The server's URL, and the tokens of the owner and of this dispatcher, which is called dispatch-test. */
+    url: string;
+    human: string;
+    dispatcher: string;
+    /** The board config file, which board() applies to the server. */
+    boardFile: string;
     kanban: Kanban;
     repo: string;
     hookLog: string;
@@ -22,10 +29,10 @@ export type Product = {
     prompt: (column: string, status: string, ...lines: string[]) => void;
     /** Writes the workflow's statuses.json. */
     statuses: (settings: unknown) => void;
-    /** Changes the board config, which kanban reads on every call. */
+    /** Changes the board config, and applies it to the server. */
     board: (change: (config: any) => void) => void;
     git: (...args: string[]) => string;
-    /** Runs kanban as a person would, outside the dispatcher. */
+    /** Runs kanban as the owner, outside the dispatcher. */
     cli: (...args: string[]) => any;
     /** A ticket's markdown, through kanban. */
     content: (id: string) => string;
@@ -40,11 +47,23 @@ export type Product = {
 
 /**
  * A product repo with boards DEV and OPS on a shared workflow made from the example's columns, prompts per status, hooks that log to a file,
- * and the fake agent instead of claude.
+ * and the fake agent instead of claude. A kanban server runs in its own process, because the dispatcher calls kanban synchronously.
+ * This process gets KANBAN_URL and the dispatcher's KANBAN_TOKEN, as a dispatcher's user would, until the test ends.
  */
-export function product(settings: Record<string, unknown> = {}): Product {
+export async function product(settings: Record<string, unknown> = {}): Promise<Product> {
     const dir = fs.mkdtempSync(join(tmpdir(), 'kanban-dispatch-'));
     onTestFinished(() => process.env.KEEP_TEST_DIR ? console.log(dir) : fs.rmSync(dir, { recursive: true, force: true }));
+
+    const server = await spawnTestServer();
+    const saved = { url: process.env.KANBAN_URL, token: process.env.KANBAN_TOKEN };
+    process.env.KANBAN_URL = server.url;
+    process.env.KANBAN_TOKEN = server.dispatcher;
+    onTestFinished(async () => {
+        restore('KANBAN_URL', saved.url);
+        restore('KANBAN_TOKEN', saved.token);
+        await server.close();
+    });
+    const owner = { ...process.env, KANBAN_URL: server.url, KANBAN_TOKEN: server.human };
 
     const repo = join(dir, 'repo');
     const hookLog = join(dir, 'hooks.log');
@@ -56,14 +75,16 @@ export function product(settings: Record<string, unknown> = {}): Product {
     git('config', 'user.name', 'test');
 
     const board = JSON.parse(fs.readFileSync(join(core, 'example.config.json'), 'utf8'));
-    board.root = join(dir, 'board');
     const { columns, wipLimit, ...development } = board.boards.development;
     board.workflows = { delivery: { wipLimit, columns } };
     board.boards = {
         development: { ...development, workflow: 'delivery' },
         ops: { label: 'Ops', prefix: 'OPS', workflow: 'delivery' },
     };
-    fs.writeFileSync(join(repo, 'kanban.config.json'), JSON.stringify(board, null, 2));
+    const boardFile = join(dir, 'kanban.config.json');
+    const applyBoard = () => execFileSync('kanban', ['config', 'apply', boardFile], { encoding: 'utf8', env: owner });
+    fs.writeFileSync(boardFile, JSON.stringify(board, null, 2));
+    applyBoard();
     fs.writeFileSync(join(repo, '.gitignore'), '.kanban-dispatch/\n');
     fs.writeFileSync(join(repo, 'shared.txt'), 'base\n');
 
@@ -75,7 +96,6 @@ export function product(settings: Record<string, unknown> = {}): Product {
 
     const log = (name: string) => `echo "${name} $KANBAN_TICKET $KANBAN_STATUS \${KANBAN_RUN_EXIT:-}" >> ${hookLog}`;
     fs.writeFileSync(join(repo, 'kanban-dispatch.json'), JSON.stringify({
-        kanbanConfig: './kanban.config.json',
         groups: [{ boards: ['DEV', 'OPS'], maxTaken: 2 }],
         promptsDir: './workflows',
         hooks: { setup: log('setup'), after: log('after'), afterMerge: log('afterMerge'), notify: `echo "notify $KANBAN_NOTIFY_LEVEL $KANBAN_NOTIFY_MESSAGE" >> ${hookLog}` },
@@ -88,15 +108,8 @@ export function product(settings: Record<string, unknown> = {}): Product {
     git('commit', '-q', '-m', 'start');
 
     const config = loadConfig(join(repo, 'kanban-dispatch.json'));
-    const cli = (...args: string[]) => JSON.parse(execFileSync('kanban', args, {
-        encoding: 'utf8',
-        env: { ...process.env, KANBAN_CONFIG: config.kanbanConfig },
-    }));
-
-    const content = (id: string) => execFileSync('kanban', ['ticket', 'view', id, '--content'], {
-        encoding: 'utf8',
-        env: { ...process.env, KANBAN_CONFIG: config.kanbanConfig },
-    });
+    const cli = (...args: string[]) => JSON.parse(execFileSync('kanban', args, { encoding: 'utf8', env: owner }));
+    const content = (id: string) => execFileSync('kanban', ['ticket', 'view', id, '--content'], { encoding: 'utf8', env: owner });
 
     const change = (fn: (settings: any) => void) => {
         const settings = JSON.parse(fs.readFileSync(config.file, 'utf8'));
@@ -106,12 +119,14 @@ export function product(settings: Record<string, unknown> = {}): Product {
     };
 
     const result: Product = {
-        config, kanban: new Kanban(config), repo, hookLog, prompt, git, cli, content,
+        config, url: server.url, human: server.human, dispatcher: server.dispatcher, boardFile,
+        kanban: new Kanban(config), repo, hookLog, prompt, git, cli, content,
         statuses: (settings) => fs.writeFileSync(join(repo, 'workflows/delivery/statuses.json'), JSON.stringify(settings)),
         board: (change) => {
-            const value = JSON.parse(fs.readFileSync(config.kanbanConfig, 'utf8'));
+            const value = JSON.parse(fs.readFileSync(boardFile, 'utf8'));
             change(value);
-            fs.writeFileSync(config.kanbanConfig, JSON.stringify(value));
+            fs.writeFileSync(boardFile, JSON.stringify(value));
+            applyBoard();
         },
         hook: (name, command) => change((settings) => { settings.hooks[name] = command; }),
         addRemote: () => {
@@ -136,3 +151,11 @@ export function product(settings: Record<string, unknown> = {}): Product {
 
 export const hooks = (product: Product) =>
     fs.existsSync(product.hookLog) ? fs.readFileSync(product.hookLog, 'utf8').trim().split('\n').map((line) => line.trim()) : [];
+
+function restore(name: string, value: string | undefined): void {
+    if (value === undefined) {
+        delete process.env[name];
+    } else {
+        process.env[name] = value;
+    }
+}

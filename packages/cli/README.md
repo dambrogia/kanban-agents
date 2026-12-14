@@ -1,21 +1,38 @@
 # kanban
 
-Kanban boards for agents. Each ticket has a markdown text and attachments, and moves between statuses, but only along the edges that the config allows. Tickets are kept in a sqlite database, through `@kanban-agents/store`, and the rules are in `@kanban-agents/core`.
+Kanban boards for agents. Each ticket has a markdown text and attachments, and moves between statuses, but only along the edges that the config allows. `kanban` is a client of the kanban server (`packages/server`), which keeps the tickets and checks every rule.
 
 ## Setup
 
-Needs Node 22.12 or later.
-
-From the root of kanban-agents:
+Needs Node 22.12 or later, and a running `kanban-server` (see its README). From the root of kanban-agents:
 
 ```sh
 npm install                 # installs and builds every package
 npm link -w packages/cli   # makes `kanban` available everywhere
 ```
 
-Copy `packages/core/example.config.json` to a `kanban.config.json`, add a `root`, adjust it, and check it with `kanban board list`.
+Point it at the server, with a token from `kanban-server token create` or `kanban token create`:
 
-The CLI uses `--config`, then the `KANBAN_CONFIG` variable, then the nearest `kanban.config.json` going up from the current folder. The database is `KANBAN_DATABASE`, or `kanban.db` in `root`. All agents have to share one database.
+```sh
+export KANBAN_URL=http://127.0.0.1:7420 KANBAN_TOKEN=kanban_…
+# or, so it stays: ~/.config/kanban/client.json, mode 600
+{ "url": "http://127.0.0.1:7420", "token": "kanban_…" }
+```
+
+Each variable wins over the file on its own. Then write a board config, starting from `packages/core/example.config.json`, and apply it:
+
+```sh
+kanban config apply kanban.config.json
+kanban board list
+```
+
+**Roles.** Every token has one, and everything done with a token is logged under its name:
+
+| Role | May |
+|---|---|
+| `human` | Everything: apply the config, create tokens, move tickets out of statuses where people decide, lift blockers that are reasons |
+| `dispatcher` | Read, take tickets from the queue and run work on them (`kanban dispatch …`), create tickets and comment |
+| `agent` | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created. Its token comes from the dispatcher for one run |
 
 To give agents the skills, link them into a project:
 
@@ -28,9 +45,10 @@ ln -s "$PWD/skills/kanban-ticket" "$PWD/skills/kanban-dispatch" <project>/.claud
 
 ## Config
 
+The board config is a JSON file in your project, applied to the server with `kanban config apply`. The server refuses one that drops a board or status that an unarchived ticket is in.
+
 | Field | |
 |---|---|
-| `root` | Folder for `kanban.db`, unless `KANBAN_DATABASE` is set. A relative path starts from the config file's folder. Goes away once the CLI talks to a server (phase 3 of `docs/kanban-agents-PLAN.md`) |
 | `limits` | Optional. Sizes in bytes: `ticketBytes` for the markdown (64 KB), `attachmentBytes` for one attachment (10 MB), `ticketAttachmentBytes` for all of a ticket's attachments (50 MB) |
 | `workflows` | Optional. Columns that several boards share, by name: `{ "wipLimit": 3, "columns": { … } }` |
 | `boards` | Boards by ID |
@@ -97,11 +115,21 @@ For example, a status where a person reviews a design, and one that checks a rel
 
 Put statuses like these in a column with `"countsTowardWip": false`. Otherwise, tickets that only wait keep new work from starting.
 
-IDs are lowercase letters, digits and dashes. `src/config.schema.json` describes the format for editors. The rules that span several fields, such as having one start column, are only checked by the CLI.
+IDs are lowercase letters, digits and dashes. `packages/core/config.schema.json` describes the format for editors. The rules that span several fields, such as having one start column, are only checked by the server.
 
 ## Commands
 
-Run `kanban board --help`, `kanban ticket --help` or `kanban search --help` for the full list, and add `--help` to a command for its options.
+Run `kanban --help` for the groups, `kanban <group> --help` for their commands, and add `--help` to a command for its options:
+
+| Group | |
+|---|---|
+| `board` | Look at boards: columns, statuses, the queue (`peek`), activity, health, stale and blocked tickets. `archive` is for the owner |
+| `ticket` | Create, view, move, edit, tag, comment, block, and attachments |
+| `search` | Full-text search |
+| `dispatch` | Take tickets from the queue and run work on them: `pop`, `hold`, `commit`, `abort`, `heartbeat`, `release`, `delay`, `assign`, `block`, `agent-token`. For dispatchers and the owner |
+| `config` | `apply` and `show` the board config. For the owner |
+| `token` | `create`, `list` and `revoke` tokens. For the owner |
+| `whoami` | The name, role and scope of your token |
 
 Output is JSON, except for `board view --table`, `board blocked --table` and `ticket view --content`. Errors go to stderr.
 
@@ -115,47 +143,51 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 
 | Exit code | |
 |---|---|
-| 1 | General, including wrong options and input that breaks a rule, such as markdown over its limit |
+| 1 | General, including wrong options, input that breaks a rule, and a server that can't be reached |
 | 2 | Move not allowed: no edge, blocked, or the board is at its WIP limit |
 | 3 | Board, column, status or ticket not found |
-| 4 | Invalid or missing config |
+| 4 | Invalid or missing config: the board config, no config applied yet, or no `KANBAN_URL`/token |
 | 5 | Someone else changed the ticket first |
 | 6 | `board health` found a problem |
+| 7 | Not allowed for your token: wrong role, another agent's ticket, or a token that is unknown, revoked or expired |
+| 8 | Over a size limit: the markdown or an attachment |
 
 ## How it works
 
-**Queue.** `board peek` and `board pop` offer unfinished tickets that aren't taken, blocked or delayed, and aren't in a status with `queued: false`. The order is priority (1 first), then closest to the end column, then oldest. While the board is at its WIP limit, tickets that are ready to start are left out.
+**Queue.** `board peek` and `dispatch pop` offer unfinished tickets that aren't taken, blocked or delayed, and aren't in a status with `queued: false`. The order is priority (1 first), then closest to the end column, then oldest. While the board is at its WIP limit, tickets that are ready to start are left out.
 
 **WIP limit.** When the board is at its limit, no ticket can leave the start column, except to be dropped. Tickets that were already started can always move, forward or back, so work is never stuck halfway. Blocked tickets count too. A ticket that started work is waiting on can start despite the limit, directly or through other blockers, or a board full of blocked tickets would never move again.
 
-**Several boards.** `board peek` and `board pop` take one or more boards, and treat them as one queue: by priority, then how far along its board's workflow a ticket is, then oldest by creation. Ticket numbers can't be compared between boards.
+**Several boards.** `board peek` and `dispatch pop` take one or more boards, and treat them as one queue: by priority, then how far along its board's workflow a ticket is, then oldest by creation. Ticket numbers can't be compared between boards.
 
-**Taken.** `board pop` marks a ticket as taken, so nobody else gets it. With `--max-taken=2`, it only takes one while fewer than 2 tickets are taken on the boards it was given, which limits how much runs at once. Groups of boards get their own limits:
+**Taken.** `dispatch pop` marks a ticket as taken, so nobody else gets it. With `--max-taken=2`, it only takes one while fewer than 2 tickets are taken on the boards it was given, which limits how much runs at once. Groups of boards get their own limits:
 
 ```sh
-kanban board pop AB OPS --max-taken=2    # at most 2 across AB and OPS
-kanban board pop DEV SEC --max-taken=1   # at most 1 across DEV and SEC
+kanban dispatch pop AB OPS --max-taken=2    # at most 2 across AB and OPS
+kanban dispatch pop DEV SEC --max-taken=1   # at most 1 across DEV and SEC
 ```
 
 > **Warning: don't put a board in two groups.** A pop only checks the boards it was given. If `DEV,SUP` and `SUP,OPS` both have `--max-taken=2`, a pop for `SUP,OPS` that takes a SUP ticket also uses up room in `DEV,SUP`, without that group being checked. Each group can then end up over its limit, up to the sum of both limits. Groups that share no board always stay within their own limit. Only `pop` checks the limit: `ticket move --take` doesn't. Two things clear the mark:
 
 - `ticket move`, because the work for that status is done. Add `--take` to keep the ticket taken in its new status.
-- `ticket release`, which puts the ticket back in the queue without moving it.
+- `dispatch release`, which puts the ticket back in the queue without moving it.
 
 **Holds.** Whoever runs the work on a taken ticket can hold it, such as a dispatcher that still has to merge the work after the agent is done. While a ticket is held:
 
 - `peek` and `pop` skip it, and `release` refuses.
 - `ticket move` checks the move as usual, but only records it as `pendingMove`. The status stays the same.
-- `ticket commit` ends the hold and applies the recorded move, after checking it again. If it no longer fits, for example because the board reached its WIP limit, nothing changes.
-- `ticket abort --reason` ends the hold, discards the recorded move, and releases the ticket.
+- `dispatch commit` ends the hold and applies the recorded move, after checking it again. If it no longer fits, for example because the board reached its WIP limit, nothing changes.
+- `dispatch abort --reason` ends the hold, discards the recorded move, and releases the ticket.
+- Both end the run's agent tokens.
 
 ```sh
-kanban ticket hold DEV-12 --by run-3f9a
-kanban ticket move DEV-12 in-review          # recorded, not applied
-kanban ticket commit DEV-12                  # now DEV-12 is in in-review
+kanban dispatch hold DEV-12 --by run-3f9a                          # as the dispatcher
+kanban dispatch agent-token DEV-12 --run 3f9a --name builder --minutes 70
+kanban ticket move DEV-12 in-review                                # as the agent: recorded, not applied
+kanban dispatch commit DEV-12                                      # now DEV-12 is in in-review
 ```
 
-A held ticket is also taken, so if its holder dies, it shows up in `board stale` once `takenStaleAfterMinutes` have passed. `ticket heartbeat` restarts that clock, with an entry in the log instead of a comment.
+A held ticket is also taken, so if its holder dies, it shows up in `board stale` once `takenStaleAfterMinutes` have passed. `dispatch heartbeat` restarts that clock, with an entry in the log instead of a comment.
 
 **Delays.** A ticket with a `waitUntil` stays out of the queue until that time. It comes from `delayMinutes` on the status, or from `--delay-minutes` on `ticket new`, `move` or `edit`, which goes first. The delay counts from the moment the ticket enters the status. The next move ends it, and so does `ticket edit --delay-minutes=0`.
 
@@ -172,7 +204,7 @@ kanban board view OPS --tag project:dga                    # only tickets with a
 
 **Assignees.** Names that the board stores but doesn't interpret. `ticket move` removes them, so name the new ones with `--assign` every time you move a ticket, even if they stay the same.
 
-**Blockers.** A blocked ticket can only move to the end column. A blocking ticket stops counting once it is in its end column, and the tickets it blocked get a note in their log. Tickets can block each other across boards.
+**Blockers.** A blocked ticket can only move to the end column. A blocker that is a reason, such as `--reason "Owner: the API key"`, waits on a person: only the owner lifts it, with `ticket unblock`. A blocking ticket stops counting once it is in its end column, and the tickets it blocked get a note in their log. Tickets can block each other across boards.
 
 **Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change to the ticket, including comments and attachments. Blocked tickets are never stale, and for delayed tickets the clock starts when the delay is over.
 
@@ -182,7 +214,7 @@ kanban board view OPS --tag project:dga                    # only tickets with a
 - Unfinished tickets exist, but none of them is queued, taken, delayed or with a person.
 - Tickets are stale or looping.
 
-A ticket is pulled when it goes from free to taken, by `board pop` or `ticket move --take`. An empty queue is healthy. `board activity DEV -n 20` shows the latest takes, moves and releases.
+A ticket is pulled when it goes from free to taken, by `dispatch pop` or `ticket move --take`. An empty queue is healthy. `board activity DEV -n 20` shows the latest takes, moves and releases.
 
 **Search.** `kanban search login "single sign on" -saml` finds tickets that have every word and phrase, and none of the `-` ones, in their title, markdown, tag values or text attachments. The best matches come first, with a snippet that shows each match in `[brackets]`. A match in the title weighs most, then the markdown and tags, then attachments. Archived tickets are included unless you give `--no-archived`. `--board=DEV,SUP` limits the boards, and `-n` the number of results (20).
 
@@ -204,25 +236,25 @@ Names are letters, digits, dots, dashes and underscores, with `/` between folder
 
 **Archive.** `board archive` sets `archivedAt` on finished tickets that had no change for `--days` (30). They leave the board's columns, but can still be viewed and searched, and keep their number. They can't be changed any more.
 
-**Transactions.** Every command is one transaction on the database, which checks the rules and writes in one go. Two agents that move the same ticket at once can't both succeed: the second one sees the first one's change and fails, or finds the move no longer allowed. Every write raises the ticket's `version` by one.
+**People decide.** In a status with `queued: false`, only the owner moves the ticket on. That is how they answer a question or give an approval.
+
+**Transactions.** Every command is one transaction on the server's database, which checks the rules and writes in one go. Two agents that move the same ticket at once can't both succeed: the second one sees the first one's change and fails, or finds the move no longer allowed. Every write raises the ticket's `version` by one.
 
 ## Housekeeping
 
 ```cron
-0 3 * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board archive --days=30
-*/15 * * * *  KANBAN_CONFIG=/path/to/kanban.config.json kanban board health DEV --minutes=60 || <send an alert>
+0 3 * * *  kanban board archive --days=30
+*/15 * * * *  kanban board health DEV --minutes=60 || <send an alert>
 ```
 
 Run `board health` from cron and not from the dispatcher: if the dispatcher is what died, it can't report that. Make `--minutes` longer than the time between two runs of the dispatcher.
 
-Back up `kanban.db` with `sqlite3 kanban.db ".backup <file>"`, which is safe while agents work. Copying the file isn't.
-
-Cron has a short `PATH`, so you may need the full path to `kanban` and `node`. `board stale` only reports, so let the dispatcher run it: it decides what to do with each ticket.
+Cron reads `~/.config/kanban/client.json` of the user it runs as. `archive` needs the owner's token. Cron has a short `PATH`, so you may need the full path to `kanban` and `node`. `board stale` only reports, so let the dispatcher run it: it decides what to do with each ticket.
 
 ## Development
 
 ```sh
-npm test            # builds first, because some tests run the built CLI
+npm test            # builds first, then runs the built CLI against a server started for each test
 npm run typecheck   # includes the tests
 ```
 

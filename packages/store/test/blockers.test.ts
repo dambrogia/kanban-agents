@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Kanban, validateConfig } from '@kanban-agents/core';
-import { exampleConfig, tempBoards } from './support/kanban.js';
+import { ForbiddenError, Kanban, validateConfig } from '@kanban-agents/core';
+import { exampleConfig, tempBoards, tempKanban } from './support/kanban.js';
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T12:00:00.000Z') }); });
 afterEach(() => { vi.useRealTimers(); });
@@ -57,5 +57,30 @@ describe('blockers that are gone or finished', () => {
         const archived = await kanban.ticket('DEV-1');
         expect(archived.blocked).toBe(false);
         expect(archived.blockers).toEqual([{ ticket: 'DEV-2', at: expect.any(String), status: 'cancelled', blocking: false }]);
+    });
+});
+
+describe('the owner', () => {
+    it('is the only one who lifts blockers that are not tickets', async () => {
+        const { kanban } = tempBoards();
+        await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
+        await kanban.block('DEV-1', { reason: 'Owner: the API key' });
+
+        await expect(kanban.unblock('DEV-1')).rejects.toThrow(ForbiddenError);
+        expect((await kanban.ticket('DEV-1')).blocked).toBe(true);
+        await kanban.unblock('DEV-1', undefined, 'human', { owner: true });
+        expect((await kanban.ticket('DEV-1')).blocked).toBe(false);
+    });
+
+    it('is the only one who moves a ticket out of a status where people decide', async () => {
+        const { kanban } = tempKanban((value) => {
+            value.boards.development.columns.todo.statuses.ready.queued = false;
+        });
+        await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
+
+        await expect(kanban.move('DEV-1', 'in-progress')).rejects.toThrow(ForbiddenError);
+        expect((await kanban.move('DEV-1', 'in-progress', { owner: true })).ticket.status).toBe('in-progress');
+        // and anyone moves it on from there
+        expect((await kanban.move('DEV-1', 'in-review')).ticket.status).toBe('in-review');
     });
 });

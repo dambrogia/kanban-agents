@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { InvalidArgumentError } from '@commander-js/extra-typings';
-import { TAG_PART } from '@kanban-agents/core';
+/** Tag names and values. No separators, so name:value can't be misread. */
+const TAG_PART = /^[A-Za-z0-9_-]+$/;
 
 /** An empty value gives an empty list, which clears the field. */
 export function csv(value: string): string[] {

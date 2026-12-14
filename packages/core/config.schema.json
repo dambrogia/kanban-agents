@@ -7,10 +7,6 @@
         "boards"
     ],
     "properties": {
-        "root": {
-            "description": "Folder for kanban.db, unless KANBAN_DATABASE is set. Relative paths start from the config file's folder. Read by the CLI only; the board config itself is everything else.",
-            "$ref": "#/$defs/text"
-        },
         "limits": {
             "description": "Size limits in bytes. Any left out keep their default.",
             "type": "object",

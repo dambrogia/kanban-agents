@@ -7,6 +7,8 @@ description: Read, create, comment on, block and move kanban tickets with the `k
 
 Output is JSON. Add `--help` to any command for its options.
 
+Your token (`KANBAN_TOKEN`) says who you are: the log shows its name for everything you do. An agent's token lets you change your own ticket and the tickets you create. You can read and comment on any ticket. `kanban whoami` shows your name and ticket.
+
 ## Read it first
 
 ```sh
@@ -28,7 +30,7 @@ kanban ticket edit DEV-12 --file ticket.md            # replaces the markdown
 ## While you work
 
 ```sh
-kanban ticket comment DEV-12 "Tests pass, writing the migration" --author <you>
+kanban ticket comment DEV-12 "Tests pass, writing the migration"
 ```
 
 - Comment now and then on long work. Without any activity, the ticket is reported as stale and may go to someone else. Any change counts, including `ticket edit --file` and attachments.
@@ -46,7 +48,7 @@ kanban ticket status DEV-12
 `edges` lists where it can go and when to choose each. Choose by those descriptions, not by the order they are in. `full` lists statuses it can't go to yet, because the board has too much unfinished work to start another ticket.
 
 ```sh
-kanban ticket move DEV-12 in-review --author <you> --comment "Login fixed, tests added"
+kanban ticket move DEV-12 in-review --comment "Login fixed, tests added"
 ```
 
 - Always say why with `--comment` when you move a ticket back or drop it. It is all the next agent has to go on.
@@ -59,11 +61,11 @@ kanban ticket move DEV-12 in-review --author <you> --comment "Login fixed, tests
 ## When you can't continue
 
 ```sh
-kanban ticket block DEV-12 --by=DEV-9 --reason="Needs the new API" --author <you>
-kanban ticket block DEV-12 --reason="Owner has to approve the price" --author <you>
+kanban ticket block DEV-12 --by=DEV-9 --reason="Needs the new API"
+kanban ticket block DEV-12 --reason="Owner has to approve the price"
 ```
 
-Use `--by` when another ticket has to be finished first. That ends the block by itself. Without `--by`, someone has to run `kanban ticket unblock DEV-12` once it is sorted out. To remove a ticket as blocker early, use `--from=DEV-9`.
+Use `--by` when another ticket has to be finished first. That ends the block by itself. Without `--by`, the block waits on the owner, who lifts it with `kanban ticket unblock DEV-12` once it is sorted out: you can't. To remove a ticket as blocker early, use `ticket unblock DEV-12 --from=DEV-9`.
 
 Blocking doesn't hand the ticket back, so tell whoever gave it to you.
 
@@ -105,3 +107,5 @@ Priority 1 is the most urgent. `--status` can be any status in the start column:
 | 3 | Check the ID |
 | 4 | The config is wrong or missing. Report it, don't change it |
 | 5 | Someone else changed the ticket. View it again and decide again, don't just retry |
+| 7 | Your token doesn't allow it, such as another agent's ticket or a status where people decide. Comment on the ticket, or file a new one, instead. Don't look for another token |
+| 8 | Too large: the markdown has a limit of 64 KB, an attachment 10 MB. Put long text in an attachment, and split large files |

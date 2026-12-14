@@ -8,10 +8,12 @@
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
         },
-        "./example.config.json": "./example.config.json"
+        "./example.config.json": "./example.config.json",
+        "./config.schema.json": "./config.schema.json"
     },
     "files": [
         "dist",
+        "config.schema.json",
         "example.config.json"
     ],
     "imports": {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ConflictError, NotFoundError, parseSearch, type LogRecord, type Storage, type Ticket, type TicketFilter } from '@kanban-agents/core';
+import { ConflictError, NotFoundError, parseSearch, type LogRecord, type Storage, type Ticket, type TicketFilter, type TokenRecord } from '@kanban-agents/core';
 import { SqliteStorage } from '#src/sqlite/storage';
 
 /** Each backend runs the same suite. postgres joins once it is supported. */
@@ -177,6 +177,38 @@ describe.each(backends)('%s storage', (_, open) => {
 
         expect(await store.transaction((tx) => tx.deleteAttachment('DEV-1', 'spec.md'))).toBe(true);
         expect(await store.transaction((tx) => tx.deleteAttachment('DEV-1', 'spec.md'))).toBe(false);
+    });
+
+    it('keeps tokens by the hash of their secret, and revokes them one by one or per ticket', async () => {
+        const store = storage();
+        const token = (id: string, changes: Partial<TokenRecord> = {}): TokenRecord => ({
+            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1' }, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, ...changes,
+        });
+        await store.transaction(async (tx) => {
+            await tx.tokens.insert(token('human', { role: 'human', scope: null, createdBy: null }), 'hash-h');
+            await tx.tokens.insert(token('a1'), 'hash-1');
+            await tx.tokens.insert(token('a2', { scope: { ticket: 'DEV-2', run: 'r2' } }), 'hash-2');
+        });
+
+        expect(await store.transaction((tx) => tx.tokens.bySecret('hash-h'))).toEqual(token('human', { role: 'human', scope: null, createdBy: null }));
+        expect(await store.transaction((tx) => tx.tokens.bySecret('nope'))).toBeUndefined();
+        expect(await store.transaction((tx) => tx.tokens.revokeForTicket('DEV-1', AT))).toBe(1);
+        expect(await store.transaction((tx) => tx.tokens.revoke('a2', AT))).toBe(true);
+        expect(await store.transaction((tx) => tx.tokens.revoke('a2', AT))).toBe(false);
+        expect((await store.transaction((tx) => tx.tokens.list())).map((found) => [found.id, found.revokedAt])).toEqual([
+            ['a1', AT], ['a2', AT], ['human', null],
+        ]);
+    });
+
+    it('keeps every applied config, and knows the current one', async () => {
+        const store = storage();
+
+        expect(await store.transaction((tx) => tx.configs.current())).toBeUndefined();
+        await store.transaction((tx) => tx.configs.add({ boards: {} }, 'human', AT));
+        const second = await store.transaction((tx) => tx.configs.add({ boards: { a: 1 } }, 'human', AT));
+
+        expect(second).toEqual({ version: 2, config: { boards: { a: 1 } }, appliedBy: 'human', appliedAt: AT });
+        expect(await store.transaction((tx) => tx.configs.current())).toEqual(second);
     });
 
     describe('search', () => {

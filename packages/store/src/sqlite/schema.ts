@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { blob, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { Activity, LogEntry, PendingMove } from '@kanban-agents/core';
+import type { Activity, LogEntry, PendingMove, Role, TokenScope } from '@kanban-agents/core';
 
 /**
  * One row per ticket. Tags and blockers have their own tables. Times are ISO strings, which sort as they should.
@@ -80,4 +80,25 @@ export const boardCounters = sqliteTable('board_counters', {
 export const searchRows = sqliteTable('search_rows', {
     id: integer('id').primaryKey({ autoIncrement: true }),
     ticket: text('ticket').notNull().unique().references(() => tickets.id),
+});
+
+/** API tokens. Only the sha256 of each secret is kept. */
+export const tokens = sqliteTable('tokens', {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    role: text('role').$type<Role>().notNull(),
+    secretHash: text('secret_hash').notNull().unique(),
+    scope: text('scope', { mode: 'json' }).$type<TokenScope>(),
+    createdBy: text('created_by'),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at'),
+    revokedAt: text('revoked_at'),
+});
+
+/** Every board config that was applied. The highest version is the current one. */
+export const configVersions = sqliteTable('config_versions', {
+    version: integer('version').primaryKey(),
+    config: text('config', { mode: 'json' }).$type<unknown>().notNull(),
+    appliedBy: text('applied_by').notNull(),
+    appliedAt: text('applied_at').notNull(),
 });

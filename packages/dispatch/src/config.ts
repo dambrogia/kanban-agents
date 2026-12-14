@@ -9,8 +9,11 @@ const text = z.string().trim().min(1);
 const minutes = z.number().positive();
 
 const schema = z.strictObject({
-    /** The board config, which kanban-cli reads. */
-    kanbanConfig: text,
+    /**
+     * The kanban server, such as http://127.0.0.1:7420. Without it, the dispatcher's own KANBAN_URL, then "url" in
+     * ~/.config/kanban/client.json. The token always comes from KANBAN_TOKEN or that file, never from this config.
+     */
+    url: text.optional(),
     /** The main checkout of the product. Runs get their own worktrees of it. */
     repo: text.default('.'),
     /** The branch that runs start from and merge back into. */
@@ -89,7 +92,6 @@ export function loadConfig(file?: string): Config {
     return {
         ...parsed,
         file: resolve(configFile),
-        kanbanConfig: path(parsed.kanbanConfig),
         repo: path(parsed.repo),
         stateDir: path(parsed.stateDir),
         promptsDir: path(parsed.promptsDir),

@@ -199,7 +199,7 @@ describe('health', () => {
             healthy: false, blocked: 2, problems: ['stuck: none of the 2 unfinished tickets can be worked on, 2 are blocked'],
         });
 
-        await kanban.unblock('DEV-2');
+        await kanban.unblock('DEV-2', undefined, undefined, { owner: true });
         await kanban.update('DEV-2', { delayMinutes: 10 });
         expect(await kanban.health('development', check)).toMatchObject({ healthy: true, delayed: 1 });
 

@@ -176,9 +176,9 @@ describe('blocking', () => {
         await kanban.block('DEV-1', { ticket: 'DEV-2' });
         await kanban.block('DEV-1', { reason: 'waiting on the owner' });
 
-        await kanban.unblock('DEV-1');
+        await kanban.unblock('DEV-1', undefined, undefined, { owner: true });
         expect((await kanban.ticket('DEV-1')).blockers).toMatchObject([{ ticket: 'DEV-2' }]);
-        await expect(kanban.unblock('DEV-1')).rejects.toThrow(NotFoundError);
+        await expect(kanban.unblock('DEV-1', undefined, undefined, { owner: true })).rejects.toThrow(NotFoundError);
 
         await kanban.unblock('DEV-1', 'DEV-2');
         expect((await kanban.ticket('DEV-1')).blocked).toBe(false);
