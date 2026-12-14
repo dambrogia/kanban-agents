@@ -20,6 +20,10 @@ export type Product = {
     hookLog: string;
     /** Sets what the agent does in a status, as "DO:" lines. */
     prompt: (column: string, status: string, ...lines: string[]) => void;
+    /** Writes the workflow's statuses.json. */
+    statuses: (settings: unknown) => void;
+    /** Changes the board config, which kanban reads on every call. */
+    board: (change: (config: any) => void) => void;
     git: (...args: string[]) => string;
     /** Runs kanban as a person would, outside the dispatcher. */
     cli: (...args: string[]) => any;
@@ -63,7 +67,7 @@ export function product(settings: Record<string, unknown> = {}): Product {
 
     const prompt = (column: string, status: string, ...lines: string[]) => {
         fs.mkdirSync(join(repo, 'workflows/delivery', column), { recursive: true });
-        fs.writeFileSync(join(repo, 'workflows/delivery', column, `${status}.md`), [`Ticket {{TICKET}} on {{BOARD}} in {{STATUS}}.`, ...lines, ''].join('\n'));
+        fs.writeFileSync(join(repo, 'workflows/delivery', column, `${status}.md`), [`Ticket {{TICKET}} on {{BOARD}} ({{PROJECT}}) in {{STATUS}}.`, ...lines, ''].join('\n'));
     };
     prompt('todo', 'ready', 'DO: write work.txt done', 'DO: move in-progress');
 
@@ -96,6 +100,12 @@ export function product(settings: Record<string, unknown> = {}): Product {
 
     const result: Product = {
         config, kanban: new Kanban(config), repo, hookLog, prompt, git, cli,
+        statuses: (settings) => fs.writeFileSync(join(repo, 'workflows/delivery/statuses.json'), JSON.stringify(settings)),
+        board: (change) => {
+            const value = JSON.parse(fs.readFileSync(config.kanbanConfig, 'utf8'));
+            change(value);
+            fs.writeFileSync(config.kanbanConfig, JSON.stringify(value));
+        },
         hook: (name, command) => change((settings) => { settings.hooks[name] = command; }),
         addRemote: () => {
             const origin = join(dir, 'origin.git');

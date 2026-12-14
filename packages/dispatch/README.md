@@ -54,7 +54,8 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 | `hooks` | none | See below |
 | `conflicts` | | Where merge conflicts are filed as tickets. The board has to be in `groups`, because the conflict is resolved in this dispatcher's checkout |
 | `runner` | `claude -p --output-format json --permission-mode bypassPermissions` | `{ "command": …, "args": […] }`. The prompt goes in on stdin |
-| `timeoutMinutes` | 45 | Unless the prompt sets its own |
+| `model` | Claude's default | For statuses that don't set their own, e.g. `sonnet` |
+| `timeoutMinutes` | 45 | Unless the status sets its own |
 | `heartbeatMinutes` | 15 | How often a run sends a heartbeat to its ticket, so it doesn't look stale |
 | `maxAttempts` | 2 | Failed runs in one status before the ticket is blocked for a person |
 | `retryDelayMinutes` | 10 | Wait before a retry, times the number of the attempt |
@@ -62,20 +63,32 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 
 ## Prompts
 
-`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}`, `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown) and `{{DATE}}` are filled in. Frontmatter can set `model`, `maxTurns` and `timeoutMinutes`:
+`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}` (the prefix), `{{PROJECT}}` (the board's ID), `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown) and `{{DATE}}` are filled in:
 
 ```markdown
----
-model: claude-opus-5-5
-maxTurns: 60
-timeoutMinutes: 45
----
 Build ticket {{TICKET}}. Its spec is in {{TICKET_PATH}}. When done, move it with `kanban ticket move {{TICKET}} <status>`.
 ```
 
+How each status runs is in `<promptsDir>/<workflow>/statuses.json`, so it is set in one place, not decided by agents:
+
+```json
+{
+    "design-spec": { "agent": "designer", "model": "opus", "timeoutMinutes": 60 },
+    "design-hitl-rev": { "agent": "human" }
+}
+```
+
+| Field | |
+|---|---|
+| `agent` | Runs as this agent from `.claude/agents` (`claude --agent`). When the dispatcher applies a move to this status and the move named nobody, it assigns the ticket to this agent |
+| `model` | `opus`, `sonnet`, `haiku` or a full model name. The config's `model` when left out |
+| `maxTurns`, `timeoutMinutes` | Limits for the run. The config's `timeoutMinutes` when left out |
+
+A status that isn't listed runs with the defaults. When a move lands a ticket in a status with `queued: false` in the board config, where a person does the work, `notify` runs with the level `action`. So it does when the agent blocks the ticket on a reason instead of on another ticket: only a person can lift that kind of blocker.
+
 The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS` and `KANBAN_CONFIG`, so `kanban` commands work without options.
 
-A ticket in a status without a prompt is blocked, with the path that was expected.
+A ticket in a status without a prompt, or with an invalid `statuses.json`, is blocked with the reason, and `notify` runs.
 
 ## A run
 
@@ -86,6 +99,7 @@ A ticket in a status without a prompt is blocked, with the path that was expecte
 5. It ends the hold:
    - **The work is merged and the agent moved the ticket:** `commit` applies the move. If the move no longer fits, for example because the board reached its WIP limit meanwhile, the hold is aborted without counting an attempt. The work stays merged.
    - **The agent blocked the ticket:** the hold is aborted, and the block stays.
+   - **No move, but a delay** (`kanban ticket edit --delay-minutes`) the agent set: the ticket is released, and runs again once the delay is over. That isn't counted as a failure.
    - **Anything else** (no move, a failed hook, a timeout, a failed merge): `abort` discards the move and releases the ticket, with the reason in its log, and a delay before the next try. Partial work that was merged stays, so the next run builds on it. After `maxAttempts`, the ticket is blocked with the reason, and `notify` runs.
    - **Usage limit or expired login:** the hold is aborted without counting an attempt, the queue pauses for `backoffMinutes`, and `notify` runs.
    - **Merge conflict:** see below.
@@ -105,7 +119,7 @@ Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANB
 | `setup` | In the new worktree, before the agent | Installing dependencies. Failing counts as a failed run |
 | `after` | In the worktree after the agent, with `KANBAN_RUN_EXIT` | Checks, such as reverting changes the run wasn't allowed to make. Failing stops the merge |
 | `afterMerge` | In the main checkout after a merge, and after the push with `remote` | Anything that should follow new work on the base branch |
-| `notify` | When something needs a person, with `KANBAN_NOTIFY_LEVEL` (`info`, `warn`, `error`, `critical`) and `KANBAN_NOTIFY_MESSAGE` | Alerts |
+| `notify` | When something needs a person, with `KANBAN_NOTIFY_LEVEL` (`info`, `action` for a ticket waiting on a person, `warn`, `error`, `critical`) and `KANBAN_NOTIFY_MESSAGE` | Alerts |
 
 ## Merge conflicts
 

@@ -11,15 +11,23 @@ export type Ticket = {
     column: string;
     priority: number;
     takenAt: string | null;
+    /** Out of the queue until then. */
+    waitUntil: string | null;
     hold: { by: string; at: string } | null;
     /** The agent's move, recorded while the dispatcher holds the ticket. */
     pendingMove: { to: string } | null;
     blocked: boolean;
+    /** What the ticket waits on: another ticket, or, without one, a person. */
+    blockedBy: { ticket?: string; reason?: string; at: string; blocking: boolean }[];
+    assignees: string[];
     path: string;
 };
 
 /** What kanban-cli prints for a board. */
 export type BoardInfo = { id: string; prefix: string; workflow: string | null };
+
+/** What kanban-cli prints for a status. */
+export type StatusInfo = { id: string; queued: boolean };
 
 export const AUTHOR = 'kanban-dispatch';
 
@@ -44,6 +52,14 @@ export class Kanban {
         }
 
         return board;
+    }
+
+    statuses(board: string): StatusInfo[] {
+        return this.json(['board', 'statuses', board]);
+    }
+
+    assign(id: string, assignees: string[]): void {
+        this.json(['ticket', 'edit', id, `--assign=${assignees.join(',')}`]);
     }
 
     view(id: string): Ticket {

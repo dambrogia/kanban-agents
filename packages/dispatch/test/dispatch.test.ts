@@ -37,7 +37,7 @@ describe('a run that does its job', () => {
 
         const logs = fs.readdirSync(join(p.config.stateDir, 'logs'), { recursive: true }).filter((name) => String(name).endsWith('.json'));
         const log = fs.readFileSync(join(p.config.stateDir, 'logs', String(logs[0])), 'utf8');
-        expect(JSON.parse(log).prompt).toContain('Ticket DEV-1 on DEV in ready.');
+        expect(JSON.parse(log).prompt).toContain('Ticket DEV-1 on DEV (development) in ready.');
     });
 
     it('keeps the ticket held, and its move only recorded, until the work is merged', async () => {
@@ -55,6 +55,47 @@ describe('a run that does its job', () => {
         expect(p.cli('ticket', 'view', 'DEV-1').status).toBe('in-progress');
     });
 
+    it('runs each status as its agent, with its model or the default one', async () => {
+        const p = product({ model: 'sonnet' });
+        p.statuses({ ready: { agent: 'builder', model: 'opus', maxTurns: 30 } });
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        const args = (ticket: string) => {
+            const dir = join(p.config.stateDir, 'logs');
+            const file = fs.readdirSync(dir, { recursive: true }).map(String).find((name) => name.includes(`${ticket}-`))!;
+            return JSON.parse(fs.readFileSync(join(dir, file), 'utf8')).args.join(' ');
+        };
+        expect(args('DEV-1')).toContain('--max-turns 30 --agent builder --model opus');
+
+        p.statuses({});
+        p.cli('ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--status', 'ready');
+        await run(p);
+        expect(args('DEV-2')).toMatch(/--model sonnet$/);
+        expect(args('DEV-2')).not.toContain('--agent');
+    });
+
+    it('assigns the next status\'s agent, and tells a person when the ticket waits on them', async () => {
+        const p = product();
+        p.statuses({ 'in-progress': { agent: 'reviewer' } });
+        p.board((config) => { config.workflows.delivery.columns.active.statuses['in-progress'].queued = false; });
+        p.cli('ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress', assignees: ['reviewer'] });
+        expect(hooks(p)).toContain('notify action DEV-1 "Fix login" is waiting on you in in-progress');
+    });
+
+    it('blocks a ticket whose statuses.json is invalid, like one without a prompt', async () => {
+        const p = product();
+        p.statuses({ ready: { agent: 'Not An Agent' } });
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'ready', blocked: true, hold: null });
+        expect(hooks(p).join('\n')).toMatch(/notify error DEV-1: Invalid .*statuses\.json[\s\S]*ready\.agent/);
+    });
+
     it('accepts an agent that blocks the ticket instead of moving it', async () => {
         const p = product();
         p.prompt('todo', 'ready', 'DO: block waiting on the owner');
@@ -63,6 +104,30 @@ describe('a run that does its job', () => {
 
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'ready', blocked: true, takenAt: null, hold: null });
         expect(readRecord(p.config, 'DEV-1').attempts).toEqual({});
+        expect(hooks(p)).toContain('notify action DEV-1 "a" is waiting on you: waiting on the owner');
+    });
+
+    it('accepts an agent that asks to run again later instead of moving', async () => {
+        const p = product();
+        p.prompt('todo', 'ready', 'DO: delay 600');
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        const ticket = p.cli('ticket', 'view', 'DEV-1');
+        expect(ticket).toMatchObject({ status: 'ready', blocked: false, takenAt: null, hold: null });
+        expect(Date.parse(ticket.waitUntil) - Date.now()).toBeGreaterThan(590 * 60_000);
+        expect(readRecord(p.config, 'DEV-1').attempts).toEqual({});
+    });
+
+    it('does not tell a person when the agent blocks on another ticket', async () => {
+        const p = product();
+        p.cli('ticket', 'new', 'DEV', '--title', 'deploy', '--priority', '2', '--status', 'backlog');
+        p.prompt('todo', 'ready', 'DO: block-by DEV-1 deploy first');
+        p.cli('ticket', 'new', 'DEV', '--title', 'b', '--priority', '1', '--status', 'ready');
+        await run(p);
+
+        expect(p.cli('ticket', 'view', 'DEV-2')).toMatchObject({ blocked: true, blockedBy: [{ ticket: 'DEV-1' }] });
+        expect(hooks(p).filter((line) => line.startsWith('notify action'))).toEqual([]);
     });
 });
 

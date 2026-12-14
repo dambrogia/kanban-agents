@@ -2,12 +2,12 @@ import type { Config } from '#src/config';
 import { runAgent } from '#src/agent';
 import { addWorktree, branchOf, commitAll, deleteBranch, fetch, merge, removeWorktree } from '#src/git';
 import { notify, runHook } from '#src/hooks';
-import { KanbanError } from '#src/errors';
-import { Kanban, type Ticket } from '#src/kanban';
-import { promptFor, promptPath, render } from '#src/prompt';
+import { ConfigError, KanbanError } from '#src/errors';
+import { Kanban, type BoardInfo, type Ticket } from '#src/kanban';
+import { promptFor, promptPath, render, statusSettings, type Prompt } from '#src/prompt';
 import { backOff, paths, readRecord, withLock, writeRecord } from '#src/state';
 
-export type Outcome = 'moved' | 'failed' | 'blocked' | 'conflict' | 'paused' | 'no-prompt';
+export type Outcome = 'moved' | 'failed' | 'blocked' | 'waiting' | 'conflict' | 'paused' | 'no-prompt';
 
 /**
  * One run of one ticket, from worktree to merge. The tick pops and holds the ticket, then starts one of these.
@@ -17,14 +17,24 @@ export async function supervise(config: Config, id: string, runId: string): Prom
     const kanban = new Kanban(config);
     const ticket = kanban.view(id);
     const board = kanban.boardOf(id);
-    const prompt = promptFor(config, board, ticket);
     const done = (outcome: Outcome) => {
         writeRecord(config, { ...readRecord(config, id), run: undefined });
         return outcome;
     };
+    let prompt: Prompt | undefined;
+    let invalid: string | undefined;
+
+    try {
+        prompt = promptFor(config, board, ticket);
+    } catch (error) {
+        if (! (error instanceof ConfigError)) {
+            throw error;
+        }
+        invalid = error.message;
+    }
 
     if (prompt === undefined) {
-        const reason = `No prompt for this status: expected ${promptPath(config, board, ticket)}`;
+        const reason = invalid ?? `No prompt for this status: expected ${promptPath(config, board, ticket)}`;
         kanban.abort(id, reason);
         kanban.block(id, { reason });
         notify(config, 'error', `${id}: ${reason}`);
@@ -51,7 +61,7 @@ export async function supervise(config: Config, id: string, runId: string): Prom
 
     const setup = runHook(config, 'setup', worktree, env);
     const result = setup === 0
-        ? await runAgent(config, prompt, render(prompt.text, ticket), worktree, log, env,
+        ? await runAgent(config, prompt, render(prompt.text, ticket, board), worktree, log, env,
             () => kanban.heartbeat(id))
         : undefined;
 
@@ -98,12 +108,12 @@ export async function supervise(config: Config, id: string, runId: string): Prom
 
     const mergeFailed = merged !== undefined && 'error' in merged ? `it could not be merged, and is kept on ${branch}` : undefined;
 
-    return done(settle(config, kanban, ticket, log,
+    return done(settle(config, kanban, board, ticket, log,
         why ?? mergeFailed ?? (result!.code !== 0 ? `the agent exited with ${result!.code}` : undefined)));
 }
 
 /** Commits the agent's move if the run did its job. Otherwise aborts it, and retries later or hands it to a person. */
-function settle(config: Config, kanban: Kanban, before: Ticket, log: string, failure: string | undefined): Outcome {
+function settle(config: Config, kanban: Kanban, board: BoardInfo, before: Ticket, log: string, failure: string | undefined): Outcome {
     const now = kanban.view(before.id);
     const record = readRecord(config, before.id);
 
@@ -111,6 +121,7 @@ function settle(config: Config, kanban: Kanban, before: Ticket, log: string, fai
         try {
             kanban.commit(before.id);
             writeRecord(config, { ...record, attempts: {} });
+            arrive(config, kanban, board, before.id);
             return 'moved';
         } catch (error) {
             if (! (error instanceof KanbanError && error.code === 2)) {
@@ -127,7 +138,23 @@ function settle(config: Config, kanban: Kanban, before: Ticket, log: string, fai
     // blocking itself is a valid result: the agent said what it waits on
     if (failure === undefined && now.blocked) {
         kanban.abort(before.id, 'The agent blocked the ticket');
+
+        // a blocker that isn't a ticket is something only a person can do
+        const asks = now.blockedBy.filter((blocker) => blocker.ticket === undefined && blocker.blocking
+            && ! before.blockedBy.some((earlier) => earlier.at === blocker.at));
+
+        for (const blocker of asks) {
+            notify(config, 'action', `${before.id} "${before.title}" is waiting on you: ${blocker.reason ?? 'no reason given'}`);
+        }
+
         return 'blocked';
+    }
+
+    // so is asking to come back later, with a delay: the agent said there is nothing to do yet
+    if (failure === undefined && now.waitUntil !== null && now.waitUntil !== before.waitUntil
+        && Date.parse(now.waitUntil) > Date.now()) {
+        kanban.abort(before.id, `The agent asked to run again after ${now.waitUntil}`);
+        return 'waiting';
     }
 
     const attempts = (record.attempts[before.status] ?? 0) + 1;
@@ -143,6 +170,32 @@ function settle(config: Config, kanban: Kanban, before: Ticket, log: string, fai
 
     kanban.delay(before.id, config.retryDelayMinutes * attempts);
     return 'failed';
+}
+
+/**
+ * After a move: assigns the new status's agent if the move named nobody, and tells a person when the ticket now
+ * waits on them, in a status agents don't get.
+ */
+function arrive(config: Config, kanban: Kanban, board: BoardInfo, id: string): void {
+    const ticket = kanban.view(id);
+    let agent: string | undefined;
+
+    try {
+        agent = statusSettings(config, board, ticket.status).agent;
+    } catch (error) {
+        // the move stands: a broken statuses.json shows up when the next run reads it
+        if (! (error instanceof ConfigError)) {
+            throw error;
+        }
+    }
+
+    if (agent !== undefined && ticket.assignees.length === 0) {
+        kanban.assign(id, [agent]);
+    }
+
+    if (kanban.statuses(board.id).find((status) => status.id === ticket.status)?.queued === false) {
+        notify(config, 'action', `${id} "${ticket.title}" is waiting on you in ${ticket.status}`);
+    }
 }
 
 /** Files the conflict as a ticket and blocks the original by it. The worktree stays for whoever resolves it. */

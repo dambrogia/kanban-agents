@@ -46,7 +46,9 @@ const schema = z.strictObject({
         command: text.default('claude'),
         args: z.array(z.string()).default(['-p', '--output-format', 'json', '--permission-mode', 'bypassPermissions']),
     }).default({ command: 'claude', args: ['-p', '--output-format', 'json', '--permission-mode', 'bypassPermissions'] }),
-    /** Used when a prompt doesn't set its own. */
+    /** The model for statuses whose statuses.json entry doesn't set one, such as sonnet. Claude's own default without it. */
+    model: text.optional(),
+    /** Used when a status doesn't set its own. */
     timeoutMinutes: minutes.default(45),
     /** How often a run sends a heartbeat to its ticket, so it doesn't look stale. */
     heartbeatMinutes: minutes.default(15),

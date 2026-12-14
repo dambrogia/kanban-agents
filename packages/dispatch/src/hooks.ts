@@ -16,7 +16,10 @@ export function runHook(config: Config, hook: Hook, cwd: string, env: Record<str
     return result.status ?? 1;
 }
 
-export function notify(config: Config, level: 'info' | 'warn' | 'error' | 'critical', message: string): void {
+/** action: a ticket waits on a person. The others are about the dispatcher itself. */
+export type Level = 'info' | 'action' | 'warn' | 'error' | 'critical';
+
+export function notify(config: Config, level: Level, message: string): void {
     console.error(`${new Date().toISOString()} ${level}: ${message}`);
     runHook(config, 'notify', config.repo, { KANBAN_NOTIFY_LEVEL: level, KANBAN_NOTIFY_MESSAGE: message });
 }

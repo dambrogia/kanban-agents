@@ -14,10 +14,12 @@ export function runAgent(config: Config, prompt: Prompt, text: string, cwd: stri
     env: Record<string, string>, heartbeat: () => void): Promise<AgentResult> {
     fs.mkdirSync(dirname(log), { recursive: true });
 
+    const model = prompt.model ?? config.model;
     const args = [
         ...config.runner.args,
         ...(prompt.maxTurns === undefined ? [] : ['--max-turns', String(prompt.maxTurns)]),
-        ...(prompt.model === undefined ? [] : ['--model', prompt.model]),
+        ...(prompt.agent === undefined ? [] : ['--agent', prompt.agent]),
+        ...(model === undefined ? [] : ['--model', model]),
     ];
     const out = fs.openSync(log, 'w');
     const child = spawn(config.runner.command, args, { cwd, detached: true, stdio: ['pipe', out, out], env: { ...process.env, ...env } });

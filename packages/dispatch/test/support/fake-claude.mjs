@@ -15,6 +15,10 @@ for (const line of prompt.split('\n').filter((line) => line.startsWith('DO: ')))
         kanban('ticket', 'move', ticket, args[0]);
     } else if (action === 'block') {
         kanban('ticket', 'block', ticket, `--reason=${args.join(' ')}`);
+    } else if (action === 'block-by') {
+        kanban('ticket', 'block', ticket, `--by=${args[0]}`, `--reason=${args.slice(1).join(' ')}`);
+    } else if (action === 'delay') {
+        kanban('ticket', 'edit', ticket, `--delay-minutes=${args[0]}`);
     } else if (action === 'sleep') {
         await new Promise((done) => setTimeout(done, Number(args[0])));
     } else if (action === 'print') {
@@ -24,4 +28,4 @@ for (const line of prompt.split('\n').filter((line) => line.startsWith('DO: ')))
     }
 }
 
-console.log(JSON.stringify({ type: 'result', prompt }));
+console.log(JSON.stringify({ type: 'result', prompt, args: process.argv.slice(2) }));
