@@ -15,6 +15,8 @@ export type LogEvent = { author?: string | undefined } & (
     /** A ticket that blocked this one reached the end column. The comment is from its last move. */
     | { type: 'blocker-finished'; ticket: string; status: string; comment?: string | undefined }
     | { type: 'archive' }
+    | { type: 'attach'; name: string; bytes: number }
+    | { type: 'detach'; name: string }
 );
 
 export type LogEntry = { at: string } & LogEvent;

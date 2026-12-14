@@ -1,18 +1,21 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
     ConflictError, NotFoundError,
     type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type SearchHit,
-    type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter, type Tx,
+    type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter, type TicketMeta, type Tx,
 } from '@kanban-agents/core';
+import { snippet } from '../snippet.js';
 import * as schema from './schema.js';
 
-const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters } = schema;
+const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows } = schema;
+const { content: _content, ...metaColumns } = getTableColumns(tickets);
 
 const MIGRATIONS = fileURLToPath(new URL('../../migrations/sqlite', import.meta.url));
 /** How long a transaction waits for another process to finish its write. */
@@ -23,14 +26,17 @@ const CHUNK = 500;
 type Db = BetterSQLite3Database<typeof schema>;
 
 /**
- * Tickets in one sqlite file. Every transaction starts with BEGIN IMMEDIATE, so it holds the one write lock
- * from its first read to its commit. Other processes wait for it, up to BUSY_TIMEOUT_MS.
+ * Tickets in one sqlite file. A writing transaction starts with BEGIN IMMEDIATE, so it holds the one write lock
+ * from its first read to its commit. Other processes wait for it, up to BUSY_TIMEOUT_MS. A read-only one starts
+ * with BEGIN, and sees the state as of its first read without keeping writers out.
  */
 export class SqliteStorage implements Storage {
     private readonly sqlite: Database.Database;
     private readonly db: Db;
     /** Transactions of this process, one after the other: they share one connection. */
     private queue: Promise<unknown> = Promise.resolve();
+    /** Set inside a transaction's work, to catch one that starts another, which would wait on itself forever. */
+    private readonly inside = new AsyncLocalStorage<true>();
 
     constructor(file: string) {
         if (file !== ':memory:') {
@@ -45,16 +51,24 @@ export class SqliteStorage implements Storage {
         migrate(this.sqlite);
     }
 
-    async transaction<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+    async transaction<T>(work: (tx: Tx) => Promise<T>, { readonly = false }: { readonly?: boolean } = {}): Promise<T> {
+        if (this.inside.getStore()) {
+            throw new Error('A transaction cannot start another one. Use the tx it was given');
+        }
+
         const run = this.queue.then(async () => {
-            this.sqlite.exec('BEGIN IMMEDIATE');
+            this.sqlite.exec(readonly ? 'BEGIN' : 'BEGIN IMMEDIATE');
 
             try {
-                const result = await work(new SqliteTx(this.db));
+                const result = await this.inside.run(true, () => work(new SqliteTx(this.db)));
                 this.sqlite.exec('COMMIT');
                 return result;
             } catch (error) {
-                this.sqlite.exec('ROLLBACK');
+                // sqlite may have rolled back already, e.g. when the disk is full. Then a second rollback would hide the error
+                if (this.sqlite.inTransaction) {
+                    this.sqlite.exec('ROLLBACK');
+                }
+
                 throw error;
             }
         });
@@ -90,21 +104,26 @@ function migrate(sqlite: Database.Database): void {
 
         sqlite.exec('COMMIT');
     } catch (error) {
-        sqlite.exec('ROLLBACK');
+        if (sqlite.inTransaction) {
+            sqlite.exec('ROLLBACK');
+        }
+
         throw error;
     }
 }
 
-type TicketRow = typeof tickets.$inferSelect;
+type MetaRow = Omit<typeof tickets.$inferSelect, 'content'>;
 
 class SqliteTx implements Tx {
     constructor(private readonly db: Db) {}
 
     async ticket(id: string): Promise<Ticket | undefined> {
-        return (await this.tickets({ ids: [id] }))[0];
+        const row = this.db.select().from(tickets).where(eq(tickets.id, id)).get();
+
+        return row === undefined ? undefined : { ...this.complete([row])[0]!, content: row.content };
     }
 
-    async tickets({ boards, ids, archived }: TicketFilter): Promise<Ticket[]> {
+    async tickets({ boards, ids, archived }: TicketFilter): Promise<TicketMeta[]> {
         const where: SQL[] = [];
 
         if (boards !== undefined) {
@@ -115,15 +134,16 @@ class SqliteTx implements Tx {
             where.push(archived ? isNotNull(tickets.archivedAt) : isNull(tickets.archivedAt));
         }
 
+        const select = () => this.db.select(metaColumns).from(tickets);
         const rows = ids === undefined
-            ? this.db.select().from(tickets).where(and(...where)).all()
-            : chunks(ids).flatMap((part) => this.db.select().from(tickets).where(and(inArray(tickets.id, part), ...where)).all());
+            ? select().where(and(...where)).all()
+            : chunks(ids).flatMap((part) => select().where(and(inArray(tickets.id, part), ...where)).all());
 
         return this.complete(rows);
     }
 
     /** Adds the tags and blockers. */
-    private complete(rows: TicketRow[]): Ticket[] {
+    private complete(rows: MetaRow[]): TicketMeta[] {
         const tags = new Map<string, Record<string, string>>();
         const blockedBy = new Map<string, Ticket['blockedBy']>();
 
@@ -175,6 +195,9 @@ class SqliteTx implements Tx {
     async update(ticket: Ticket, expectedVersion: number, log: LogRecord[]): Promise<Ticket> {
         const { tags: _tags, blockedBy: _blockedBy, id, ...row } = ticket;
         const stored = { ...ticket, version: expectedVersion + 1 };
+        const before = this.db.select({ title: tickets.title, content: tickets.content }).from(tickets).where(eq(tickets.id, id)).get();
+        // sorted by name, as tagText sorts them
+        const tagsBefore = this.db.select({ value: ticketTags.value }).from(ticketTags).where(eq(ticketTags.ticket, id)).orderBy(asc(ticketTags.name)).all();
         const result = this.db.update(tickets)
             .set({ ...row, version: stored.version })
             .where(and(eq(tickets.id, id), eq(tickets.version, expectedVersion)))
@@ -192,7 +215,11 @@ class SqliteTx implements Tx {
         this.db.delete(blockers).where(eq(blockers.ticket, id)).run();
         this.writeRelated(stored);
         this.writeLog(stored, log);
-        this.index(stored);
+
+        // most writes are moves, takes and comments, which change nothing that is searched
+        if (before?.title !== stored.title || before.content !== stored.content || tagText(stored.tags) !== tagsBefore.map((tag) => tag.value).join(' ')) {
+            this.index(stored);
+        }
 
         return stored;
     }
@@ -229,22 +256,34 @@ class SqliteTx implements Tx {
         }
     }
 
-    /** Rewrites the ticket's row in the search table: title, content, tag values and text attachments. */
+    /**
+     * Rewrites the ticket's row in the search table: title, content, tag values and text attachments. The table
+     * is contentless, so the row is found by its rowid in search_rows, and the text isn't stored twice.
+     */
     private index(ticket: Pick<Ticket, 'id' | 'title' | 'content' | 'tags'>): void {
-        const texts = this.db.select({ bytes: attachments.bytes }).from(attachments)
-            .where(and(eq(attachments.ticket, ticket.id), eq(attachments.isText, true)))
-            .orderBy(asc(attachments.name))
-            .all()
-            .map(({ bytes }) => bytes.toString('utf8'));
+        const texts = this.attachmentTexts(ticket.id);
+        const existing = this.db.select({ id: searchRows.id }).from(searchRows).where(eq(searchRows.ticket, ticket.id)).get();
+        const rowid = existing?.id ?? this.db.insert(searchRows).values({ ticket: ticket.id }).returning({ id: searchRows.id }).get().id;
 
-        this.db.run(sql`DELETE FROM ticket_search WHERE ticket = ${ticket.id}`);
-        this.db.run(sql`INSERT INTO ticket_search (ticket, title, content, tags, attachments) VALUES (
-            ${ticket.id}, ${ticket.title}, ${ticket.content}, ${Object.values(ticket.tags).join(' ')}, ${texts.join('\n\n')}
+        if (existing !== undefined) {
+            this.db.run(sql`DELETE FROM ticket_search WHERE rowid = ${rowid}`);
+        }
+
+        this.db.run(sql`INSERT INTO ticket_search (rowid, title, content, tags, attachments) VALUES (
+            ${rowid}, ${ticket.title}, ${ticket.content}, ${tagText(ticket.tags)}, ${texts.join('\n\n')}
         )`);
     }
 
-    private reindex(id: string): void {
-        const [ticket] = this.complete(this.db.select().from(tickets).where(eq(tickets.id, id)).all());
+    private attachmentTexts(ticket: string): string[] {
+        return this.db.select({ bytes: attachments.bytes }).from(attachments)
+            .where(and(eq(attachments.ticket, ticket), eq(attachments.isText, true)))
+            .orderBy(asc(attachments.name))
+            .all()
+            .map(({ bytes }) => bytes.toString('utf8'));
+    }
+
+    private async reindex(id: string): Promise<void> {
+        const ticket = await this.ticket(id);
 
         if (ticket !== undefined) {
             this.index(ticket);
@@ -289,18 +328,25 @@ class SqliteTx implements Tx {
         }
 
         const condition = sql.join(where, sql` AND `);
-        const from = sql`FROM ticket_search s JOIN tickets t ON t.id = s.ticket WHERE ${condition}`;
+        const from = sql`FROM ticket_search JOIN search_rows r ON r.id = ticket_search.rowid JOIN tickets t ON t.id = r.ticket WHERE ${condition}`;
         const total = this.db.get<{ total: number }>(sql`SELECT count(*) AS total ${from}`).total;
         // bm25 is lower for better matches. Weights as postgres has them: A 1, B 0.4, C 0.2
-        const rows = this.db.all<{ id: string; board: string; title: string; status: string; archivedAt: string | null; snippet: string }>(sql`
-            SELECT t.id AS id, t.board AS board, t.title AS title, t.status AS status, t.archived_at AS archivedAt,
-                snippet(ticket_search, -1, '[', ']', '…', 12) AS snippet
+        const rows = this.db.all<{ id: string; board: string; title: string; status: string; archivedAt: string | null; content: string }>(sql`
+            SELECT t.id AS id, t.board AS board, t.title AS title, t.status AS status, t.archived_at AS archivedAt, t.content AS content
             ${from}
-            ORDER BY bm25(ticket_search, 0, 1.0, 0.4, 0.4, 0.2), t.id
+            ORDER BY bm25(ticket_search, 1.0, 0.4, 0.4, 0.2), t.id
             LIMIT ${limit}
         `);
 
-        const hits: SearchHit[] = rows.map(({ archivedAt, ...row }) => ({ ...row, archived: archivedAt !== null }));
+        const hits: SearchHit[] = rows.map(({ archivedAt, content, ...row }) => {
+            const tags = this.db.select({ name: ticketTags.name, value: ticketTags.value }).from(ticketTags).where(eq(ticketTags.ticket, row.id)).all();
+            const fields = [row.title, content, tags.map((tag) => tag.value).join(' ')];
+            // the index keeps no text, so the snippet is made here. Attachments are only read when nothing else matched
+            const shown = snippet(fields, query.terms);
+            const matched = shown.includes('[') ? shown : snippet([...this.attachmentTexts(row.id), ...fields], query.terms);
+
+            return { ...row, archived: archivedAt !== null, snippet: matched };
+        });
 
         return { total, hits };
     }
@@ -335,14 +381,17 @@ class SqliteTx implements Tx {
         this.db.insert(attachments).values({ ticket, name, ...values })
             .onConflictDoUpdate({ target: [attachments.ticket, attachments.name], set: values })
             .run();
-        this.reindex(ticket);
+        await this.reindex(ticket);
 
         return info;
     }
 
     async deleteAttachment(ticket: string, name: string): Promise<boolean> {
         const result = this.db.delete(attachments).where(and(eq(attachments.ticket, ticket), eq(attachments.name, name))).run();
-        this.reindex(ticket);
+
+        if (result.changes > 0) {
+            await this.reindex(ticket);
+        }
 
         return result.changes > 0;
     }
@@ -372,4 +421,8 @@ function isText(bytes: Uint8Array): boolean {
 
 function chunks<T>(items: T[]): T[][] {
     return Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, index) => items.slice(index * CHUNK, (index + 1) * CHUNK));
+}
+
+function tagText(tags: Record<string, string>): string {
+    return Object.keys(tags).sort().map((name) => tags[name]).join(' ');
 }

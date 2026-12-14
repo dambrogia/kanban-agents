@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BlockedError, ConflictError, NotFoundError, WipLimitError, type Kanban, type Ticket, type TicketView } from '@kanban-agents/core';
+import { BlockedError, ConflictError, NotFoundError, WipLimitError, type Kanban, type TicketMeta, type TicketView } from '@kanban-agents/core';
 import { exampleConfig, tempKanban } from './support/kanban.js';
 
 const NOW = new Date('2026-06-15T12:00:00.000Z');
@@ -10,7 +10,7 @@ const DAY = 24 * HOUR;
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: NOW }); });
 afterEach(() => { vi.useRealTimers(); });
 
-const ids = (tickets: (Ticket | TicketView)[]) => tickets.map((ticket) => 'ticket' in ticket ? ticket.ticket.id : ticket.id);
+const ids = (tickets: (TicketMeta | TicketView<TicketMeta>)[]) => tickets.map((ticket) => 'ticket' in ticket ? ticket.ticket.id : ticket.id);
 const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
 async function setup(count: number, change: (board: ReturnType<typeof exampleConfig>['boards']['development']) => void = () => {}) {

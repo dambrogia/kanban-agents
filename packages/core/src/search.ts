@@ -41,6 +41,12 @@ export function parseSearch(input: string): SearchQuery {
         }
     }
 
+    const empty = terms.find((term) => ! /[\p{L}\p{N}]/u.test(term.text));
+
+    if (empty !== undefined) {
+        throw new InvalidError(`"${empty.text}" has no letters or digits, so it can't be searched for`);
+    }
+
     if (! terms.some((term) => ! term.exclude)) {
         throw new InvalidError('Give at least one word or "phrase" to search for. -word only excludes');
     }

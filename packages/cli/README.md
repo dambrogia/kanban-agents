@@ -159,7 +159,7 @@ A held ticket is also taken, so if its holder dies, it shows up in `board stale`
 
 **Delays.** A ticket with a `waitUntil` stays out of the queue until that time. It comes from `delayMinutes` on the status, or from `--delay-minutes` on `ticket new`, `move` or `edit`, which goes first. The delay counts from the moment the ticket enters the status. The next move ends it, and so does `ticket edit --delay-minutes=0`.
 
-**Editing.** `ticket edit` changes only the options it is given: title, priority, assignees, delay and the markdown. `--assign` replaces the assignees, and `--assign=` clears them.
+**Editing.** `ticket edit` changes only the options it is given: title, priority, assignees, delay and the markdown. `--assign` replaces the assignees, and `--assign=` clears them. Titles have at most 200 characters, a ticket at most 50 tags and 20 assignees, and tag names, values and assignees at most 64 characters each.
 
 **Tags.** A ticket has at most one value per tag name, such as `project:dga`. Names and values may only have letters, digits, dashes and underscores. Tags are changed one at a time, so two agents never undo each other's tags:
 
@@ -174,7 +174,7 @@ kanban board view OPS --tag project:dga                    # only tickets with a
 
 **Blockers.** A blocked ticket can only move to the end column. A blocking ticket stops counting once it is in its end column, and the tickets it blocked get a note in their log. Tickets can block each other across boards.
 
-**Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change to the ticket, including comments. Attachments don't count. Blocked tickets are never stale, and for delayed tickets the clock starts when the delay is over.
+**Stale.** Each status has a limit for waiting tickets and one for taken tickets. The clock restarts at every change to the ticket, including comments and attachments. Blocked tickets are never stale, and for delayed tickets the clock starts when the delay is over.
 
 **Health.** `board health DEV` prints how much work gets done, and exits with code 6 if:
 
@@ -186,7 +186,7 @@ A ticket is pulled when it goes from free to taken, by `board pop` or `ticket mo
 
 **Search.** `kanban search login "single sign on" -saml` finds tickets that have every word and phrase, and none of the `-` ones, in their title, markdown, tag values or text attachments. The best matches come first, with a snippet that shows each match in `[brackets]`. A match in the title weighs most, then the markdown and tags, then attachments. Archived tickets are included unless you give `--no-archived`. `--board=DEV,SUP` limits the boards, and `-n` the number of results (20).
 
-Words match whole, ignoring case and accents: `auth` doesn't find `authentication`. Search is kept up to date in the same transaction as each change.
+Words match whole, ignoring case and accents, without stemming: `auth` doesn't find `authentication`, and `test` doesn't find `tests`. A term needs a letter or digit. Search is kept up to date in the same transaction as each change.
 
 **Attachments.** Files that belong to a ticket, such as a spec, a review or a screenshot. Names can have folders, such as `reviews/2.md`.
 
@@ -198,7 +198,9 @@ kanban ticket attachment DEV-12 spec.md --out ./spec.md
 kanban ticket detach DEV-12 spec.md
 ```
 
-`ticket view` lists them with their size and sha256. Text attachments are searchable.
+`ticket view` lists them with their size and sha256. Text attachments are searchable. Adding, replacing or removing one is logged, and raises the ticket's version like any other change.
+
+Names are letters, digits, dots, dashes and underscores, with `/` between folders, at most 255 bytes per part and 1 KB in all. Two names that differ only in case, or where one would be a folder of the other, can't both be on a ticket: they must work as files on any filesystem.
 
 **Archive.** `board archive` sets `archivedAt` on finished tickets that had no change for `--days` (30). They leave the board's columns, but can still be viewed and searched, and keep their number. They can't be changed any more.
 

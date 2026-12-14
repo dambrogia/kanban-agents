@@ -1,12 +1,16 @@
-import type { TicketView } from '@kanban-agents/core';
+import type { TicketMeta, TicketView } from '@kanban-agents/core';
 
 export function printJson(value: unknown): void {
     console.log(JSON.stringify(value, null, 2));
 }
 
 /** The ticket without its markdown, which is too big to include, and what the rules say about it. */
-export function summary({ ticket: { content: _content, visits: _visits, ...ticket }, column, blocked, looping }: TicketView) {
-    return { ...ticket, column, blocked, looping, archived: ticket.archivedAt !== null };
+export function summary({ ticket, column, blocked, looping }: TicketView<TicketMeta>) {
+    const { visits: _visits, ...meta } = ticket;
+    // single tickets come with their markdown, lists without
+    const { content: _content, ...shown } = meta as typeof meta & { content?: string };
+
+    return { ...shown, column, blocked, looping, archived: ticket.archivedAt !== null };
 }
 
 /** An aligned markdown table. */

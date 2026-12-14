@@ -32,19 +32,19 @@ export function ticket(configFile: () => string | undefined) {
         .argument('<ticket>')
         .option('--content', 'print the markdown instead')
         .action((id, { content }) => run(async (kanban) => {
-            const view = await kanban.ticket(id);
-
             if (content) {
-                process.stdout.write(view.ticket.content);
+                process.stdout.write((await kanban.ticket(id)).ticket.content);
                 return;
             }
 
+            const { view, attachments, log } = await kanban.details(id);
+
             printJson({
                 ...summary(view),
-                attachments: await kanban.attachments(id),
+                attachments,
                 blockedBy: view.blockers,
                 edges: view.edges,
-                log: await kanban.log(id),
+                log,
             });
         }));
 

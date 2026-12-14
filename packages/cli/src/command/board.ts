@@ -1,5 +1,5 @@
 import { Command } from '@commander-js/extra-typings';
-import { describeBlockers, type Kanban, type TicketView } from '@kanban-agents/core';
+import { describeBlockers, type Kanban, type TicketMeta, type TicketView } from '@kanban-agents/core';
 import { withKanban } from '#src/command/hooks';
 import { csv, positiveInt, tags, wholeNumber } from '#src/command/options';
 import { printJson, printTable, summary } from '#src/command/output';
@@ -163,7 +163,7 @@ export function board(configFile: () => string | undefined) {
     return command;
 }
 
-function cell({ ticket, finished, blocked }: TicketView): string {
+function cell({ ticket, finished, blocked }: TicketView<TicketMeta>): string {
     const title = [...ticket.title];
     const short = title.length > TITLE_LENGTH ? `${title.slice(0, TITLE_LENGTH).join('')}…` : title.join('');
     const marks = [

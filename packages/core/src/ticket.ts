@@ -4,9 +4,15 @@ import { InvalidError } from './errors.js';
 const date = z.iso.datetime();
 const text = z.string().trim().min(1);
 
+export const MAX_TITLE = 200;
+export const MAX_TAGS = 50;
+export const MAX_ASSIGNEES = 20;
+/** For a tag name, a tag value or an assignee. */
+export const MAX_NAME = 64;
+
 /** Tag names and values. No separators, so name:value on the command line can't be misread. */
 export const TAG_PART = /^[A-Za-z0-9_-]+$/;
-const tagPart = z.string().regex(TAG_PART, 'must be letters, digits, dashes and underscores');
+const tagPart = z.string().max(MAX_NAME).regex(TAG_PART, 'must be letters, digits, dashes and underscores');
 
 /** Assignee names. */
 export const ASSIGNEE = /^[a-z][a-z0-9-]*$/;
@@ -32,14 +38,14 @@ export const ticketSchema = z.strictObject({
     id: z.string(),
     /** The board's ID. */
     board: z.string(),
-    title: text,
+    title: text.max(MAX_TITLE),
     status: z.string(),
     /** Ascending: 1 comes first. */
     priority: z.int().min(1),
     /** One value per name. Changed one at a time, so agents never overwrite each other's tags. */
-    tags: z.record(tagPart, tagPart),
+    tags: z.record(tagPart, tagPart).refine((tags) => Object.keys(tags).length <= MAX_TAGS, `at most ${MAX_TAGS} tags`),
     /** Who to give the ticket to in its current status. The board doesn't interpret these. */
-    assignees: z.array(z.string().regex(ASSIGNEE, 'must be lowercase letters, digits and dashes')),
+    assignees: z.array(z.string().max(MAX_NAME).regex(ASSIGNEE, 'must be lowercase letters, digits and dashes')).max(MAX_ASSIGNEES),
     /** Set while someone works on it in its current status, which keeps it out of the queue. */
     takenAt: date.nullable(),
     /** Keeps the ticket out of the queue until then. */
@@ -66,6 +72,8 @@ export const ticketSchema = z.strictObject({
 export type Blocker = z.infer<typeof blocker>;
 export type PendingMove = z.infer<typeof pendingMove>;
 export type Ticket = z.infer<typeof ticketSchema>;
+/** A ticket without its markdown, as lists and the rules have it. */
+export type TicketMeta = Omit<Ticket, 'content'>;
 
 export function validateTicket(ticket: Ticket): Ticket {
     const result = ticketSchema.safeParse(ticket);

@@ -1,7 +1,11 @@
+import { sql } from 'drizzle-orm';
 import { blob, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type { Activity, LogEntry, PendingMove } from '@kanban-agents/core';
 
-/** One row per ticket. Tags and blockers have their own tables. Times are ISO strings, which sort as they should. */
+/**
+ * One row per ticket. Tags and blockers have their own tables. Times are ISO strings, which sort as they should.
+ * The markdown is the last column, so reading the others never has to step over it.
+ */
 export const tickets = sqliteTable('tickets', {
     id: text('id').primaryKey(),
     board: text('board').notNull(),
@@ -14,13 +18,17 @@ export const tickets = sqliteTable('tickets', {
     hold: text('hold', { mode: 'json' }).$type<{ by: string; at: string }>(),
     pendingMove: text('pending_move', { mode: 'json' }).$type<PendingMove>(),
     visits: text('visits', { mode: 'json' }).$type<Record<string, number>>().notNull(),
-    content: text('content').notNull(),
     version: integer('version').notNull(),
     createdBy: text('created_by'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
     archivedAt: text('archived_at'),
-}, (table) => [index('tickets_board').on(table.board, table.archivedAt)]);
+    content: text('content').notNull(),
+}, (table) => [
+    index('tickets_board').on(table.board, table.archivedAt),
+    // every call loads the unarchived tickets
+    index('tickets_open').on(table.board).where(sql`${table.archivedAt} IS NULL`),
+]);
 
 export const ticketTags = sqliteTable('ticket_tags', {
     ticket: text('ticket').notNull().references(() => tickets.id),
@@ -63,4 +71,13 @@ export const attachments = sqliteTable('attachments', {
 export const boardCounters = sqliteTable('board_counters', {
     prefix: text('prefix').primaryKey(),
     last: integer('last').notNull(),
+});
+
+/**
+ * Which row of the ticket_search table holds which ticket. The search table is contentless and only knows rowids,
+ * which this keeps stable.
+ */
+export const searchRows = sqliteTable('search_rows', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    ticket: text('ticket').notNull().unique().references(() => tickets.id),
 });

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ConflictError, NotFoundError, parseSearch, type LogRecord, type Storage, type Ticket, type TicketFilter } from '@kanban-agents/core';
 import { SqliteStorage } from '#src/sqlite/storage';
@@ -270,4 +271,63 @@ describe('sqlite', () => {
 
         expect((await storage.transaction((tx) => tx.ticket('DEV-1')))!.version).toBe(21);
     });
+
+    it('refuses a transaction started inside another, which would wait on itself', async () => {
+        const storage = new SqliteStorage(join(tempDir(), 'kanban.db'));
+        opened.push(storage);
+
+        await expect(storage.transaction(() => storage.transaction(async () => 1))).rejects.toThrow(/cannot start another/);
+        // the outer one was rolled back, and the next one works
+        expect(await storage.transaction(async (tx) => tx.nextNumber('DEV'))).toBe(1);
+    });
+
+    it('reads in a read-only transaction while another process writes', async () => {
+        const file = join(tempDir(), 'kanban.db');
+        const storage = new SqliteStorage(file);
+        opened.push(storage);
+        await storage.transaction((tx) => tx.insert(ticket('DEV-1'), []));
+
+        const other = new Database(file);
+        other.exec('BEGIN IMMEDIATE');
+
+        try {
+            expect((await storage.transaction((tx) => tx.ticket('DEV-1'), { readonly: true }))?.id).toBe('DEV-1');
+        } finally {
+            other.exec('ROLLBACK');
+            other.close();
+        }
+    });
+
+    it('keeps one search row per ticket, without a copy of its text', async () => {
+        const file = join(tempDir(), 'kanban.db');
+        const storage = new SqliteStorage(file);
+        opened.push(storage);
+
+        await storage.transaction(async (tx) => {
+            await tx.insert(ticket('DEV-1', { content: 'first' }), []);
+            await tx.insert(ticket('DEV-2'), []);
+            for (let version = 1; version <= 5; version++) {
+                await tx.update(ticket('DEV-1', { content: `version ${version}` }), version, []);
+            }
+            await tx.putAttachment('DEV-1', 'a.md', new TextEncoder().encode('attached'), AT);
+        });
+
+        const raw = new Database(file, { readonly: true });
+
+        try {
+            expect(raw.prepare('SELECT count(*) AS rows FROM ticket_search').get()).toEqual({ rows: 2 });
+            expect(raw.prepare('SELECT count(*) AS rows FROM search_rows').get()).toEqual({ rows: 2 });
+            // contentless: no table holds the indexed text
+            expect(raw.prepare("SELECT name FROM sqlite_master WHERE name = 'ticket_search_content'").get()).toBeUndefined();
+        } finally {
+            raw.close();
+        }
+
+        const ids = async (query: string) =>
+            (await storage.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => [hit.id, hit.snippet]);
+        expect(await ids('version')).toEqual([['DEV-1', '[version] 5']]);
+        expect(await ids('first')).toEqual([]);
+        expect(await ids('attached')).toEqual([['DEV-1', '[attached]']]);
+    });
 });
+

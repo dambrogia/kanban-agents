@@ -5,7 +5,7 @@ import { checkLogEvent, type Activity, type LogEntry, type LogEvent, type LogRec
 import { parseSearch, type SearchResult } from './search.js';
 import { describeBlockers, Snapshot, uniqueBoards, type BlockerState, type StaleTicket } from './snapshot.js';
 import type { ActivityOptions, AttachmentInfo, Storage, Tx } from './storage.js';
-import { minutesFromNow, validateTicket, type Ticket } from './ticket.js';
+import { minutesFromNow, validateTicket, type Ticket, type TicketMeta } from './ticket.js';
 
 export type TicketCreate = {
     title: string;
@@ -62,9 +62,9 @@ export type HealthOptions = {
     minTaken?: number | undefined;
 };
 
-/** A ticket with what the rules say about it now. */
-export type TicketView = {
-    ticket: Ticket;
+/** A ticket with what the rules say about it now. Lists leave out the markdown. */
+export type TicketView<T extends TicketMeta = Ticket> = {
+    ticket: T;
     column: string;
     /** In the end column. */
     finished: boolean;
@@ -80,7 +80,9 @@ export type TicketView = {
 
 export type BoardSummary = { id: string; prefix: string; label: string; wip: number; wipLimit: number | null; workflow: string | null };
 
-export type ColumnView = { column: Column; tickets: TicketView[] };
+export type ColumnView = { column: Column; tickets: TicketView<TicketMeta>[] };
+
+export type TicketDetails = { view: TicketView; attachments: AttachmentInfo[]; log: LogEntry[] };
 
 type Change = {
     changes?: Partial<Ticket>;
@@ -89,6 +91,9 @@ type Change = {
 
 /** An attachment name: relative, with / between folders, and no . or .. parts. */
 const ATTACHMENT_NAME = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+/** So names fit on any filesystem once they are files: 255 bytes per folder or file name. */
+const MAX_NAME_PART = 255;
+const MAX_NAME = 1024;
 
 /**
  * Everything that changes or reads tickets. Each call is one transaction: it loads the tickets the rules need,
@@ -162,6 +167,14 @@ export class Kanban {
     /** Finds archived tickets too. */
     async ticket(id: string): Promise<TicketView> {
         return this.read(async (snapshot, tx) => this.view(snapshot, await this.find(tx, snapshot, id)));
+    }
+
+    /** The ticket, its attachments and its log, as of one moment. */
+    async details(id: string): Promise<TicketDetails> {
+        return this.read(async (snapshot, tx) => {
+            const ticket = await this.find(tx, snapshot, id);
+            return { view: this.view(snapshot, ticket), attachments: await tx.attachments(ticket.id), log: await tx.log(ticket.id) };
+        });
     }
 
     async log(id: string): Promise<LogEntry[]> {
@@ -329,7 +342,7 @@ export class Kanban {
     }
 
     /** The next tickets to work on, without taking them. Several boards are one queue. */
-    async peek(boardIds: string[], { statuses, count = 1 }: { statuses?: string[] | undefined; count?: number } = {}): Promise<TicketView[]> {
+    async peek(boardIds: string[], { statuses, count = 1 }: { statuses?: string[] | undefined; count?: number } = {}): Promise<TicketView<TicketMeta>[]> {
         const boards = boardIds.map((id) => this.board(id));
 
         return this.read((snapshot) => snapshot.queueOf(boards, statuses).slice(0, count).map((ticket) => this.view(snapshot, ticket)));
@@ -373,7 +386,7 @@ export class Kanban {
         return this.read((snapshot) => snapshot.wip(board));
     }
 
-    async blocked(boardId: string): Promise<TicketView[]> {
+    async blocked(boardId: string): Promise<TicketView<TicketMeta>[]> {
         const board = this.board(boardId);
         return this.read((snapshot) => snapshot.blocked(board).map((ticket) => this.view(snapshot, ticket)));
     }
@@ -460,11 +473,7 @@ export class Kanban {
 
                 for (const ticket of done.filter((ticket) => Date.parse(ticket.updatedAt) <= cutoff)) {
                     // updatedAt stays, so it still says when the ticket was last active
-                    const saved = await tx.update({ ...ticket, archivedAt: at, version: ticket.version + 1 }, ticket.version, [
-                        { entry: { at, type: 'archive' } },
-                    ]);
-                    snapshot.set(saved);
-                    archived.push(saved);
+                    archived.push(await this.save(tx, snapshot, ticket, { changes: { archivedAt: at }, log: { type: 'archive' } }, { keepUpdatedAt: true }));
                 }
             }
 
@@ -496,12 +505,9 @@ export class Kanban {
         });
     }
 
-    /** Adds or replaces an attachment. */
+    /** Adds or replaces an attachment. Logged, and raises the ticket's version like any other change. */
     async attach(id: string, name: string, bytes: Uint8Array): Promise<AttachmentInfo> {
-        if (! ATTACHMENT_NAME.test(name)) {
-            throw new InvalidError(`"${name}" must be letters, digits, dots, dashes and underscores, with / between folders`);
-        }
-
+        checkAttachmentName(name);
         const { attachmentBytes, ticketAttachmentBytes } = this.config.limits;
 
         if (bytes.byteLength > attachmentBytes) {
@@ -511,13 +517,29 @@ export class Kanban {
         return this.write(async (tx, snapshot) => {
             const ticket = await this.writable(tx, snapshot, id);
             const others = (await tx.attachments(ticket.id)).filter((info) => info.name !== name);
+            const lower = name.toLowerCase();
+            // each would be a different file on some filesystems and the same on others
+            const sameButCase = others.find((info) => info.name.toLowerCase() === lower);
+            // one would have to be a file and a folder at once
+            const nested = others.find((info) => info.name.toLowerCase().startsWith(`${lower}/`) || lower.startsWith(`${info.name.toLowerCase()}/`));
             const total = others.reduce((sum, info) => sum + info.bytes, bytes.byteLength);
+
+            if (sameButCase !== undefined) {
+                throw new InvalidError(`${id} already has ${sameButCase.name}, which differs from ${name} only in case`);
+            }
+
+            if (nested !== undefined) {
+                throw new InvalidError(`${name} and ${nested.name} can't both be attachments: one would be a folder of the other`);
+            }
 
             if (total > ticketAttachmentBytes) {
                 throw new InvalidError(`${id}'s attachments would be ${total} bytes, but the most is ${ticketAttachmentBytes}`);
             }
 
-            return tx.putAttachment(ticket.id, name, bytes, new Date().toISOString());
+            const info = await tx.putAttachment(ticket.id, name, bytes, new Date().toISOString());
+            await this.save(tx, snapshot, ticket, { log: { type: 'attach', name, bytes: bytes.byteLength } });
+
+            return info;
         });
     }
 
@@ -528,10 +550,12 @@ export class Kanban {
             if (! await tx.deleteAttachment(ticket.id, name)) {
                 throw new NotFoundError(`${id} has no attachment ${name}`);
             }
+
+            await this.save(tx, snapshot, ticket, { log: { type: 'detach', name } });
         });
     }
 
-    private view(snapshot: Snapshot, ticket: Ticket): TicketView {
+    private view<T extends TicketMeta>(snapshot: Snapshot, ticket: T): TicketView<T> {
         const board = snapshot.boardOf(ticket);
         const archived = ticket.archivedAt !== null;
 
@@ -558,7 +582,7 @@ export class Kanban {
     }
 
     private async read<T>(work: (snapshot: Snapshot, tx: Tx) => T | Promise<T>): Promise<T> {
-        return this.storage.transaction(async (tx) => work(await Snapshot.load(tx, this.config), tx));
+        return this.storage.transaction(async (tx) => work(await Snapshot.load(tx, this.config), tx), { readonly: true });
     }
 
     private async write<T>(work: (tx: Tx, snapshot: Snapshot) => Promise<T>): Promise<T> {
@@ -572,17 +596,23 @@ export class Kanban {
         });
     }
 
+    /** The whole ticket, archived or not. */
     private async find(tx: Tx, snapshot: Snapshot, id: string): Promise<Ticket> {
         const board = Board.ofTicket(this.config, id);
-        const ticket = snapshot.get(id) ?? await tx.ticket(id);
+        const ticket = await tx.ticket(id);
 
         if (ticket === undefined) {
             throw new NotFoundError(`Ticket ${id} is not on board ${board.id}`);
         }
 
-        if (! snapshot.get(id)) {
-            snapshot.set(ticket);
+        // an archived ticket isn't in the snapshot, and nor are the archived tickets that blocked it
+        const missing = ticket.blockedBy.flatMap((blocker) => blocker.ticket ?? []).filter((blocker) => snapshot.get(blocker) === undefined);
+
+        if (missing.length > 0) {
+            (await tx.tickets({ ids: missing })).forEach((blocker) => snapshot.set(blocker));
         }
+
+        snapshot.set(ticket);
 
         return ticket;
     }
@@ -597,13 +627,26 @@ export class Kanban {
         return ticket;
     }
 
-    /** Writes the changes and the log, and the board's activity for a take, move or release. */
-    private async save(tx: Tx, snapshot: Snapshot, ticket: Ticket, { changes = {}, log }: Change): Promise<Ticket> {
+    /**
+     * Writes the changes and the log, and the board's activity for a take, move or release. The snapshot has no
+     * markdown, so the whole ticket is read again first.
+     */
+    private async save(tx: Tx, snapshot: Snapshot, ticket: TicketMeta, { changes = {}, log }: Change, { keepUpdatedAt = false } = {}): Promise<Ticket> {
         const events = log === undefined ? [] : [log].flat();
         const at = new Date().toISOString();
         // checked up front so a bad field doesn't leave only part of it written
         events.forEach(checkLogEvent);
-        const updated = validateTicket({ ...ticket, ...changes, updatedAt: at, version: ticket.version + 1 });
+        const current = await tx.ticket(ticket.id);
+
+        if (current === undefined) {
+            throw new NotFoundError(`Ticket ${ticket.id} no longer exists`);
+        }
+
+        if (current.version !== ticket.version) {
+            throw new ConflictError(`${ticket.id} changed since it was read: it is at version ${current.version}, not ${ticket.version}`);
+        }
+
+        const updated = validateTicket({ ...current, ...changes, updatedAt: keepUpdatedAt ? current.updatedAt : at, version: current.version + 1 });
 
         // one activity line per write, on the take, move or release. An abort hands the ticket back, so it counts as a release
         const index = events.findIndex((event) => ['take', 'move', 'release', 'abort'].includes(event.type));
@@ -622,13 +665,13 @@ export class Kanban {
             activity: position === index ? activity : undefined,
         }));
 
-        const saved = await tx.update(updated, ticket.version, records);
+        const saved = await tx.update(updated, current.version, records);
         snapshot.set(saved);
 
         return saved;
     }
 
-    private async applyMove(tx: Tx, snapshot: Snapshot, ticket: Ticket, to: string, options: MoveOptions, commit: boolean): Promise<Ticket> {
+    private async applyMove(tx: Tx, snapshot: Snapshot, ticket: TicketMeta, to: string, options: MoveOptions, commit: boolean): Promise<Ticket> {
         const board = snapshot.boardOf(ticket);
         const from = ticket.status;
 
@@ -676,8 +719,9 @@ export class Kanban {
     }
 
     /** Leaves a note on the tickets this one was blocking. It also restarts their stale clock. */
-    private async tellBlocked(tx: Tx, snapshot: Snapshot, finished: Ticket, comment?: string): Promise<void> {
-        const blocked = snapshot.all().filter((ticket) => ticket.blockedBy.some((blocker) => blocker.ticket === finished.id));
+    private async tellBlocked(tx: Tx, snapshot: Snapshot, finished: TicketMeta, comment?: string): Promise<void> {
+        // finished tickets wait on nothing any more
+        const blocked = snapshot.all().filter((ticket) => ! snapshot.isFinished(ticket) && ticket.blockedBy.some((blocker) => blocker.ticket === finished.id));
 
         for (const ticket of blocked) {
             await this.save(tx, snapshot, ticket, {
@@ -686,7 +730,7 @@ export class Kanban {
         }
     }
 
-    private async checkBlocker(tx: Tx, snapshot: Snapshot, ticket: Ticket, id: string): Promise<void> {
+    private async checkBlocker(tx: Tx, snapshot: Snapshot, ticket: TicketMeta, id: string): Promise<void> {
         const blocker = snapshot.get(id) ?? (Board.all(this.config).some((board) => board.isTicketId(id)) ? await tx.ticket(id) : undefined);
 
         if (blocker === undefined) {
@@ -714,7 +758,7 @@ export class Kanban {
     }
 }
 
-function holder(ticket: Ticket): string {
+function holder(ticket: TicketMeta): string {
     if (ticket.hold === null) {
         throw new ConflictError(`${ticket.id} is not held`);
     }
@@ -723,10 +767,20 @@ function holder(ticket: Ticket): string {
 }
 
 /** True if the ticket has every one of these tags, with the same value. */
-export function hasTags(ticket: Ticket, tags: Record<string, string>): boolean {
+export function hasTags(ticket: TicketMeta, tags: Record<string, string>): boolean {
     return Object.entries(tags).every(([name, value]) => Object.hasOwn(ticket.tags, name) && ticket.tags[name] === value);
 }
 
 function withoutUndefined<T extends object>(value: T): T {
     return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
+}
+
+function checkAttachmentName(name: string): void {
+    if (! ATTACHMENT_NAME.test(name)) {
+        throw new InvalidError(`"${name}" must be letters, digits, dots, dashes and underscores, with / between folders`);
+    }
+
+    if (Buffer.byteLength(name) > MAX_NAME || name.split('/').some((part) => Buffer.byteLength(part) > MAX_NAME_PART)) {
+        throw new InvalidError(`"${name.slice(0, 40)}…" is too long: at most ${MAX_NAME_PART} bytes per folder or file name, and ${MAX_NAME} in all`);
+    }
 }

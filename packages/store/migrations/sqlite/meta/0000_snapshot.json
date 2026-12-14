@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2c082e45-3a13-473d-96c1-27212c660efa",
+  "id": "a854359b-4670-4ef4-b972-1f01b29db4ec",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "attachments": {
@@ -180,6 +180,52 @@
       },
       "indexes": {},
       "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "search_rows": {
+      "name": "search_rows",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "ticket": {
+          "name": "ticket",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "search_rows_ticket_unique": {
+          "name": "search_rows_ticket_unique",
+          "columns": [
+            "ticket"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "search_rows_ticket_tickets_id_fk": {
+          "name": "search_rows_ticket_tickets_id_fk",
+          "tableFrom": "search_rows",
+          "tableTo": "tickets",
+          "columnsFrom": [
+            "ticket"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
@@ -416,13 +462,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "content": {
-          "name": "content",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
         "version": {
           "name": "version",
           "type": "integer",
@@ -457,6 +496,13 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "content": {
+          "name": "content",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
         }
       },
       "indexes": {
@@ -467,6 +513,14 @@
             "archived_at"
           ],
           "isUnique": false
+        },
+        "tickets_open": {
+          "name": "tickets_open",
+          "columns": [
+            "board"
+          ],
+          "isUnique": false,
+          "where": "\"tickets\".\"archived_at\" IS NULL"
         }
       },
       "foreignKeys": {},

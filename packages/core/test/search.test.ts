@@ -21,4 +21,11 @@ describe('search query', () => {
         expect(() => parseSearch('-saml')).toThrow(/at least one word/);
         expect(() => parseSearch('"" -')).toThrow(InvalidError);
     });
+
+    it('refuses terms without letters or digits, which would never match', () => {
+        expect(() => parseSearch('!!!')).toThrow(/no letters or digits/);
+        expect(() => parseSearch('login -"..."')).toThrow(InvalidError);
+        expect(parseSearch('c++ "v2.1"').terms).toEqual([{ text: 'c++', exclude: false }, { text: 'v2.1', exclude: false }]);
+    });
 });
+

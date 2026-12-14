@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
+import { NotFoundError, type Kanban, type TicketMeta, type TicketView } from '@kanban-agents/core';
 import { tempBoards } from './support/kanban.js';
 
 const MINUTE = 60_000;
@@ -7,7 +7,7 @@ const MINUTE = 60_000;
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T12:00:00.000Z') }); });
 afterEach(() => { vi.useRealTimers(); });
 
-const ids = (tickets: TicketView[]) => tickets.map(({ ticket }) => ticket.id);
+const ids = (tickets: TicketView<TicketMeta>[]) => tickets.map(({ ticket }) => ticket.id);
 const later = () => vi.setSystemTime(Date.now() + MINUTE);
 const queue = async (kanban: Kanban, boards: string[], statuses?: string[]) => ids(await kanban.peek(boards, { statuses, count: Infinity }));
 const pop = async (kanban: Kanban, boards: string[], maxTaken?: number) => (await kanban.pop(boards, { maxTaken }))?.ticket.id;

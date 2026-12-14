@@ -26,6 +26,13 @@ CREATE TABLE `board_counters` (
 	`last` integer NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE `search_rows` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`ticket` text NOT NULL,
+	FOREIGN KEY (`ticket`) REFERENCES `tickets`(`id`) ON UPDATE no action ON DELETE no action
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `search_rows_ticket_unique` ON `search_rows` (`ticket`);--> statement-breakpoint
 CREATE TABLE `ticket_log` (
 	`seq` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`ticket` text NOT NULL,
@@ -60,12 +67,13 @@ CREATE TABLE `tickets` (
 	`hold` text,
 	`pending_move` text,
 	`visits` text NOT NULL,
-	`content` text NOT NULL,
 	`version` integer NOT NULL,
 	`created_by` text,
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL,
-	`archived_at` text
+	`archived_at` text,
+	`content` text NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX `tickets_board` ON `tickets` (`board`,`archived_at`);
+CREATE INDEX `tickets_board` ON `tickets` (`board`,`archived_at`);--> statement-breakpoint
+CREATE INDEX `tickets_open` ON `tickets` (`board`) WHERE "tickets"."archived_at" IS NULL;

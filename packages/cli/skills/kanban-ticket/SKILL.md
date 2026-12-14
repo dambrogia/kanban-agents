@@ -31,7 +31,7 @@ kanban ticket edit DEV-12 --file ticket.md            # replaces the markdown
 kanban ticket comment DEV-12 "Tests pass, writing the migration" --author <you>
 ```
 
-- Comment now and then on long work. Without any activity, the ticket is reported as stale and may go to someone else. Editing the markdown doesn't count as activity.
+- Comment now and then on long work. Without any activity, the ticket is reported as stale and may go to someone else. Any change counts, including `ticket edit --file` and attachments.
 - A comment can have 2,000 characters. Put details in the markdown.
 - **If several agents work on the ticket at once, such as reviewers, don't edit the markdown.** You would overwrite each other. Give your verdict with `kanban ticket comment`, starting with `PASS` or `FAIL`.
 

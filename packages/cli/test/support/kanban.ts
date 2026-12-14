@@ -32,7 +32,7 @@ export function tempKanban(change: (config: ReturnType<typeof exampleConfig>) =>
     const configFile = join(dir, 'kanban.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ root: './kanban', ...value }));
 
-    return { kanban: new Kanban(storage, validateConfig(value)), configFile, dir };
+    return { kanban: new Kanban(storage, validateConfig(value)), storage, configFile, dir };
 }
 
 /** Boards DEV, SUP and OPS, each with the example workflow. */

@@ -162,3 +162,65 @@ describe('attachments', () => {
         await expect(kanban.detach('DEV-1', 'requirements.md')).rejects.toThrow(/archived/);
     });
 });
+
+describe('attachment changes', () => {
+    it('are logged and raise the version, like any other change', async () => {
+        const { kanban } = await setup();
+        await kanban.attach('DEV-1', 'spec.md', bytes('# Spec'));
+        await kanban.detach('DEV-1', 'spec.md');
+
+        expect((await kanban.ticket('DEV-1')).ticket.version).toBe(3);
+        expect((await kanban.log('DEV-1')).slice(1)).toEqual([
+            { type: 'attach', name: 'spec.md', bytes: 6, at: expect.any(String) },
+            { type: 'detach', name: 'spec.md', at: expect.any(String) },
+        ]);
+    });
+
+    it('refuse names that would clash once they are files', async () => {
+        const { kanban } = await setup();
+        await kanban.attach('DEV-1', 'notes', bytes('a'));
+        await kanban.attach('DEV-1', 'docs/spec.md', bytes('b'));
+
+        // only the case differs
+        await expect(kanban.attach('DEV-1', 'NOTES', bytes('c'))).rejects.toThrow(/only in case/);
+        // a file where a folder is, and the other way round
+        await expect(kanban.attach('DEV-1', 'notes/1.md', bytes('c'))).rejects.toThrow(/folder of the other/);
+        await expect(kanban.attach('DEV-1', 'docs', bytes('c'))).rejects.toThrow(/folder of the other/);
+        // too long for a filesystem
+        await expect(kanban.attach('DEV-1', 'a'.repeat(256), bytes('c'))).rejects.toThrow(/too long/);
+        await expect(kanban.attach('DEV-1', Array.from({ length: 5 }, () => 'b'.repeat(250)).join('/'), bytes('c'))).rejects.toThrow(/too long/);
+
+        expect((await kanban.attachments('DEV-1')).map((info) => info.name)).toEqual(['docs/spec.md', 'notes']);
+        // replacing one with the same name is fine
+        await kanban.attach('DEV-1', 'notes', bytes('d'));
+    });
+});
+
+describe('field limits', () => {
+    it('keep titles, tags and assignees short', async () => {
+        const { kanban } = await setup();
+
+        await expect(kanban.update('DEV-1', { title: 'x'.repeat(201) })).rejects.toThrow(InvalidError);
+        await expect(kanban.createTicket('development', { title: 'x'.repeat(201), priority: 1 })).rejects.toThrow(InvalidError);
+        await expect(kanban.addTag('DEV-1', 'a'.repeat(65), 'x')).rejects.toThrow(InvalidError);
+        await expect(kanban.update('DEV-1', { assignees: Array.from({ length: 21 }, (_, index) => `a${index}`) })).rejects.toThrow(InvalidError);
+
+        for (let index = 0; index < 50; index++) {
+            await kanban.addTag('DEV-1', `t${index}`, 'x');
+        }
+        await expect(kanban.addTag('DEV-1', 't50', 'x')).rejects.toThrow(/at most 50 tags/);
+        expect((await kanban.ticket('DEV-1')).ticket.title).toBe('a');
+    });
+});
+
+describe('details', () => {
+    it('has the ticket, its attachments and its log', async () => {
+        const { kanban } = await setup();
+        await kanban.attach('DEV-1', 'spec.md', bytes('# Spec'));
+
+        const { view, attachments, log } = await kanban.details('DEV-1');
+        expect(view).toEqual(await kanban.ticket('DEV-1'));
+        expect(attachments.map((info) => info.name)).toEqual(['spec.md']);
+        expect(log.map((entry) => entry.type)).toEqual(['create', 'attach']);
+    });
+});
