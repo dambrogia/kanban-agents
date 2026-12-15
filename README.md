@@ -12,6 +12,7 @@ Kanban boards worked by agents. Tickets move through the statuses of a workflow,
 | [`packages/client`](packages/client/README.md) | A typed client for the API |
 | [`packages/cli`](packages/cli/README.md) | `kanban`: boards, tickets, moves, blockers, the queue. A client of the server |
 | [`packages/dispatch`](packages/dispatch/README.md) | `kanban-dispatch`: turns queued tickets into agent runs, and merges their work |
+| [`packages/gate`](packages/gate/README.md) | `kanban-gate`: runs scripts on remote hosts once the owner approves each one with a code |
 
 ## Development
 

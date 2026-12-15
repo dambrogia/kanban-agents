@@ -1,7 +1,7 @@
 {
     "name": "kanban-agents",
     "private": true,
-    "description": "Kanban boards worked by agents: the rules, the store, the kanban CLI and the dispatcher",
+    "description": "Kanban boards worked by agents: the rules, the store, the server, the kanban CLI, the dispatcher and the gate",
     "type": "module",
     "workspaces": [
         "packages/api",
@@ -11,7 +11,8 @@
         "packages/server",
         "packages/client",
         "packages/cli",
-        "packages/dispatch"
+        "packages/dispatch",
+        "packages/gate"
     ],
     "engines": {
         "node": ">=22.12"

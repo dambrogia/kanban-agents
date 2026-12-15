@@ -86,6 +86,9 @@ const sink = z.discriminatedUnion('type', [
     z.strictObject({ type: z.literal('command'), ...sinkBase, run: text }),
 ]);
 
+/** One notification sink, as the board config and the gate's host config list them. */
+export const sinkSchema = sink;
+
 const watch = z.strictObject({
     /** A dispatcher that hasn't called the server for this long is reported, once until it calls again. */
     dispatcherSilentMinutes: z.number().min(2).default(15),

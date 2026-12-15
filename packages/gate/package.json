@@ -1,0 +1,44 @@
+{
+    "name": "@kanban-agents/gate",
+    "description": "Runs scripts on remote hosts once the owner approves each one with a code",
+    "version": "0.0.1",
+    "type": "module",
+    "bin": {
+        "kanban-gate": "bin/kanban-gate.js"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "bin",
+        "dist"
+    ],
+    "engines": {
+        "node": ">=22.12"
+    },
+    "scripts": {
+        "build": "tsc && npm run bundle",
+        "bundle": "esbuild src/bin/kanban-gate.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/gate.mjs --log-level=warning",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "test": "npm run build && vitest run"
+    },
+    "dependencies": {
+        "@kanban-agents/core": "*",
+        "@kanban-agents/notify": "*",
+        "zod": "^4.6.7"
+    },
+    "devDependencies": {
+        "@types/node": "^24.19.5",
+        "esbuild": "^0.28.2",
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.2"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/gate"
+    }
+}
