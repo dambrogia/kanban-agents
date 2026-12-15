@@ -150,7 +150,7 @@ describe('kanban-server', () => {
         expect(await whoami.json()).toEqual({ name: 'owner', role: 'human', scope: null });
     });
 
-    it('refuses a token for an agent, a bad name or days, and needs a database', () => {
+    it('refuses a token for an agent, a bad name or days, and needs a database', { timeout: 30_000 }, () => {
         const run = (args: string[], env: NodeJS.ProcessEnv) => {
             try {
                 execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8', env, stdio: 'pipe' });

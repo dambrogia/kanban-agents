@@ -5,13 +5,13 @@ The kanban HTTP API. It keeps the tickets, checks every rule, and knows who call
 ## Run it
 
 ```sh
-export KANBAN_DB_URL=sqlite:/var/lib/kanban/kanban.db
+export KANBAN_DB_URL=sqlite:/var/lib/kanban/kanban.db  # or postgres://kanban:…@localhost/kanban
 export KANBAN_LISTEN=127.0.0.1:7420          # or unix:/run/kanban/api.sock
 export KANBAN_WORKER_SECONDS=60              # how often the background work runs (default 60)
 export TELEGRAM_BOT_TOKEN=… TELEGRAM_CHAT_ID=…  # whatever the config's sinks name
 
 kanban-server token create human --role human  # prints the owner's first token, once
-kanban-server                                  # serves the API; applies migrations on start
+kanban-server                                  # serves the API; applies migrations first
 ```
 
 Then apply a board config with the owner's token: `kanban config apply kanban.config.json`. Until one is applied, the routes for boards, tickets and dispatch answer 503. `/health`, `/openapi.json`, `/whoami`, and `/admin/config`, `/admin/tokens` and `/admin/outbox` work without one.
@@ -76,7 +76,7 @@ The owner gets no notification about their own moves, including one they made on
 
 **Delivery.** A notification is written to the outbox in the same transaction as the change it is about, so nothing is sent for a change that failed. The server's workers send it, every `KANBAN_WORKER_SECONDS`, to all of its sinks at once, so a slow sink holds up no other:
 
-- **At least once.** The workers claim what they send with a 5-minute lease, so several server processes on one database don't both send it. A process that stops between sending and recording it sends it again once the lease is over, so a sink can get a notification twice.
+- **At least once.** The workers claim what they send with a 5-minute lease, so no two processes send it at the same time. A process that stops between sending and recording it sends it again once the lease is over, so a sink can get a notification twice.
 - A sink that fails is tried again after 1 minute, then 2, 4 and so on, at most an hour apart, or later if it asked to wait (Telegram's `retry_after`, a webhook's `Retry-After`). Sinks that already got it don't get it again.
 - A sink that refuses it for good, with a 4xx other than 408 and 429, isn't tried again. It shows under `failed`.
 - After a day, a notification that still hasn't reached every sink is given up, and the server logs it.
@@ -87,6 +87,8 @@ The owner gets no notification about their own moves, including one they made on
 `GET /admin/outbox` (owner) lists the latest notifications, with the sinks each reached or that refused it, the number of attempts and the last error.
 
 **The workers** also archive finished tickets once a day, after `watch.archiveDays` without a change, if it is set, and delete agent tokens a week after they were revoked or expired. Each of their steps runs on its own: one that fails is logged, doesn't stop the others, and is tried again on the next pass. Delivery runs first, and again after the steps that add notifications.
+
+**Several servers** on one postgres all serve the API, but only one runs the workers: the one with the workers lease. It renews the lease before each step and gives it up on a clean stop, so another takes over at its next pass. One that stops without giving it up is replaced once the lease runs out, within 5 minutes.
 
 `Workers.run(now)` does one pass, for tests and tools. `now` sets the time for delivery and the dispatcher checks. Stale tickets and archiving go by the clock.
 
@@ -108,8 +110,13 @@ Every error is JSON, `{ "error", "message", "code" }`, where `code` is the exit 
 
 ## Data
 
-One sqlite file, in WAL mode. Back it up with `sqlite3 kanban.db ".backup <file>"`, which is safe while the server runs. Copying the file isn't.
+`KANBAN_DB_URL` picks the store (see [`packages/store`](../store/README.md)):
+
+- **sqlite:** one file, in WAL mode, for one server. Back it up with `sqlite3 kanban.db ".backup <file>"`, which is safe while the server runs. Copying the file isn't.
+- **postgres:** for several servers, or more writers than sqlite's single writer handles comfortably. The database user needs to create tables in its schema. No extensions are needed. Back it up with `pg_dump`.
 
 ## Development
 
-`startTestServer(config)` from `@kanban-agents/server/testing` starts a server on a free port with a fresh database, an owner and a dispatcher token. `spawnTestServer` does the same in its own process, for tests that call the CLI synchronously.
+`startTestServer(config)` from `@kanban-agents/server/testing` starts a server on a free port with a fresh database, an owner and a dispatcher token. `spawnTestServer` does the same in its own process, for tests that call the CLI synchronously. With `{ database }`, a postgres URL, either uses that database, which several servers can share.
+
+The tests in `test/postgres` run as the vitest project `postgres`, on the postgres at `KANBAN_TEST_POSTGRES_URL` or one started from the `embedded-postgres` dev dependency.

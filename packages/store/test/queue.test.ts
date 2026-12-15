@@ -14,7 +14,7 @@ const ids = (tickets: (TicketMeta | TicketView<TicketMeta>)[]) => tickets.map((t
 const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
 async function setup(count: number, change: (board: ReturnType<typeof exampleConfig>['boards']['development']) => void = () => {}) {
-    const { kanban } = tempKanban((value) => change(value.boards.development));
+    const { kanban } = await tempKanban((value) => change(value.boards.development));
 
     for (let i = 0; i < count; i++) {
         await kanban.createTicket('development', { title: 'a', priority: 2, status: 'ready' });
@@ -207,7 +207,7 @@ describe('blocking', () => {
     });
 
     it('works across boards', async () => {
-        const { kanban } = tempKanban((value) => {
+        const { kanban } = await tempKanban((value) => {
             value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
         });
         await kanban.createTicket('DEV', { title: 'a', priority: 1 });
@@ -398,7 +398,7 @@ describe('archive', () => {
     });
 
     it('archives every board when none is given', async () => {
-        const { kanban } = tempKanban((value) => {
+        const { kanban } = await tempKanban((value) => {
             value.boards.support = { ...value.boards.development, id: 'support', prefix: 'SUP' };
         });
         await kanban.createTicket('DEV', { title: 'a', priority: 1 });

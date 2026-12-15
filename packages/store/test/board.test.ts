@@ -4,7 +4,7 @@ import { tempKanban } from './support/kanban.js';
 
 describe('creating tickets', () => {
     it('stores the ticket, its markdown and who created it, in the first status of the start column', async () => {
-        const { kanban } = tempKanban();
+        const { kanban } = await tempKanban();
         const created = await kanban.createTicket('development', { title: 'First', priority: 2, tags: { area: 'api' }, content: '# Hello\n', author: 'human' });
 
         expect(created.ticket.id).toBe('DEV-1');
@@ -17,7 +17,7 @@ describe('creating tickets', () => {
     });
 
     it('only allows statuses in the start column', async () => {
-        const { kanban } = tempKanban();
+        const { kanban } = await tempKanban();
 
         expect((await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' })).ticket.status).toBe('ready');
         await expect(kanban.createTicket('development', { title: 'b', priority: 1, status: 'done' })).rejects.toThrow(/start column/);
@@ -25,7 +25,7 @@ describe('creating tickets', () => {
     });
 
     it('does not use up a number on invalid input', async () => {
-        const { kanban } = tempKanban();
+        const { kanban } = await tempKanban();
 
         await expect(kanban.createTicket('development', { title: 'a', priority: 1.5 })).rejects.toThrow(/priority/);
         await expect(kanban.createTicket('development', { title: ' ', priority: 1 })).rejects.toThrow(/title/);
@@ -34,7 +34,7 @@ describe('creating tickets', () => {
     });
 
     it('counts numbers per board', async () => {
-        const { kanban } = tempKanban((value) => { value.boards.ops = { ...value.boards.development, prefix: 'OPS' }; });
+        const { kanban } = await tempKanban((value) => { value.boards.ops = { ...value.boards.development, prefix: 'OPS' }; });
         await kanban.createTicket('development', { title: 'a', priority: 1 });
 
         expect((await kanban.createTicket('ops', { title: 'a', priority: 1 })).ticket.id).toBe('OPS-1');
@@ -44,7 +44,7 @@ describe('creating tickets', () => {
 
 describe('finding tickets', () => {
     it('rejects unknown IDs', async () => {
-        const { kanban } = tempKanban();
+        const { kanban } = await tempKanban();
         await kanban.createTicket('development', { title: 'a', priority: 1 });
 
         expect((await kanban.ticket('DEV-1')).ticket.title).toBe('a');
@@ -55,7 +55,7 @@ describe('finding tickets', () => {
     });
 
     it('sorts a column by priority, then oldest', async () => {
-        const { kanban } = tempKanban();
+        const { kanban } = await tempKanban();
         // enough tickets that DEV-10 would sort before DEV-2 as text
         for (const priority of [10, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]) {
             await kanban.createTicket('development', { title: 'a', priority });

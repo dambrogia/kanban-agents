@@ -9,7 +9,7 @@ const DAY = 24 * 3_600_000;
 
 describe('blockers that are gone or finished', () => {
     it('count as still blocking when their board left the config, without breaking anything else', async () => {
-        const { kanban, storage } = tempBoards();
+        const { kanban, storage } = await tempBoards();
         await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
         await kanban.createTicket('development', { title: 'b', priority: 2, status: 'ready' });
         await kanban.createTicket('ops', { title: 'c', priority: 1, status: 'ready' });
@@ -28,7 +28,7 @@ describe('blockers that are gone or finished', () => {
     });
 
     it('leave no note on tickets that are already finished', async () => {
-        const { kanban } = tempBoards();
+        const { kanban } = await tempBoards();
         await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
         await kanban.createTicket('development', { title: 'b', priority: 1, status: 'ready' });
         await kanban.createTicket('development', { title: 'c', priority: 1, status: 'ready' });
@@ -45,7 +45,7 @@ describe('blockers that are gone or finished', () => {
     });
 
     it('stay finished for archived tickets', async () => {
-        const { kanban } = tempBoards();
+        const { kanban } = await tempBoards();
         await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
         await kanban.createTicket('development', { title: 'b', priority: 1, status: 'ready' });
         await kanban.block('DEV-1', { ticket: 'DEV-2' });
@@ -62,7 +62,7 @@ describe('blockers that are gone or finished', () => {
 
 describe('the owner', () => {
     it('is the only one who lifts blockers that are not tickets', async () => {
-        const { kanban } = tempBoards();
+        const { kanban } = await tempBoards();
         await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
         await kanban.block('DEV-1', { reason: 'Owner: the API key' });
 
@@ -73,7 +73,7 @@ describe('the owner', () => {
     });
 
     it('is the only one who moves a ticket out of a status where people decide', async () => {
-        const { kanban } = tempKanban((value) => {
+        const { kanban } = await tempKanban((value) => {
             value.boards.development.columns.todo.statuses.ready.queued = false;
         });
         await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });

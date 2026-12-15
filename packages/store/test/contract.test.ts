@@ -2,19 +2,13 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
-import { ConflictError, NotFoundError, parseSearch, type LogRecord, type Storage, type Ticket, type TicketFilter, type TokenRecord } from '@kanban-agents/core';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { ConflictError, InvalidError, NotFoundError, parseSearch, type LogRecord, type Storage, type Ticket, type TicketFilter, type TokenRecord } from '@kanban-agents/core';
 import { SqliteStorage } from '#src/sqlite/storage';
+import { backend, tempStorage } from './support/kanban.js';
 
-/** Each backend runs the same suite. postgres joins once it is supported. */
-const backends: [string, () => Storage][] = [
-    ['sqlite', () => new SqliteStorage(join(tempDir(), 'kanban.db'))],
-];
-
-const opened: Storage[] = [];
-afterEach(async () => {
-    await Promise.all(opened.splice(0).map((storage) => storage.close()));
-});
+/** The same suite on each store: the vitest project picks which. */
+const backends: [string][] = [[backend]];
 
 function tempDir(): string {
     const dir = fs.mkdtempSync(join(tmpdir(), 'kanban-store-'));
@@ -55,15 +49,11 @@ const moved = (id: string, at: string, from: string, to: string): LogRecord => (
     activity: { at, ticket: id, type: 'move', from, to, pulled: false },
 });
 
-describe.each(backends)('%s storage', (_, open) => {
-    const storage = () => {
-        const created = open();
-        opened.push(created);
-        return created;
-    };
+describe.each(backends)('%s storage', () => {
+    const storage = async () => (await tempStorage()).storage;
 
     it('stores a ticket with its tags, blockers and other fields as they were', async () => {
-        const store = storage();
+        const store = await storage();
         const full = ticket('DEV-1', {
             tags: { size: 'light', area: 'ui' },
             assignees: ['builder'],
@@ -83,7 +73,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('counts ticket numbers per prefix', async () => {
-        const store = storage();
+        const store = await storage();
         const numbers = await store.transaction(async (tx) => [
             await tx.nextNumber('DEV'), await tx.nextNumber('DEV'), await tx.nextNumber('OPS'),
         ]);
@@ -92,7 +82,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('writes nothing from a transaction that fails', async () => {
-        const store = storage();
+        const store = await storage();
         const failed = store.transaction(async (tx) => {
             await tx.nextNumber('DEV');
             await tx.insert(ticket('DEV-1'), [{ entry: { at: AT, type: 'create', status: 'ready' } }]);
@@ -105,7 +95,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('updates only the version it read, and replaces tags and blockers', async () => {
-        const store = storage();
+        const store = await storage();
         await store.transaction((tx) => tx.insert(ticket('DEV-1', { tags: { a: 'x' }, blockedBy: [{ reason: 'r', at: AT }] }), []));
 
         const saved = await store.transaction((tx) => tx.update(ticket('DEV-1', { tags: { b: 'y' }, title: 'New' }), 1, []));
@@ -117,7 +107,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('filters tickets by board, ID and archived', async () => {
-        const store = storage();
+        const store = await storage();
         await store.transaction(async (tx) => {
             await tx.insert(ticket('DEV-1'), []);
             await tx.insert(ticket('DEV-2', { archivedAt: AT }), []);
@@ -134,7 +124,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('keeps the log per ticket, and the activity per board, oldest first', async () => {
-        const store = storage();
+        const store = await storage();
         await store.transaction(async (tx) => {
             await tx.insert(ticket('DEV-1'), [{ entry: { at: AT, type: 'create', status: 'ready' } }]);
             await tx.insert(ticket('OPS-1', { board: 'ops' }), []);
@@ -156,7 +146,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('stores attachments, and replaces them by name', async () => {
-        const store = storage();
+        const store = await storage();
         await store.transaction((tx) => tx.insert(ticket('DEV-1'), []));
 
         const text = new TextEncoder().encode('# Spec\n');
@@ -182,7 +172,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('keeps tokens by the hash of their secret, and revokes them one by one or per ticket', async () => {
-        const store = storage();
+        const store = await storage();
         const token = (id: string, changes: Partial<TokenRecord> = {}): TokenRecord => ({
             id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: AT }, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null, ...changes,
         });
@@ -211,7 +201,7 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 
     it('keeps every applied config, and knows the current one', async () => {
-        const store = storage();
+        const store = await storage();
 
         expect(await store.transaction((tx) => tx.configs.current())).toBeUndefined();
         await store.transaction((tx) => tx.configs.add({ boards: {} }, 'human', AT));
@@ -221,12 +211,109 @@ describe.each(backends)('%s storage', (_, open) => {
         expect(await store.transaction((tx) => tx.configs.current())).toEqual(second);
     });
 
+    // other processes wait on the store's write lock. That is what the race tests cover
+    it('runs the writing transactions of one process one at a time', async () => {
+        const store = await storage();
+        await store.transaction((tx) => tx.insert(ticket('DEV-1'), []));
+
+        // each reads the version and writes the next one: interleaved, two would read the same version and one would fail
+        const bump = () => store.transaction(async (tx) => {
+            const current = (await tx.ticket('DEV-1'))!;
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            await tx.update({ ...current, version: current.version + 1 }, current.version, []);
+        });
+        await Promise.all(Array.from({ length: 20 }, bump));
+
+        expect((await store.transaction((tx) => tx.ticket('DEV-1')))!.version).toBe(21);
+    });
+
+    it('refuses a transaction started inside another, which would wait on itself', async () => {
+        const store = await storage();
+
+        await expect(store.transaction(() => store.transaction(async () => 1))).rejects.toThrow(/cannot start another/);
+        // the outer one was rolled back, and the next one works
+        expect(await store.transaction(async (tx) => tx.nextNumber('DEV'))).toBe(1);
+    });
+
+    it('refuses a NUL character anywhere, and writes nothing', async () => {
+        const store = await storage();
+        await store.transaction((tx) => tx.insert(ticket('DEV-1'), []));
+        const refused = (work: Parameters<Storage['transaction']>[0]) => expect(store.transaction(work)).rejects.toBeInstanceOf(InvalidError);
+
+        await refused((tx) => tx.insert(ticket('DEV-2', { title: 'a\0b' }), []));
+        await refused((tx) => tx.insert(ticket('DEV-2', { content: 'a\0b' }), []));
+        await refused((tx) => tx.insert(ticket('DEV-2', { tags: { area: 'a\0b' } }), []));
+        await refused((tx) => tx.insert(ticket('DEV-2'), [moved('DEV-2', AT, 'ready', 'do\0ne')]));
+        await refused((tx) => tx.update(ticket('DEV-1', { content: '\0' }), 1, []));
+        await refused((tx) => tx.putAttachment('DEV-1', 'a\0.md', new Uint8Array([1]), AT));
+        await refused((tx) => tx.configs.add({ boards: { 'a\0': 1 } }, 'human', AT));
+        await refused((tx) => tx.outbox.add({ key: 'k', level: 'info', message: 'a\0b' }, AT));
+
+        await store.transaction(async (tx) => {
+            expect(await tx.ticket('DEV-2')).toBeUndefined();
+            expect((await tx.ticket('DEV-1'))).toMatchObject({ version: 1, content: '' });
+            expect(await tx.attachments('DEV-1')).toEqual([]);
+            expect(await tx.configs.current()).toBeUndefined();
+            expect(await tx.outbox.list(10)).toEqual([]);
+        });
+    });
+
+    it('gives a lease to one holder at a time, until it runs out or is given up', async () => {
+        const store = await storage();
+        const at = (minutes: number) => new Date(Date.parse(AT) + minutes * 60_000).toISOString();
+        const take = (holder: string, now: number, until: number) => store.transaction((tx) => tx.leases.take('workers', holder, at(now), at(until)));
+
+        expect(await take('a', 0, 5)).toBe(true);
+        // its holder renews it, another can't have it while it lasts
+        expect(await take('a', 1, 6)).toBe(true);
+        expect(await take('b', 5, 10)).toBe(false);
+        // run out: until <= now
+        expect(await take('b', 6, 11)).toBe(true);
+        expect(await take('a', 7, 12)).toBe(false);
+
+        // only its holder gives it up
+        await store.transaction((tx) => tx.leases.release('workers', 'a'));
+        expect(await take('a', 8, 13)).toBe(false);
+        await store.transaction((tx) => tx.leases.release('workers', 'b'));
+        expect(await take('a', 8, 13)).toBe(true);
+        // other names are separate
+        expect(await store.transaction((tx) => tx.leases.take('other', 'b', at(8), at(13)))).toBe(true);
+    });
+
+    it('orders by bytes, as sqlite does, whatever the locale', async () => {
+        const store = await storage();
+        await store.transaction(async (tx) => {
+            await tx.insert(ticket('DEV-1'), []);
+            for (const name of ['a.md', 'B.md', '_.md', 'Z/x.md']) {
+                await tx.putAttachment('DEV-1', name, new Uint8Array([1]), AT);
+            }
+            for (const id of ['b', 'B', '_', 'a']) {
+                await tx.tokens.insert({ id, name: id, role: 'human', scope: null, createdBy: null, createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null }, `hash-${id}`);
+            }
+        });
+
+        expect((await store.transaction((tx) => tx.attachments('DEV-1'))).map((info) => info.name)).toEqual(['B.md', 'Z/x.md', '_.md', 'a.md']);
+        expect((await store.transaction((tx) => tx.tokens.list())).map((found) => found.id)).toEqual(['B', '_', 'a', 'b']);
+    });
+
+    it('breaks ties in search by ticket ID, as bytes', async () => {
+        const store = await storage();
+        await store.transaction(async (tx) => {
+            for (const id of ['DEV-2', 'DEV-10', 'DEV-1']) {
+                await tx.insert(ticket(id, { title: 'Same words' }), []);
+            }
+        });
+
+        const hits = (await store.transaction((tx) => tx.search(parseSearch('same'), { limit: 10 }))).hits;
+        expect(hits.map((hit) => hit.id)).toEqual(['DEV-1', 'DEV-10', 'DEV-2']);
+    });
+
     describe('outbox', () => {
         const LATER = (minutes: number) => new Date(Date.parse(AT) + minutes * 60_000).toISOString();
         const note = (key: string, level: 'info' | 'action' = 'action') => ({ key, level, message: `about ${key}`, ticket: 'DEV-1' });
 
         it('adds a key once an hour, or once ever', async () => {
-            const store = storage();
+            const store = await storage();
 
             expect(await store.transaction((tx) => tx.outbox.add(note('a'), AT))).toBe(true);
             expect(await store.transaction((tx) => tx.outbox.add(note('a'), LATER(59)))).toBe(false);
@@ -239,7 +326,7 @@ describe.each(backends)('%s storage', (_, open) => {
         });
 
         it('hands out what is due, oldest first, leased, and records each attempt', async () => {
-            const store = storage();
+            const store = await storage();
             await store.transaction(async (tx) => {
                 await tx.outbox.add(note('first'), AT);
                 await tx.outbox.add(note('second', 'info'), AT);
@@ -266,7 +353,7 @@ describe.each(backends)('%s storage', (_, open) => {
         });
 
         it('claims an entry again once its lease is over, if nothing was recorded', async () => {
-            const store = storage();
+            const store = await storage();
             await store.transaction((tx) => tx.outbox.add(note('lost'), AT));
 
             expect(await store.transaction((tx) => tx.outbox.claim(AT, 10, LATER(5)))).toHaveLength(1);
@@ -275,7 +362,7 @@ describe.each(backends)('%s storage', (_, open) => {
         });
 
         it('limits a claim, and counts keys by prefix since a time', async () => {
-            const store = storage();
+            const store = await storage();
             await store.transaction(async (tx) => {
                 await tx.outbox.add(note('event:a:1'), AT);
                 await tx.outbox.add(note('event:a:2'), LATER(30));
@@ -291,7 +378,7 @@ describe.each(backends)('%s storage', (_, open) => {
         });
 
         it('prunes only entries that are done, once entries much later', async () => {
-            const store = storage();
+            const store = await storage();
             await store.transaction(async (tx) => {
                 await tx.outbox.add(note('done'), AT);
                 await tx.outbox.add(note('open'), AT);
@@ -315,7 +402,7 @@ describe.each(backends)('%s storage', (_, open) => {
 
     describe('search', () => {
         async function searchable() {
-            const store = storage();
+            const store = await storage();
             await store.transaction(async (tx) => {
                 await tx.insert(ticket('DEV-1', { title: 'Login fails', content: 'The page times out.' }), []);
                 await tx.insert(ticket('DEV-2', { title: 'Billing', content: 'Users cannot login after the billing change.' }), []);
@@ -360,6 +447,33 @@ describe.each(backends)('%s storage', (_, open) => {
             expect(await ids('LOGIN')).toEqual(['DEV-1', 'DEV-2', 'DEV-3', 'OPS-2']);
         });
 
+        it('finds the same words on every store: accents, case, joined words, phrases and exclusions', async () => {
+            const store = await storage();
+            await store.transaction(async (tx) => {
+                await tx.insert(ticket('DEV-1', { title: 'Café menu' }), []);
+                await tx.insert(ticket('DEV-2', { title: 'Cafe hours' }), []);
+                await tx.insert(ticket('DEV-3', { content: 'Fix the foo-bar widget' }), []);
+                await tx.insert(ticket('DEV-4', { content: 'the bar is open, foo is closed' }), []);
+                await tx.insert(ticket('DEV-5', { content: 'Naïve RÉSUMÉ parser', tags: { area: 'Zoë' } }), []);
+            });
+            const ids = async (query: string) =>
+                (await store.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id).sort();
+
+            expect(await ids('cafe')).toEqual(['DEV-1', 'DEV-2']);
+            expect(await ids('café')).toEqual(['DEV-1', 'DEV-2']);
+            expect(await ids('CAFÉ -hours')).toEqual(['DEV-1']);
+            expect(await ids('foo')).toEqual(['DEV-3', 'DEV-4']);
+            expect(await ids('bar')).toEqual(['DEV-3', 'DEV-4']);
+            expect(await ids('foo-bar')).toEqual(['DEV-3']);
+            expect(await ids('"foo bar"')).toEqual(['DEV-3']);
+            expect(await ids('"bar foo"')).toEqual([]);
+            expect(await ids('naive resume')).toEqual(['DEV-5']);
+            expect(await ids('zoe')).toEqual(['DEV-5']);
+            // whole words only, no stemming
+            expect(await ids('caf')).toEqual([]);
+            expect(await ids('parsers')).toEqual([]);
+        });
+
         it('can be limited to boards, to unarchived tickets, and to a number of hits', async () => {
             const search = await searchable();
 
@@ -370,7 +484,7 @@ describe.each(backends)('%s storage', (_, open) => {
         });
 
         it('follows changes to the ticket and its attachments', async () => {
-            const store = storage();
+            const store = await storage();
             await store.transaction((tx) => tx.insert(ticket('DEV-1', { title: 'First' }), []));
             const ids = async (query: string) =>
                 (await store.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id);
@@ -387,38 +501,11 @@ describe.each(backends)('%s storage', (_, open) => {
     });
 });
 
-describe('sqlite', () => {
-    // other processes wait on the file's write lock. That is what the CLI's race tests cover
-    it('runs the transactions of one process one at a time', async () => {
-        const storage = new SqliteStorage(join(tempDir(), 'kanban.db'));
-        opened.push(storage);
-
-        await storage.transaction((tx) => tx.insert(ticket('DEV-1'), []));
-
-        // each reads the version and writes the next one: interleaved, two would read the same version and one would fail
-        const bump = () => storage.transaction(async (tx) => {
-            const current = (await tx.ticket('DEV-1'))!;
-            await new Promise((resolve) => setTimeout(resolve, 1));
-            await tx.update({ ...current, version: current.version + 1 }, current.version, []);
-        });
-        await Promise.all(Array.from({ length: 20 }, bump));
-
-        expect((await storage.transaction((tx) => tx.ticket('DEV-1')))!.version).toBe(21);
-    });
-
-    it('refuses a transaction started inside another, which would wait on itself', async () => {
-        const storage = new SqliteStorage(join(tempDir(), 'kanban.db'));
-        opened.push(storage);
-
-        await expect(storage.transaction(() => storage.transaction(async () => 1))).rejects.toThrow(/cannot start another/);
-        // the outer one was rolled back, and the next one works
-        expect(await storage.transaction(async (tx) => tx.nextNumber('DEV'))).toBe(1);
-    });
-
+describe.runIf(backend === 'sqlite')('sqlite', () => {
     it('reads in a read-only transaction while another process writes', async () => {
         const file = join(tempDir(), 'kanban.db');
         const storage = new SqliteStorage(file);
-        opened.push(storage);
+        onTestFinished(() => storage.close());
         await storage.transaction((tx) => tx.insert(ticket('DEV-1'), []));
 
         const other = new Database(file);
@@ -435,7 +522,7 @@ describe('sqlite', () => {
     it('keeps one search row per ticket, without a copy of its text', async () => {
         const file = join(tempDir(), 'kanban.db');
         const storage = new SqliteStorage(file);
-        opened.push(storage);
+        onTestFinished(() => storage.close());
 
         await storage.transaction(async (tx) => {
             await tx.insert(ticket('DEV-1', { content: 'first' }), []);

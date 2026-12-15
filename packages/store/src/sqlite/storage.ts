@@ -9,20 +9,19 @@ import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
     ConflictError, NotFoundError,
     type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type SearchHit,
-    type ConfigStore, type ConfigVersion, type Notification, type OutboxEntry, type OutboxStore, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
+    type ConfigStore, type ConfigVersion, type LeaseStore, type Notification, type OutboxEntry, type OutboxStore, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
     type TicketMeta, type TokenRecord, type TokenStore, type Tx,
 } from '@kanban-agents/core';
+import { assertNoNul, chunks, isText, likePrefix, tagText } from '../common.js';
 import { snippet } from '../snippet.js';
 import * as schema from './schema.js';
 
-const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows, tokens, configVersions, outbox } = schema;
+const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows, tokens, configVersions, outbox, leases } = schema;
 const { content: _content, ...metaColumns } = getTableColumns(tickets);
 
 const MIGRATIONS = fileURLToPath(new URL('../../migrations/sqlite', import.meta.url));
 /** How long a transaction waits for another process to finish its write. */
 const BUSY_TIMEOUT_MS = 15_000;
-/** sqlite limits the parameters per statement. */
-const CHUNK = 500;
 
 type Db = BetterSQLite3Database<typeof schema>;
 
@@ -119,11 +118,13 @@ class SqliteTx implements Tx {
     readonly tokens: TokenStore;
     readonly configs: ConfigStore;
     readonly outbox: OutboxStore;
+    readonly leases: LeaseStore;
 
     constructor(private readonly db: Db) {
         this.tokens = new SqliteTokens(db);
         this.configs = new SqliteConfigs(db);
         this.outbox = new SqliteOutbox(db);
+        this.leases = new SqliteLeases(db);
     }
 
     async ticket(id: string): Promise<Ticket | undefined> {
@@ -193,6 +194,7 @@ class SqliteTx implements Tx {
     }
 
     async insert(ticket: Ticket, log: LogRecord[]): Promise<void> {
+        assertNoNul([ticket, log], 'ticket');
         const { tags: _tags, blockedBy: _blockedBy, ...row } = ticket;
 
         this.db.insert(tickets).values(row).run();
@@ -202,6 +204,7 @@ class SqliteTx implements Tx {
     }
 
     async update(ticket: Ticket, expectedVersion: number, log: LogRecord[]): Promise<Ticket> {
+        assertNoNul([ticket, log], 'ticket');
         const { tags: _tags, blockedBy: _blockedBy, id, ...row } = ticket;
         const stored = { ...ticket, version: expectedVersion + 1 };
         const before = this.db.select({ title: tickets.title, content: tickets.content }).from(tickets).where(eq(tickets.id, id)).get();
@@ -378,6 +381,7 @@ class SqliteTx implements Tx {
     }
 
     async putAttachment(ticket: string, name: string, bytes: Uint8Array, at: string): Promise<AttachmentInfo> {
+        assertNoNul(name, 'attachment name');
         const info: AttachmentInfo = {
             name,
             bytes: bytes.byteLength,
@@ -413,28 +417,6 @@ const infoColumns = {
     isText: attachments.isText,
     updatedAt: attachments.updatedAt,
 };
-
-/** UTF-8 without NUL bytes. */
-function isText(bytes: Uint8Array): boolean {
-    if (bytes.includes(0)) {
-        return false;
-    }
-
-    try {
-        new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function chunks<T>(items: T[]): T[][] {
-    return Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, index) => items.slice(index * CHUNK, (index + 1) * CHUNK));
-}
-
-function tagText(tags: Record<string, string>): string {
-    return Object.keys(tags).sort().map((name) => tags[name]).join(' ');
-}
 
 class SqliteTokens implements TokenStore {
     constructor(private readonly db: Db) {}
@@ -489,6 +471,7 @@ class SqliteConfigs implements ConfigStore {
     }
 
     async add(config: unknown, appliedBy: string, appliedAt: string): Promise<ConfigVersion> {
+        assertNoNul(config, 'config');
         const version = ((await this.current())?.version ?? 0) + 1;
         const row = { version, config, appliedBy, appliedAt };
         this.db.insert(configVersions).values(row).run();
@@ -500,6 +483,7 @@ class SqliteOutbox implements OutboxStore {
     constructor(private readonly db: Db) {}
 
     async add(notification: Notification, at: string, { once = false }: { once?: boolean } = {}): Promise<boolean> {
+        assertNoNul(notification, 'notification');
         const hourBefore = new Date(Date.parse(at) - 3_600_000).toISOString();
         const recent = this.db.select({ id: outbox.id }).from(outbox)
             .where(once ? eq(outbox.key, notification.key) : and(eq(outbox.key, notification.key), gte(outbox.createdAt, hourBefore)))
@@ -550,8 +534,7 @@ class SqliteOutbox implements OutboxStore {
     }
 
     async count(prefix: string, since: string): Promise<number> {
-        const escaped = prefix.replace(/[\\%_]/g, (char) => `\\${char}`);
-        return this.db.get<{ count: number }>(sql`SELECT count(*) AS count FROM outbox WHERE key LIKE ${`${escaped}%`} ESCAPE '\\' AND created_at >= ${since}`).count;
+        return this.db.get<{ count: number }>(sql`SELECT count(*) AS count FROM outbox WHERE key LIKE ${likePrefix(prefix)} ESCAPE '\\' AND created_at >= ${since}`).count;
     }
 
     async list(limit: number): Promise<OutboxEntry[]> {
@@ -563,6 +546,27 @@ class SqliteOutbox implements OutboxStore {
             isNotNull(outbox.doneAt),
             sql`${outbox.doneAt} < CASE WHEN ${outbox.once} THEN ${onceBefore} ELSE ${before} END`,
         )).run().changes;
+    }
+}
+
+class SqliteLeases implements LeaseStore {
+    constructor(private readonly db: Db) {}
+
+    async take(name: string, holder: string, at: string, until: string): Promise<boolean> {
+        const taken = this.db.insert(leases).values({ name, holder, until })
+            .onConflictDoUpdate({
+                target: leases.name,
+                set: { holder, until },
+                setWhere: sql`${leases.holder} = ${holder} OR ${leases.until} <= ${at}`,
+            })
+            .returning({ name: leases.name })
+            .all();
+
+        return taken.length > 0;
+    }
+
+    async release(name: string, holder: string): Promise<void> {
+        this.db.delete(leases).where(and(eq(leases.name, name), eq(leases.holder, holder))).run();
     }
 }
 

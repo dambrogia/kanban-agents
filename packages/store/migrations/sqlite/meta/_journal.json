@@ -29,6 +29,13 @@
       "when": 1797298221875,
       "tag": "0003_outbox_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797307800232,
+      "tag": "0004_leases",
+      "breakpoints": true
     }
   ]
 }

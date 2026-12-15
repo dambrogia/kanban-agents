@@ -1,0 +1,17 @@
+import type { TestProject } from 'vitest/node';
+import { startTestPostgres } from '#src/testing';
+
+declare module 'vitest' {
+    export interface ProvidedContext {
+        /** The test postgres's admin URL, for createTestDatabase. */
+        postgresUrl: string;
+    }
+}
+
+/** The postgres project's global setup: one postgres for every test file, stopped at the end. */
+export default async function setup(project: TestProject) {
+    const postgres = await startTestPostgres();
+    project.provide('postgresUrl', postgres.url);
+
+    return () => postgres.stop();
+}

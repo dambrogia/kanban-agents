@@ -28,7 +28,7 @@ const taken = async (kanban: Kanban, board: string) => (await kanban.columns(boa
 
 describe('several processes at once', { timeout: 30_000 }, () => {
     it('lets only one of them move a ticket', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
         await fill(kanban, 'DEV', 1, 'ready');
 
         const results = await race(configFile, 'move', 'DEV-1', 'in-progress');
@@ -40,7 +40,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('never pops the same ticket twice', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
         await fill(kanban, 'DEV', PROCESSES - 1);
 
         const results = await race(configFile, 'pop');
@@ -52,7 +52,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('never goes over a WIP limit', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
         await fill(kanban, 'DEV', PROCESSES, 'ready');
 
         const results = await race(configFile, 'start');
@@ -63,7 +63,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('finds every ticket created at once by its words and tags', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
 
         expect(await race(configFile, 'tagged', '15')).toEqual(Array(PROCESSES).fill('done'));
 
@@ -74,7 +74,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('keeps every tag when several are added at once', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
         await fill(kanban, 'DEV', 1);
 
         expect(await race(configFile, 'tag')).toEqual(Array(PROCESSES).fill('tagged'));
@@ -83,7 +83,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('never takes more than the limit', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
         await fill(kanban, 'DEV');
 
         const results = await race(configFile, 'pop', '2');
@@ -93,7 +93,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('keeps each group of boards at its own limit', async () => {
-        const { kanban, configFile } = tempBoards();
+        const { kanban, configFile } = await tempBoards();
         for (const board of ['DEV', 'SUP', 'OPS']) {
             await fill(kanban, board);
         }
@@ -105,7 +105,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
 
     it('lets groups that share a board finish, within their limits together', async () => {
         // a pop only checks its own group, so taking from SUP also uses up room in the other group
-        const { kanban, configFile } = tempBoards();
+        const { kanban, configFile } = await tempBoards();
         for (const board of ['DEV', 'SUP', 'OPS']) {
             await fill(kanban, board);
         }
@@ -119,7 +119,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('never forms a loop of blockers', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
         await fill(kanban, 'DEV');
 
         const results = await race(configFile, 'block', String(PROCESSES));
@@ -130,7 +130,7 @@ describe('several processes at once', { timeout: 30_000 }, () => {
     });
 
     it('never hands out the same ID twice', async () => {
-        const { kanban, configFile } = tempKanban();
+        const { kanban, configFile } = await tempKanban();
         const ids = (await race(configFile, 'create', '10')).flat();
 
         expect(new Set(ids).size).toBe(PROCESSES * 10);

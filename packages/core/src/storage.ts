@@ -125,6 +125,17 @@ export interface OutboxStore {
     prune(before: string, onceBefore: string): Promise<number>;
 }
 
+/**
+ * Work that one process at a time does, such as the server's workers. A lease is held until it runs out or its
+ * holder gives it up, so another process takes over after one stops.
+ */
+export interface LeaseStore {
+    /** Takes or extends the lease until then, if it is free, has run out at at, or is this holder's. Returns whether this holder has it. */
+    take(name: string, holder: string, at: string, until: string): Promise<boolean>;
+    /** Gives it up, if this holder has it. */
+    release(name: string, holder: string): Promise<void>;
+}
+
 export interface ConfigStore {
     current(): Promise<ConfigVersion | undefined>;
     add(config: unknown, appliedBy: string, appliedAt: string): Promise<ConfigVersion>;
@@ -135,6 +146,7 @@ export interface Tx {
     configs: ConfigStore;
     /** Written in the same transaction as the change it is about, so a notification never goes out for a change that failed. */
     outbox: OutboxStore;
+    leases: LeaseStore;
 
     /** With its markdown. */
     ticket(id: string): Promise<Ticket | undefined>;

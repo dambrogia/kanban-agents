@@ -11,7 +11,8 @@ const USAGE = `Usage:
   kanban-server spec <file>                                 write the OpenAPI document
 
 Environment:
-  KANBAN_DB_URL   a sqlite file, such as sqlite:/var/lib/kanban/kanban.db (required, except for spec)
+  KANBAN_DB_URL   a sqlite file, such as sqlite:/var/lib/kanban/kanban.db, or a postgres URL,
+                  such as postgres://kanban@localhost/kanban (required, except for spec)
   KANBAN_LISTEN   host:port or unix:<path> (default 127.0.0.1:7420)
   KANBAN_WORKER_SECONDS   seconds between passes of the background work (default 60)
   and the variables the config's notification sinks name, such as TELEGRAM_BOT_TOKEN`;
@@ -26,7 +27,7 @@ const storage = () => {
     const url = process.env.KANBAN_DB_URL;
 
     if (url === undefined) {
-        fail('Set KANBAN_DB_URL, such as sqlite:/var/lib/kanban/kanban.db');
+        fail('Set KANBAN_DB_URL, such as sqlite:/var/lib/kanban/kanban.db or postgres://kanban@localhost/kanban');
     }
 
     return openStorage(url);

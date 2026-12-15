@@ -3,7 +3,7 @@ import { ConflictError, InvalidError, MoveError, NotFoundError } from '@kanban-a
 import { tempKanban } from './support/kanban.js';
 
 async function setup(change?: Parameters<typeof tempKanban>[0]) {
-    const { kanban } = tempKanban(change);
+    const { kanban } = await tempKanban(change);
     await kanban.createTicket('development', { title: 'a', priority: 3, status: 'ready', content: 'body' });
 
     return { kanban };

@@ -4,7 +4,7 @@ import { tempBoards } from './support/kanban.js';
 
 /** DEV-1 and OPS-1 about login, DEV-2 about billing, and DEV-3 about login but archived. */
 async function setup() {
-    const { kanban } = tempBoards();
+    const { kanban } = await tempBoards();
     await kanban.createTicket('DEV', { title: 'Login fails', priority: 1 });
     await kanban.createTicket('DEV', { title: 'Billing', priority: 1, content: 'Invoices are late.' });
     await kanban.createTicket('DEV', { title: 'Old login', priority: 1 });

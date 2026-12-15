@@ -3,8 +3,8 @@ import { ForbiddenError, MoveError, type Actor, type Kanban } from '@kanban-agen
 import { tempKanban } from './support/kanban.js';
 
 /** in-review is where people decide. */
-function setup() {
-    const made = tempKanban((value) => {
+async function setup() {
+    const made = await tempKanban((value) => {
         value.boards.development.columns.review.statuses['in-review'].queued = false;
     });
     const outbox = () => made.storage.transaction((tx) => tx.outbox.list(50));
@@ -26,7 +26,7 @@ async function heldWithAgent(kanban: Kanban): Promise<Kanban> {
 
 describe('notifications from changes', () => {
     it('tell the owner once a move by someone else arrives where people decide', async () => {
-        const { kanban, outbox } = setup();
+        const { kanban, outbox } = await setup();
         const agent = await heldWithAgent(kanban);
 
         await kanban.as(owner).update('DEV-1', {});
@@ -56,7 +56,7 @@ describe('notifications from changes', () => {
     });
 
     it('tell the owner when an agent blocks on a reason, not on a ticket, and not for a dispatcher', async () => {
-        const { kanban, outbox } = setup();
+        const { kanban, outbox } = await setup();
         const agent = await heldWithAgent(kanban);
         await kanban.createTicket('development', { title: 'API', priority: 2, status: 'ready' });
 
@@ -77,7 +77,7 @@ describe('notifications from changes', () => {
     });
 
     it('add nothing for a change that fails', async () => {
-        const { kanban, outbox } = setup();
+        const { kanban, outbox } = await setup();
         const agent = await heldWithAgent(kanban);
 
         // no edge from ready to in-review
@@ -92,7 +92,7 @@ describe('notifications from changes', () => {
 
 describe('notifications from the owner', () => {
     it("don't come back to the owner from their own recorded move, but do from an agent's", async () => {
-        const { kanban, outbox } = setup();
+        const { kanban, outbox } = await setup();
         await heldWithAgent(kanban);
 
         // the owner moves the held ticket on: only recorded, then applied by the dispatcher's commit
@@ -121,8 +121,8 @@ describe('notifications from the owner', () => {
 
 describe('tickets created where people decide', () => {
     /** triage is a second start status, where the owner decides. */
-    function triage() {
-        const made = tempKanban((value) => {
+    async function triage() {
+        const made = await tempKanban((value) => {
             value.boards.development.columns.todo.statuses.triage = {
                 label: 'Triage', staleAfterMinutes: null, takenStaleAfterMinutes: null, queued: false, edges: { ready: 'Accepted' },
             };
@@ -132,7 +132,7 @@ describe('tickets created where people decide', () => {
     }
 
     it('notify once, unless the owner filed them', async () => {
-        const { kanban, outbox } = triage();
+        const { kanban, outbox } = await triage();
 
         await kanban.as(owner).createTicket('development', { title: 'Mine', priority: 1, status: 'triage' });
         expect(await outbox()).toEqual([]);

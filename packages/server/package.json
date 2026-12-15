@@ -42,7 +42,8 @@
     "devDependencies": {
         "@types/node": "^24.19.5",
         "typescript": "^7.0.2",
-        "vitest": "^5.1.2"
+        "vitest": "^5.1.2",
+        "embedded-postgres": "17.11.0-beta.19"
     },
     "repository": {
         "type": "git",

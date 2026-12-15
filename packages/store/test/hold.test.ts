@@ -6,7 +6,7 @@ const queue = async (kanban: Kanban) => (await kanban.peek(['development'], { co
 const types = async (kanban: Kanban, id: string) => (await kanban.log(id)).map(({ type }) => type);
 
 async function held() {
-    const { kanban } = tempKanban();
+    const { kanban } = await tempKanban();
     await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
     await kanban.pop(['development']);
     await kanban.hold('DEV-1', 'run-1');
@@ -16,7 +16,7 @@ async function held() {
 
 describe('holding a ticket', () => {
     it('needs it to be taken, and only one holder at a time', async () => {
-        const { kanban } = tempKanban();
+        const { kanban } = await tempKanban();
         await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
 
         await expect(kanban.hold('DEV-1', 'run-1')).rejects.toThrow('DEV-1 has to be taken before it can be held');
@@ -101,7 +101,7 @@ describe('commit', () => {
     });
 
     it('fails on a ticket that is not held', async () => {
-        const { kanban } = tempKanban();
+        const { kanban } = await tempKanban();
         await kanban.createTicket('development', { title: 'a', priority: 1 });
 
         await expect(kanban.commit('DEV-1')).rejects.toThrow('DEV-1 is not held');

@@ -15,7 +15,7 @@ const waitUntil = async (kanban: Kanban, id: string) => (await kanban.ticket(id)
 const looping = async (kanban: Kanban, id: string) => (await kanban.ticket(id)).looping;
 
 async function setup(count: number, change: (board: ReturnType<typeof exampleConfig>) => void = () => {}) {
-    const { kanban } = tempKanban((value) => change(value.boards.development));
+    const { kanban } = await tempKanban((value) => change(value.boards.development));
 
     for (let i = 0; i < count; i++) {
         await kanban.createTicket('development', { title: 'a', priority: 2, status: 'ready' });

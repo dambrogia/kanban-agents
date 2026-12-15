@@ -121,3 +121,10 @@ export const outbox = sqliteTable('outbox', {
     lastError: text('last_error'),
     doneAt: text('done_at'),
 }, (table) => [index('outbox_key').on(table.key, table.createdAt), index('outbox_due').on(table.doneAt, table.nextAttemptAt)]);
+
+/** Work that one process at a time does, such as the server's workers, and until when its holder has it. */
+export const leases = sqliteTable('leases', {
+    name: text('name').primaryKey(),
+    holder: text('holder').notNull(),
+    until: text('until').notNull(),
+});

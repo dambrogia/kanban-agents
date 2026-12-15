@@ -14,7 +14,7 @@ const pop = async (kanban: Kanban, boards: string[], maxTaken?: number) => (awai
 
 describe('one queue for several boards', () => {
     it('goes by priority, then furthest along, then oldest by creation', async () => {
-        const { kanban } = tempBoards();
+        const { kanban } = await tempBoards();
         const create = (board: string, priority = 2) => kanban.createTicket(board, { title: 'a', priority, status: 'ready' });
         // SUP-1 is older than DEV-3, although its number is lower than DEV-2's
         await create('DEV');
@@ -31,7 +31,7 @@ describe('one queue for several boards', () => {
     });
 
     it('only includes the boards it is given, once each', async () => {
-        const { kanban } = tempBoards();
+        const { kanban } = await tempBoards();
         await kanban.createTicket('DEV', { title: 'a', priority: 1 });
         await kanban.createTicket('OPS', { title: 'a', priority: 1 });
 
@@ -40,7 +40,7 @@ describe('one queue for several boards', () => {
     });
 
     it('filters by status on the boards that have it, and rejects one that no board has', async () => {
-        const { kanban } = tempBoards();
+        const { kanban } = await tempBoards();
         await kanban.createTicket('DEV', { title: 'a', priority: 1, status: 'ready' });
         await kanban.createTicket('DEV', { title: 'a', priority: 1 });
         await kanban.createTicket('SUP', { title: 'a', priority: 1, status: 'ready' });
@@ -50,7 +50,7 @@ describe('one queue for several boards', () => {
     });
 
     it('pops across the boards, up to a limit counted only on those boards', async () => {
-        const { kanban } = tempBoards();
+        const { kanban } = await tempBoards();
         for (const board of ['DEV', 'SUP', 'OPS']) {
             await kanban.createTicket(board, { title: 'a', priority: 1 });
             await kanban.createTicket(board, { title: 'a', priority: 1 });

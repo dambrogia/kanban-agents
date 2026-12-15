@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { KanbanConfig, OutboxEntry } from '@kanban-agents/core';
 import { createSinks, SinkError, type Sink, type SinkOptions } from '@kanban-agents/notify';
 import type { Context } from './app.js';
@@ -19,13 +19,20 @@ const KEEP_MS = 7 * 24 * 3_600_000;
  * their cause lasts. One that lasts longer is sent again, as a reminder.
  */
 const KEEP_ONCE_MS = 90 * 24 * 3_600_000;
+/**
+ * Only the process with the workers lease runs them, so several servers on one postgres don't each watch and send.
+ * It is renewed before each step. One that stops without giving it up is replaced once it runs out.
+ */
+const WORKERS_LEASE = 'workers';
+const WORKERS_LEASE_MS = 5 * 60_000;
 /** A dispatcher token that expires within this time is reported, once. */
 const EXPIRY_WARNING_MS = 3 * 24 * 3_600_000;
 
 /**
  * The server's own work, every minute: send the outbox to the sinks, report stale tickets, dispatchers that stopped
  * calling in and dispatcher tokens that expire, archive finished tickets, and prune what is old. One pass at a time.
- * Each step runs on its own, so one that fails doesn't stop the others.
+ * Each step runs on its own, so one that fails doesn't stop the others. With several servers on one database, only
+ * the one with the workers lease runs them.
  *
  * Delivery is at least once: a process that stops between sending and recording it sends again after the lease.
  * The time a pass is given is used for delivery and the dispatcher checks. Stale tickets and archiving go by the clock.
@@ -37,6 +44,8 @@ export class Workers {
     private lastArchive = 0;
     /** Silence counts from here at the earliest: while this server was down, no dispatcher could call. */
     private readonly startedAt = Date.now();
+    /** Who holds the workers lease, when this process does. */
+    private readonly holder = randomUUID();
 
     constructor(private readonly context: Context, private readonly env: NodeJS.ProcessEnv = process.env, private readonly sinkOptions: SinkOptions = {}) {}
 
@@ -45,9 +54,11 @@ export class Workers {
         this.timer.unref();
     }
 
+    /** Waits for a pass that is running, and gives up the lease, so another server takes over at once. */
     async stop(): Promise<void> {
         clearInterval(this.timer);
         await this.running;
+        await this.context.storage.transaction((tx) => tx.leases.release(WORKERS_LEASE, this.holder)).catch(() => {});
     }
 
     /** One pass. A pass that is still running is waited for instead of starting another. */
@@ -71,21 +82,41 @@ export class Workers {
             return;
         }
 
-        // delivery first: it shouldn't wait for, or be stopped by, the others
-        await this.step('deliver', () => this.deliver(config, now));
-        await this.step('stale tickets', () => this.watchStale(now));
-        await this.step('dispatchers', () => this.watchDispatchers(config, now));
-        await this.step('archive', () => this.archive(config, now));
-        // and what the watches just found, so it doesn't wait for the next pass
-        await this.step('deliver', () => this.deliver(config, now));
-        await this.step('prune', () => this.prune(now));
+        const steps: [string, () => Promise<void>][] = [
+            // delivery first: it shouldn't wait for, or be stopped by, the others
+            ['deliver', () => this.deliver(config, now)],
+            ['stale tickets', () => this.watchStale(now)],
+            ['dispatchers', () => this.watchDispatchers(config, now)],
+            ['archive', () => this.archive(config, now)],
+            // and what the watches just found, so it doesn't wait for the next pass
+            ['deliver', () => this.deliver(config, now)],
+            ['prune', () => this.prune(now)],
+        ];
+
+        for (const [name, work] of steps) {
+            if (! await this.lease()) {
+                return;
+            }
+
+            try {
+                await work();
+            } catch (error) {
+                console.error(`kanban-server workers, ${name}:`, error);
+            }
+        }
     }
 
-    private async step(name: string, work: () => Promise<void>): Promise<void> {
+    /** Takes or renews the workers lease. False if another process has it, or it can't be taken now. */
+    private async lease(): Promise<boolean> {
+        // by the clock, not the pass's time, which tests move ahead
+        const at = new Date();
+
         try {
-            await work();
+            return await this.context.storage.transaction((tx) =>
+                tx.leases.take(WORKERS_LEASE, this.holder, at.toISOString(), new Date(at.getTime() + WORKERS_LEASE_MS).toISOString()));
         } catch (error) {
-            console.error(`kanban-server workers, ${name}:`, error);
+            console.error('kanban-server workers, lease:', error);
+            return false;
         }
     }
 
