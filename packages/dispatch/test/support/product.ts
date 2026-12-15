@@ -34,10 +34,18 @@ export type Product = {
     git: (...args: string[]) => string;
     /** Runs kanban as the owner, outside the dispatcher. */
     cli: (...args: string[]) => any;
+    /** The same, with its output as text, and stdin if the last argument is { input }. */
+    cliRaw: (...args: (string | { input: string })[]) => string;
     /** A ticket's markdown, through kanban. */
     content: (id: string) => string;
     /** Changes hooks in the config file, which the supervisors read themselves. */
     hook: (name: string, command: string) => void;
+    /** The server's process, which a fake agent can stop with "DO: stop-server". */
+    serverPid: () => number;
+    /** Stops the server, keeping its database. */
+    stopServer: () => Promise<void>;
+    /** Starts a server on the same database, at a new URL that this process's KANBAN_URL points at. */
+    restartServer: () => Promise<void>;
     /**
      * Shares main through a bare origin, and returns a second clone of it that stands in for the other user's dispatcher.
      * other() runs git there.
@@ -54,7 +62,8 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
     const dir = fs.mkdtempSync(join(tmpdir(), 'kanban-dispatch-'));
     onTestFinished(() => process.env.KEEP_TEST_DIR ? console.log(dir) : fs.rmSync(dir, { recursive: true, force: true }));
 
-    const server = await spawnTestServer();
+    let server = await spawnTestServer();
+    const first = server;
     const saved = { url: process.env.KANBAN_URL, token: process.env.KANBAN_TOKEN };
     process.env.KANBAN_URL = server.url;
     process.env.KANBAN_TOKEN = server.dispatcher;
@@ -62,8 +71,10 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
         restore('KANBAN_URL', saved.url);
         restore('KANBAN_TOKEN', saved.token);
         await server.close();
+        await first.close();
     });
-    const owner = { ...process.env, KANBAN_URL: server.url, KANBAN_TOKEN: server.human };
+    // the owner's environment, read at each call, so it follows a restarted server
+    const owner: NodeJS.ProcessEnv = { ...process.env, KANBAN_URL: server.url, KANBAN_TOKEN: server.human };
 
     const repo = join(dir, 'repo');
     const hookLog = join(dir, 'hooks.log');
@@ -109,6 +120,11 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
 
     const config = loadConfig(join(repo, 'kanban-dispatch.json'));
     const cli = (...args: string[]) => JSON.parse(execFileSync('kanban', args, { encoding: 'utf8', env: owner }));
+    const cliRaw = (...args: (string | { input: string })[]) => {
+        const last = args.at(-1);
+        const input = typeof last === 'object' ? last.input : '';
+        return execFileSync('kanban', args.filter((arg): arg is string => typeof arg === 'string'), { encoding: 'utf8', env: owner, input });
+    };
     const content = (id: string) => execFileSync('kanban', ['ticket', 'view', id, '--content'], { encoding: 'utf8', env: owner });
 
     const change = (fn: (settings: any) => void) => {
@@ -120,7 +136,7 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
 
     const result: Product = {
         config, url: server.url, human: server.human, dispatcher: server.dispatcher, boardFile,
-        kanban: new Kanban(config), repo, hookLog, prompt, git, cli, content,
+        kanban: new Kanban(config), repo, hookLog, prompt, git, cli, cliRaw, content,
         statuses: (settings) => fs.writeFileSync(join(repo, 'workflows/delivery/statuses.json'), JSON.stringify(settings)),
         board: (change) => {
             const value = JSON.parse(fs.readFileSync(boardFile, 'utf8'));
@@ -129,6 +145,15 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
             applyBoard();
         },
         hook: (name, command) => change((settings) => { settings.hooks[name] = command; }),
+        serverPid: () => server.pid,
+        stopServer: () => server.stop(),
+        restartServer: async () => {
+            await server.stop();
+            server = await spawnTestServer(undefined, { dir: first.dir });
+            process.env.KANBAN_URL = server.url;
+            owner.KANBAN_URL = server.url;
+            result.url = server.url;
+        },
         addRemote: () => {
             const origin = join(dir, 'origin.git');
             const otherDir = join(dir, 'other');

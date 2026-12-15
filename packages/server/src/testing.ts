@@ -58,12 +58,20 @@ export async function startTestServer(config?: unknown): Promise<TestServer> {
     };
 }
 
+/** A test server in its own process, which can be stopped without losing its database. */
+export type SpawnedTestServer = TestServer & {
+    pid: number;
+    /** Stops the process, and keeps the database, so a server started with { dir } carries on with it. */
+    stop(): Promise<void>;
+};
+
 /**
  * The same, but in its own process: for tests that call the kanban CLI synchronously, which would block a
- * server in their own process. Tokens are created through kanban-server, as on a real host.
+ * server in their own process. Tokens are created through kanban-server, as on a real host. With dir, it
+ * uses the database there, such as one a stopped server left behind, and its earlier tokens still work.
  */
-export async function spawnTestServer(config?: unknown): Promise<TestServer> {
-    const dir = fs.mkdtempSync(join(process.env.KANBAN_TEST_DIR ?? tmpdir(), 'kanban-server-'));
+export async function spawnTestServer(config?: unknown, options: { dir?: string } = {}): Promise<SpawnedTestServer> {
+    const dir = options.dir ?? fs.mkdtempSync(join(process.env.KANBAN_TEST_DIR ?? tmpdir(), 'kanban-server-'));
     const bin = fileURLToPath(new URL('../bin/kanban-server.js', import.meta.url));
     const env = { ...process.env, KANBAN_DB_URL: `sqlite:${join(dir, 'kanban.db')}`, KANBAN_LISTEN: '127.0.0.1:0' };
     const token = (name: string, role: string) =>
@@ -93,8 +101,18 @@ export async function spawnTestServer(config?: unknown): Promise<TestServer> {
         child.once('exit', (code) => reject(new Error(`kanban-server exited with ${code}: ${output}`)));
     });
 
-    const server: TestServer = {
+    const stop = async () => {
+        if (! exited) {
+            const done = new Promise((resolve) => child.once('exit', resolve));
+            child.kill();
+            await done;
+        }
+    };
+
+    const server: SpawnedTestServer = {
         url,
+        pid: child.pid!,
+        stop,
         human,
         dispatcher,
         dir,
@@ -110,12 +128,7 @@ export async function spawnTestServer(config?: unknown): Promise<TestServer> {
             }
         },
         close: async () => {
-            if (! exited) {
-                const done = new Promise((resolve) => child.once('exit', resolve));
-                child.kill();
-                await done;
-            }
-
+            await stop();
             fs.rmSync(dir, { recursive: true, force: true });
         },
     };

@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Command } from '@commander-js/extra-typings';
 import type { KanbanClient } from '@kanban-agents/client';
 import { withClient } from '#src/command/hooks';
@@ -36,7 +36,12 @@ export function ticket() {
             }
 
             const { visits: _visits, full: _full, ...details } = await client.ticket(id);
-            printJson(details);
+            const dir = process.env.KANBAN_TICKET_DIR;
+
+            // in a run, the ticket's own files are in the worktree: edit those, they are sent back after the run
+            printJson(dir !== undefined && dir !== '' && id === process.env.KANBAN_TICKET
+                ? { ...details, path: join(dir, 'ticket.md'), attachmentsPath: join(dir, 'attachments') }
+                : details);
         }));
 
     command.command('status')

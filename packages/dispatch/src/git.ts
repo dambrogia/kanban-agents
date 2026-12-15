@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import { dirname } from 'node:path';
 
 export type MergeResult =
     | { merged: true }
@@ -16,6 +17,17 @@ const PUSH_ATTEMPTS = 3;
 /** A fresh worktree on the ticket's branch, starting from the base branch, or from the remote's when there is one. */
 export function addWorktree(repo: string, path: string, branch: string, base: string, remote?: string): void {
     git(repo, ['worktree', 'add', '-q', '-B', branch, path, remote === undefined ? base : `${remote}/${base}`]);
+}
+
+/** Adds a pattern to the repository's info/exclude, once, so files like it are never committed from any worktree. */
+export function excludeFromGit(worktree: string, pattern: string): void {
+    const file = git(worktree, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude']).stdout.trim();
+    const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : [];
+
+    if (! lines.includes(pattern)) {
+        fs.mkdirSync(dirname(file), { recursive: true });
+        fs.appendFileSync(file, `${lines.length > 0 && lines.at(-1) !== '' ? '\n' : ''}${pattern}\n`);
+    }
 }
 
 /** Brings the remote's base branch up to date locally. */

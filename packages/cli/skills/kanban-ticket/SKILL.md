@@ -18,7 +18,9 @@ kanban ticket view DEV-12 --content   # the markdown
 
 The log says what happened before you. If the ticket came back from a review, the last move has the reason.
 
-`attachments` lists the ticket's other files, such as a spec or a review. Read the ones your work needs, and add your own:
+**In a run, your ticket's files are in the worktree.** `ticket view` of your own ticket shows `path`, its markdown, and `attachmentsPath`, the folder with its attachments (also `$KANBAN_TICKET_DIR`). Read and edit them as plain files: when the run ends, what you changed, added or deleted there is saved to the ticket. Don't use the commands below on your own ticket during a run, or your change and the file's would both be kept.
+
+Otherwise, `attachments` lists the ticket's other files, such as a spec or a review. Read the ones your work needs, and add your own:
 
 ```sh
 kanban ticket attachment DEV-12 spec.md               # prints it

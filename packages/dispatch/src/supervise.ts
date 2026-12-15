@@ -1,3 +1,4 @@
+import { ApiError, KanbanClient, clientSettings } from '@kanban-agents/client';
 import type { Config } from '#src/config';
 import { runAgent } from '#src/agent';
 import { addWorktree, branchOf, commitAll, deleteBranch, fetch, merge, removeWorktree } from '#src/git';
@@ -6,6 +7,7 @@ import { ConfigError, KanbanError } from '#src/errors';
 import { Kanban, serverUrl, type BoardInfo, type Ticket } from '#src/kanban';
 import { promptFor, promptPath, render, statusSettings, type Prompt } from '#src/prompt';
 import { backOff, paths, readRecord, withLock, writeRecord } from '#src/state';
+import { syncTicketFiles, ticketDir, writeTicketFiles } from '#src/ticket-files';
 
 /** The server's limit for an agent token. */
 const MAX_AGENT_MINUTES = 24 * 60;
@@ -16,16 +18,40 @@ export function plainName(name: string): string {
     return plain === '' ? 'agent' : plain;
 }
 
-export type Outcome = 'moved' | 'failed' | 'blocked' | 'waiting' | 'conflict' | 'paused' | 'no-prompt';
+export type Outcome = 'moved' | 'failed' | 'blocked' | 'waiting' | 'conflict' | 'paused' | 'unreachable' | 'no-prompt';
 
 /**
  * One run of one ticket, from worktree to merge. The tick pops and holds the ticket, then starts one of these.
  * The hold keeps the agent's move from taking effect until the work is merged: then it is committed, otherwise aborted.
+ *
+ * If the server can't be reached at any point, the run stops where it is and the dispatcher backs off. The hold
+ * stays, and the next tick after the server is back aborts it without counting a failed attempt.
  */
 export async function supervise(config: Config, id: string, runId: string): Promise<Outcome> {
+    try {
+        return await run(config, id, runId);
+    } catch (error) {
+        // the dispatcher's calls fail as KanbanError, the agent token's (the ticket files) as ApiError
+        const unreachable = (error instanceof KanbanError && error.unreachable)
+            || (error instanceof ApiError && error.status === 0 && error.error === 'ConnectionError');
+
+        if (! unreachable) {
+            throw error;
+        }
+
+        backOff(config);
+        const record = readRecord(config, id);
+        writeRecord(config, { ...record, ...(record.run === undefined ? {} : { run: { ...record.run, unreachable: true } }) });
+        notify(config, 'critical', `The kanban server can't be reached, during the run of ${id}: ${(error as Error).message}. Paused for ${config.backoffMinutes} min`);
+
+        return 'unreachable';
+    }
+}
+
+async function run(config: Config, id: string, runId: string): Promise<Outcome> {
     const kanban = new Kanban(config);
-    const ticket = kanban.view(id);
-    const board = kanban.boardOf(id);
+    const ticket = await kanban.view(id);
+    const board = await kanban.boardOf(id);
     const done = (outcome: Outcome) => {
         writeRecord(config, { ...readRecord(config, id), run: undefined });
         return outcome;
@@ -44,16 +70,18 @@ export async function supervise(config: Config, id: string, runId: string): Prom
 
     if (prompt === undefined) {
         const reason = invalid ?? `No prompt for this status: expected ${promptPath(config, board, ticket)}`;
-        kanban.abort(id, reason);
-        kanban.block(id, { reason });
+        await kanban.abort(id, reason);
+        await kanban.block(id, { reason });
         notify(config, 'error', `${id}: ${reason}`);
         return done('no-prompt');
     }
 
     // the run gets its own token, which only changes this ticket while the run holds it, and the ones it creates.
     // Everything that runs in the worktree or the repo after the agent gets that token or none, never the dispatcher's
-    const agentToken = kanban.agentToken(id, plainName(runId), plainName(prompt.agent ?? 'agent'),
+    const agentToken = await kanban.agentToken(id, plainName(runId), plainName(prompt.agent ?? 'agent'),
         Math.min(MAX_AGENT_MINUTES, Math.ceil((prompt.timeoutMinutes ?? config.timeoutMinutes) + 10)));
+    const url = serverUrl(config);
+    const agent = new KanbanClient({ ...clientSettings({ ...process.env, KANBAN_URL: url, KANBAN_TOKEN: agentToken }) });
     const branch = branchOf(id);
     const worktree = paths(config).worktree(id, runId);
     const log = paths(config).log(id, runId);
@@ -61,11 +89,11 @@ export async function supervise(config: Config, id: string, runId: string): Prom
         KANBAN_TICKET: id,
         KANBAN_BOARD: id.slice(0, id.lastIndexOf('-')),
         KANBAN_STATUS: ticket.status,
-        KANBAN_URL: serverUrl(config),
+        KANBAN_URL: url,
         KANBAN_WORKTREE: worktree,
         KANBAN_RUN_LOG: log,
     };
-    const runEnv = { ...env, KANBAN_TOKEN: agentToken };
+    const runEnv = { ...env, KANBAN_TOKEN: agentToken, KANBAN_TICKET_DIR: ticketDir(worktree) };
 
     if (config.remote !== undefined) {
         await withLock(paths(config).lock('merge'), () => fetch(config.repo, config.remote!, config.baseBranch));
@@ -73,35 +101,46 @@ export async function supervise(config: Config, id: string, runId: string): Prom
 
     addWorktree(config.repo, worktree, branch, config.baseBranch, config.remote);
 
+    // the agent edits the ticket's markdown and attachments as files; what it changes is sent back after the run
+    const manifest = await writeTicketFiles(agent, id, worktree);
     const setup = runHook(config, 'setup', worktree, runEnv);
     const result = setup === 0
-        ? await runAgent(config, prompt, render(prompt.text, ticket, board), worktree, log, runEnv,
+        ? await runAgent(config, prompt, render(prompt.text, ticket, board, ticketDir(worktree)), worktree, log, runEnv,
             () => kanban.heartbeat(id))
         : undefined;
 
     if (result?.failure === 'usage' || result?.failure === 'auth') {
         const reason = `${result.failure === 'auth' ? 'The agent login expired' : 'Usage limit reached'} during the run`;
         backOff(config);
-        kanban.abort(id, reason);
+        await kanban.abort(id, reason);
         removeWorktree(config.repo, worktree);
         notify(config, result.failure === 'auth' ? 'critical' : 'warn', `${reason} of ${id}. Paused for ${config.backoffMinutes} min. Log: ${log}`);
         return done('paused');
     }
 
     const after = setup === 0 ? runHook(config, 'after', worktree, { ...runEnv, KANBAN_RUN_EXIT: String(result?.code ?? 1) }) : 1;
+    // sent while the run still holds the ticket, so the agent's token may write it
+    const synced = setup === 0 ? await syncTicketFiles(agent, id, plainName(runId), worktree, manifest) : undefined;
+
+    if (synced?.conflicts.length) {
+        notify(config, 'info', `${id}: ${synced.conflicts.join(', ')} changed during the run as well, so the run's versions were kept beside them`);
+    }
+
     commitAll(worktree, `${id}: ${ticket.status} (run ${runId})`);
 
     const why = setup !== 0
         ? 'the setup hook failed'
-        : result!.timedOut ? 'the run timed out' : after !== 0 ? 'the after hook failed, so nothing was merged' : undefined;
+        : result!.timedOut ? 'the run timed out'
+        : after !== 0 ? 'the after hook failed, so nothing was merged'
+        : synced?.failure;
 
     // a rejected run is not merged, but its branch stays until the next run of this ticket resets it
-    const merged = after === 0 && setup === 0
+    const merged = why === undefined
         ? await withLock(paths(config).lock('merge'), () => merge(config.repo, branch, config.baseBranch, `Merge ${branch}: ${ticket.status} (run ${runId})`, config.remote))
         : undefined;
 
     if (merged !== undefined && ! merged.merged && 'conflicts' in merged) {
-        fileConflict(config, kanban, ticket, branch, worktree, merged.conflicts);
+        await fileConflict(config, kanban, ticket, branch, worktree, merged.conflicts);
         return done('conflict');
     }
 
@@ -123,20 +162,20 @@ export async function supervise(config: Config, id: string, runId: string): Prom
 
     const mergeFailed = merged !== undefined && 'error' in merged ? `it could not be merged, and is kept on ${branch}` : undefined;
 
-    return done(settle(config, kanban, board, ticket, log,
+    return done(await settle(config, kanban, board, ticket, log,
         why ?? mergeFailed ?? (result!.code !== 0 ? `the agent exited with ${result!.code}` : undefined)));
 }
 
 /** Commits the agent's move if the run did its job. Otherwise aborts it, and retries later or hands it to a person. */
-function settle(config: Config, kanban: Kanban, board: BoardInfo, before: Ticket, log: string, failure: string | undefined): Outcome {
-    const now = kanban.view(before.id);
+async function settle(config: Config, kanban: Kanban, board: BoardInfo, before: Ticket, log: string, failure: string | undefined): Promise<Outcome> {
+    const now = await kanban.view(before.id);
     const record = readRecord(config, before.id);
 
     if (failure === undefined && now.pendingMove !== null) {
         try {
-            kanban.commit(before.id);
+            await kanban.commit(before.id);
             writeRecord(config, { ...record, attempts: {} });
-            arrive(config, kanban, board, before.id);
+            await arrive(config, kanban, board, before.id);
             return 'moved';
         } catch (error) {
             if (! (error instanceof KanbanError && error.code === 2)) {
@@ -144,7 +183,7 @@ function settle(config: Config, kanban: Kanban, board: BoardInfo, before: Ticket
             }
 
             // the work is merged, so this isn't the run's fault: it goes again once the move fits
-            kanban.abort(before.id, `The move to ${now.pendingMove.to} no longer fits: ${error.message}`);
+            await kanban.abort(before.id, `The move to ${now.pendingMove.to} no longer fits: ${error.message}`);
             notify(config, 'info', `${before.id}: the move to ${now.pendingMove.to} no longer fits, so it stays in ${before.status}`);
             return 'failed';
         }
@@ -152,7 +191,7 @@ function settle(config: Config, kanban: Kanban, board: BoardInfo, before: Ticket
 
     // blocking itself is a valid result: the agent said what it waits on
     if (failure === undefined && now.blocked) {
-        kanban.abort(before.id, 'The agent blocked the ticket');
+        await kanban.abort(before.id, 'The agent blocked the ticket');
 
         // a blocker that isn't a ticket is something only a person can do
         const asks = now.blockedBy.filter((blocker) => blocker.ticket === undefined && blocker.blocking
@@ -168,22 +207,22 @@ function settle(config: Config, kanban: Kanban, board: BoardInfo, before: Ticket
     // so is asking to come back later, with a delay: the agent said there is nothing to do yet
     if (failure === undefined && now.waitUntil !== null && now.waitUntil !== before.waitUntil
         && Date.parse(now.waitUntil) > Date.now()) {
-        kanban.abort(before.id, `The agent asked to run again after ${now.waitUntil}`);
+        await kanban.abort(before.id, `The agent asked to run again after ${now.waitUntil}`);
         return 'waiting';
     }
 
     const attempts = (record.attempts[before.status] ?? 0) + 1;
     const reason = failure ?? 'the agent did not move the ticket';
     writeRecord(config, { ...record, attempts: { ...record.attempts, [before.status]: attempts } });
-    kanban.abort(before.id, `The run failed because ${reason}. Log: ${log}`);
+    await kanban.abort(before.id, `The run failed because ${reason}. Log: ${log}`);
 
     if (attempts >= config.maxAttempts) {
-        kanban.block(before.id, { reason: `${attempts} runs in ${before.status} failed, the last because ${reason}. Log: ${log}` });
+        await kanban.block(before.id, { reason: `${attempts} runs in ${before.status} failed, the last because ${reason}. Log: ${log}` });
         notify(config, 'error', `${before.id} is blocked after ${attempts} failed runs in ${before.status}: ${reason}`);
         return 'failed';
     }
 
-    kanban.delay(before.id, config.retryDelayMinutes * attempts);
+    await kanban.delay(before.id, config.retryDelayMinutes * attempts);
     return 'failed';
 }
 
@@ -191,8 +230,8 @@ function settle(config: Config, kanban: Kanban, board: BoardInfo, before: Ticket
  * After a move: assigns the new status's agent if the move named nobody, and tells a person when the ticket now
  * waits on them, in a status agents don't get.
  */
-function arrive(config: Config, kanban: Kanban, board: BoardInfo, id: string): void {
-    const ticket = kanban.view(id);
+async function arrive(config: Config, kanban: Kanban, board: BoardInfo, id: string): Promise<void> {
+    const ticket = await kanban.view(id);
     let agent: string | undefined;
 
     try {
@@ -205,17 +244,17 @@ function arrive(config: Config, kanban: Kanban, board: BoardInfo, id: string): v
     }
 
     if (agent !== undefined && ticket.assignees.length === 0) {
-        kanban.assign(id, [agent]);
+        await kanban.assign(id, [agent]);
     }
 
-    if (kanban.statuses(board.id).find((status) => status.id === ticket.status)?.queued === false) {
+    if ((await kanban.statuses(board.id)).find((status) => status.id === ticket.status)?.queued === false) {
         notify(config, 'action', `${id} "${ticket.title}" is waiting on you in ${ticket.status}`);
     }
 }
 
 /** Files the conflict as a ticket and blocks the original by it. The worktree stays for whoever resolves it. */
-function fileConflict(config: Config, kanban: Kanban, ticket: Ticket, branch: string, worktree: string, files: string[]): void {
-    const conflict = kanban.create(config.conflicts.board, {
+async function fileConflict(config: Config, kanban: Kanban, ticket: Ticket, branch: string, worktree: string, files: string[]): Promise<void> {
+    const conflict = await kanban.create(config.conflicts.board, {
         title: `Merge conflict: ${branch} into ${config.baseBranch}`,
         priority: config.conflicts.priority,
         status: config.conflicts.status,
@@ -238,8 +277,8 @@ function fileConflict(config: Config, kanban: Kanban, ticket: Ticket, branch: st
     });
 
     // the agent's move is discarded: the work it was based on isn't merged
-    kanban.abort(ticket.id, `Merge conflict with ${config.baseBranch}, filed as ${conflict.id}`);
-    kanban.block(ticket.id, { ticket: conflict.id, reason: `Merge conflict with ${config.baseBranch}` });
+    await kanban.abort(ticket.id, `Merge conflict with ${config.baseBranch}, filed as ${conflict.id}`);
+    await kanban.block(ticket.id, { ticket: conflict.id, reason: `Merge conflict with ${config.baseBranch}` });
 
     const record = readRecord(config, ticket.id);
     writeRecord(config, { ...record, conflicts: [...record.conflicts, { ticket: conflict.id, worktree, branch }] });

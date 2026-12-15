@@ -7,7 +7,15 @@ import type { Config } from '#src/config';
 export type RunRecord = {
     ticket: string;
     /** The run in progress, if any. */
-    run?: { id: string; pid: number; status: string; worktree: string; startedAt: string } | undefined;
+    run?: {
+        id: string;
+        pid: number;
+        status: string;
+        worktree: string;
+        startedAt: string;
+        /** The run stopped because the server couldn't be reached. Not a failed attempt. */
+        unreachable?: boolean | undefined;
+    } | undefined;
     /** Failed runs per status, reset once the ticket moves on. */
     attempts: Record<string, number>;
     /** Worktrees kept after a merge conflict, until the conflict ticket is finished. */

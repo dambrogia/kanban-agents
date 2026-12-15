@@ -54,14 +54,14 @@ export function statusSettings(config: Config, board: BoardInfo, status: string)
 }
 
 /** {{TICKET}}, {{BOARD}}, {{PROJECT}}, {{STATUS}}, {{TICKET_PATH}}, {{DATE}}. Replaced literally. */
-export function render(text: string, ticket: Ticket, board: BoardInfo, date = new Date()): string {
+export function render(text: string, ticket: Ticket, board: BoardInfo, ticketDir: string, date = new Date()): string {
     const values: Record<string, string> = {
         TICKET: ticket.id,
         BOARD: board.prefix,
         PROJECT: board.id,
         STATUS: ticket.status,
-        // empty while tickets live in the database
-        TICKET_PATH: ticket.path ?? '',
+        // the copy of the ticket's markdown in the worktree, which is sent back after the run
+        TICKET_PATH: join(ticketDir, 'ticket.md'),
         DATE: date.toISOString().slice(0, 10),
     };
 

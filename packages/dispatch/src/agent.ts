@@ -11,7 +11,7 @@ export type AgentResult = { code: number; timedOut: boolean; failure: 'usage' | 
  * The prompt goes in on stdin, and everything it prints goes to the log.
  */
 export function runAgent(config: Config, prompt: Prompt, text: string, cwd: string, log: string,
-    env: Record<string, string>, heartbeat: () => void): Promise<AgentResult> {
+    env: Record<string, string>, heartbeat: () => Promise<void>): Promise<AgentResult> {
     fs.mkdirSync(dirname(log), { recursive: true });
 
     const model = prompt.model ?? config.model;
@@ -22,7 +22,13 @@ export function runAgent(config: Config, prompt: Prompt, text: string, cwd: stri
         ...(model === undefined ? [] : ['--model', model]),
     ];
     const out = fs.openSync(log, 'w');
-    const child = spawn(config.runner.command, args, { cwd, detached: true, stdio: ['pipe', out, out], env: { ...process.env, ...env } });
+    // as another user, only the run's variables go along: sudo resets the rest, the dispatcher's token included.
+    // They pass through the environment, not the command line, where other users could read the token
+    const [command, commandArgs] = config.runAs === undefined
+        ? [config.runner.command, args]
+        : ['sudo', ['-n', '-H', '-u', config.runAs, `--preserve-env=${Object.keys(env).join(',')}`, '--', config.runner.command, ...args]];
+    const childEnv = { ...process.env, ...env };
+    const child = spawn(command, commandArgs, { cwd, detached: true, stdio: ['pipe', out, out], env: childEnv });
     fs.closeSync(out);
 
     const killGroup = (signal: NodeJS.Signals) => {
@@ -40,7 +46,8 @@ export function runAgent(config: Config, prompt: Prompt, text: string, cwd: stri
             killGroup('SIGTERM');
             setTimeout(() => killGroup('SIGKILL'), 10_000).unref();
         }, (prompt.timeoutMinutes ?? config.timeoutMinutes) * 60_000);
-        const beat = setInterval(heartbeat, config.heartbeatMinutes * 60_000);
+        // a missed heartbeat is not worth stopping the run for: the next one tries again
+        const beat = setInterval(() => void heartbeat().catch(() => {}), config.heartbeatMinutes * 60_000);
 
         const done = (code: number) => {
             clearTimeout(timeout);

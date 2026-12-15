@@ -14,7 +14,7 @@ npm i -D <cli tarball URL> <dispatch tarball URL>
 
 npm can't install a package from a folder inside a git repo, so until the packages are on npm, each kanban-agents release has `npm pack` tarballs of them attached.
 
-The dispatcher talks to the kanban server through the `kanban` CLI, with a token of the `dispatcher` role. The owner creates one with `kanban token create dispatch-dev --role dispatcher`. Give it to the user the dispatcher runs as, in `~/.config/kanban/client.json` (mode 600):
+The dispatcher talks to the kanban server through `@kanban-agents/client`, with a token of the `dispatcher` role. Agents and hooks use the `kanban` CLI. The owner creates one with `kanban token create dispatch-dev --role dispatcher`. Give it to the user the dispatcher runs as, in `~/.config/kanban/client.json` (mode 600):
 
 ```json
 { "url": "http://127.0.0.1:7420", "token": "kanban_…" }
@@ -68,11 +68,12 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 | `heartbeatMinutes` | 15 | How often a run sends a heartbeat to its ticket, so it doesn't look stale |
 | `maxAttempts` | 2 | Failed runs in one status before the ticket is blocked for a person |
 | `retryDelayMinutes` | 10 | Wait before a retry, times the number of the attempt |
-| `backoffMinutes` | 60 | Pause after a usage limit or an expired login |
+| `backoffMinutes` | 60 | Pause after a usage limit, an expired login, or a kanban server that can't be reached |
+| `runAs` | none | A Unix user to run the agent as, through `sudo`. See below |
 
 ## Prompts
 
-`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}` (the prefix), `{{PROJECT}}` (the board's ID), `{{STATUS}}`, `{{TICKET_PATH}}` (the ticket's markdown; empty for now) and `{{DATE}}` are filled in:
+`<promptsDir>/<workflow>/<column>/<status>.md`, for every status that agents work on. `<workflow>` is the board's `workflow` in the board config, so boards that share a workflow share its prompts. A board with its own columns uses its ID instead. `{{TICKET}}`, `{{BOARD}}` (the prefix), `{{PROJECT}}` (the board's ID), `{{STATUS}}`, `{{TICKET_PATH}}` (the run's copy of the ticket's markdown, see below) and `{{DATE}}` are filled in:
 
 ```markdown
 Build ticket {{TICKET}}. Its spec is in {{TICKET_PATH}}. When done, move it with `kanban ticket move {{TICKET}} <status>`.
@@ -95,11 +96,22 @@ How each status runs is in `<promptsDir>/<workflow>/statuses.json`, so it is set
 
 A status that isn't listed runs with the defaults. When a move lands a ticket in a status with `queued: false` in the board config, where a person does the work, `notify` runs with the level `action`. So it does when the agent blocks the ticket on a reason instead of on another ticket: only a person can lift that kind of blocker.
 
-The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL` and `KANBAN_TOKEN`, so `kanban` commands work without options.
+The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_TOKEN` and `KANBAN_TICKET_DIR`, so `kanban` commands work without options.
 
 `KANBAN_TOKEN` is an agent token for this run only, never the dispatcher's own. The dispatcher creates it right after the hold, before the `setup` hook (`kanban dispatch agent-token`), named after the status's `agent` (or `agent`) with the ticket and run, such as `builder (DEV-12 3f9a2c1d)`, which is the author the log shows. It may only change the held ticket and the tickets the agent creates, comment on any ticket, and read everything. It expires after the run's timeout plus 10 minutes, 24 hours at most, and stops working as soon as the run's hold ends: the server revokes it when the run commits or aborts. It can't move a ticket out of a status where people decide, or lift a blocker that waits on a person.
 
 A ticket in a status without a prompt, or with an invalid `statuses.json`, is blocked with the reason, and `notify` runs.
+
+## The ticket's files
+
+Before the agent starts, the dispatcher writes the ticket's markdown to `<worktree>/.kanban/ticket/ticket.md`, and its attachments under `<worktree>/.kanban/ticket/attachments/`, keeping their folders. `KANBAN_TICKET_DIR` is that folder, `{{TICKET_PATH}}` is `ticket.md` in it, and `kanban ticket view` of the run's own ticket shows them as `path` and `attachmentsPath`. `.kanban/` is added to the repository's `info/exclude`, so it is never committed or merged.
+
+The agent reads and edits them as plain files. After the agent and the `after` hook, before the hold ends, the dispatcher sends back what changed, with the run's agent token:
+
+- **Changed, added and deleted files** are saved to the ticket. Unchanged ones aren't sent again.
+- **Each write** first reads the file on the server and checks it is still what the run started with, then writes with `If-Match` on the version it read. So a heartbeat or a comment in between doesn't stop it, but a change to the same file does.
+- **If someone changed the same file during the run as well**, such as the owner editing the markdown, both are kept: theirs stays, and the run's goes beside it, as `ticket-run-<run>.md` for the markdown or `<name>.run-<run>` for an attachment. A comment on the ticket lists them, and `notify` runs with `info`. If the agent deleted a file that someone else changed, their version stays. The run itself still counts as done.
+- **A file over a size limit**, or with a name the server refuses, fails the run, with the reason in the ticket's log. Nothing is merged.
 
 ## A run
 
@@ -113,6 +125,7 @@ A ticket in a status without a prompt, or with an invalid `statuses.json`, is bl
    - **No move, but a delay** (`kanban ticket edit --delay-minutes`) the agent set: the ticket is released, and runs again once the delay is over. That isn't counted as a failure.
    - **Anything else** (no move, a failed hook, a timeout, a failed merge): `abort` discards the move and releases the ticket, with the reason in its log, and a delay before the next try. Partial work that was merged stays, so the next run builds on it. After `maxAttempts`, the ticket is blocked with the reason, and `notify` runs.
    - **Usage limit or expired login:** the hold is aborted without counting an attempt, the queue pauses for `backoffMinutes`, and `notify` runs.
+   - **The kanban server can't be reached:** the supervisor stops where it is, the queue pauses for `backoffMinutes`, and `notify` runs with `critical`. The hold stays. The first tick after the pause, with the server back, aborts it without counting an attempt, and the ticket runs again. A tick that can't reach the server pauses the same way, and starts nothing.
    - **Merge conflict:** see below.
 
 So a ticket only moves on once its work is in the base branch, and nothing can pick it up while that is happening.
@@ -136,6 +149,21 @@ Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANB
 | `afterMerge` | In the main checkout after a merge, and after the push with `remote` | Anything that should follow new work on the base branch |
 | `notify` | When something needs a person, with `KANBAN_NOTIFY_LEVEL` (`info`, `action` for a ticket waiting on a person, `warn`, `error`, `critical`) and `KANBAN_NOTIFY_MESSAGE` | Alerts |
 
+## runAs
+
+With `"runAs": "agent-dev"`, the agent runs as that Unix user, through `sudo -n -H -u agent-dev --preserve-env=<the run's variables> -- <runner>`. It can't read the dispatcher's files, its `~/.config/kanban/client.json` included. Only the run's variables, its agent token among them, go along, through the environment and never on the command line, where other users could read them. Hooks still run as the dispatcher's user, with the tokens described under Hooks.
+
+The dispatcher's user needs:
+
+- **Passwordless sudo to that user for the runner,** with the run's variables allowed through, for example in `/etc/sudoers.d/kanban-dispatch`:
+
+  ```
+  Defaults:dispatch-dev env_keep += "KANBAN_*"
+  dispatch-dev ALL=(agent-dev) NOPASSWD: /usr/local/bin/claude
+  ```
+
+- **Worktrees the agent can write:** `stateDir` on a group that both users share, with the setgid bit, and a umask that keeps files group-writable, so both can change what the other created.
+
 ## Merge conflicts
 
 When the branch can't be merged, the dispatcher files a ticket on `conflicts.board`, in `conflicts.status`, with `conflicts.priority` and the tag `kind:merge-conflict`. It names the repository, the target branch, the branch, the worktree and the conflicting files. The original ticket's move is discarded, and it is blocked by the conflict ticket, so nothing builds on work that isn't merged yet.
@@ -147,7 +175,7 @@ Once the conflict ticket is finished, the original ticket runs again in the same
 ## Known limits
 
 - **One machine per dispatcher.** Locks and run records are files in `stateDir`. Several dispatchers, such as one per user, each need their own config, `stateDir` and clone, and `remote` to share their merges.
-- **Holds name the user.** A ticket held by a run shows `kanban-dispatch:<user>:<run>`, and each dispatcher only recovers its own.
+- **Holds name the token.** A ticket held by a run shows `<token name>:<run>`, such as `dispatch-dev:3f9a2c1d`, and each dispatcher only recovers, ends and gets agent tokens for its own holds.
 - **A crash between `pop` and `hold`** leaves a ticket taken without a run. `kanban board stale` reports it once `takenStaleAfterMinutes` have passed, and `kanban dispatch release` puts it back.
 
 ## Development

@@ -105,7 +105,7 @@ describe('a run that does its job', () => {
 
         // what the after hook saw: the agent had moved it, but nothing had happened yet
         expect(JSON.parse(fs.readFileSync(seen, 'utf8'))).toMatchObject({
-            status: 'ready', takenAt: expect.any(String), hold: { by: expect.stringMatching(/^kanban-dispatch:/) }, pendingMove: { to: 'in-progress' },
+            status: 'ready', takenAt: expect.any(String), hold: { by: expect.stringMatching(/^dispatch-test:[0-9a-f]{8}$/) }, pendingMove: { to: 'in-progress' },
         });
         expect(p.cli('ticket', 'view', 'DEV-1').status).toBe('in-progress');
     });
@@ -456,7 +456,7 @@ describe('the tick', () => {
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         // as this dispatcher's earlier supervisor did, with its token: only the holder may end a hold
         execFileSync('kanban', ['dispatch', 'pop', 'DEV'], { env: process.env });
-        execFileSync('kanban', ['dispatch', 'hold', 'DEV-1', '--by', holder('gone')], { env: process.env });
+        execFileSync('kanban', ['dispatch', 'hold', 'DEV-1', '--by', holder('dispatch-test', 'gone')], { env: process.env });
         writeRecord(p.config, {
             ticket: 'DEV-1', attempts: {}, conflicts: [],
             run: { id: 'gone', pid: 999_999, status: 'ready', worktree: paths(p.config).worktree('DEV-1', 'gone'), startedAt: new Date().toISOString() },
@@ -464,7 +464,7 @@ describe('the tick', () => {
 
         expect(await run(p)).toMatchObject({ recovered: ['DEV-1'], started: ['DEV-1'] });
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
-        expect(hooks(p)[0]).toMatch(/^notify warn DEV-1: run gone stopped without finishing/);
+        expect(hooks(p)[0]).toMatch(/^notify warn DEV-1: The run gone stopped without finishing/);
         expect(p.cli('ticket', 'view', 'DEV-1').log.map(({ type }: { type: string }) => type).slice(0, 4)).toEqual(['create', 'take', 'hold', 'abort']);
     });
 
