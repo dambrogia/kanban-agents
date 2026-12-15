@@ -115,6 +115,8 @@ export class KanbanClient {
 
     whoami = () => this.get<CallerInfo>('/whoami');
 
+    /** Sizes in bytes. */
+    limits = () => this.get<{ ticketBytes: number; attachmentBytes: number; ticketAttachmentBytes: number }>('/limits');
     boards = () => this.get<BoardInfo[]>('/boards');
     board = (board: string) => this.get<BoardInfo>(path`/boards/${board}`);
     statuses = (board: string, column?: string) => this.get<StatusInfo[]>(path`/boards/${board}/statuses`, { column });

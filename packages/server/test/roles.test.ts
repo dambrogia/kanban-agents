@@ -16,6 +16,7 @@ const OWNER: Role[] = ['human'];
  */
 const routes: Record<string, { roles: Role[]; call: (context: { otherAgentToken: string; humanTokenId: string }) => Call }> = {
     'GET /whoami': { roles: ALL, call: () => ({ path: '/whoami' }) },
+    'GET /limits': { roles: ALL, call: () => ({ path: '/limits' }) },
     'GET /boards': { roles: ALL, call: () => ({ path: '/boards' }) },
     'GET /boards/{board}': { roles: ALL, call: () => ({ path: '/boards/DEV' }) },
     'GET /boards/{board}/statuses': { roles: ALL, call: () => ({ path: '/boards/DEV/statuses' }) },

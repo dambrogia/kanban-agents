@@ -112,6 +112,8 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
         hooks: { setup: log('setup'), after: log('after'), afterMerge: log('afterMerge'), notify: `echo "notify $KANBAN_NOTIFY_LEVEL $KANBAN_NOTIFY_MESSAGE" >> ${hookLog}` },
         conflicts: { board: 'OPS', status: 'ready' },
         runner: { command: process.execPath, args: [here('./fake-claude.mjs')] },
+        // what the tests hand the fake agent and the fake sudo, besides the defaults
+        passEnv: ['ANTHROPIC_*', 'CLAUDE_*', 'TEST_*', 'SUDO_LOG'],
         ...settings,
     }, null, 2));
 

@@ -11,6 +11,11 @@ export function serverUrl(config: Config): string {
     return config.url ?? clientSettings().url;
 }
 
+/** The dispatcher's own settings, with the config's url first. */
+function dispatcherSettings(config: Config) {
+    return clientSettings({ ...process.env, ...(config.url === undefined ? {} : { KANBAN_URL: config.url }) });
+}
+
 /** Who holds a ticket during a run: the dispatcher's token name and the run, so recovery tells its own holds apart. */
 export const holder = (tokenName: string, run: string) => `${tokenName}:${run}`;
 
@@ -22,9 +27,8 @@ export class Kanban {
     private readonly client: KanbanClient;
     private name: string | undefined;
 
-    constructor(config: Config, token?: string) {
-        const settings = clientSettings();
-        this.client = new KanbanClient({ ...settings, url: config.url ?? settings.url, ...(token === undefined ? {} : { token }) });
+    constructor(config: Config) {
+        this.client = new KanbanClient(dispatcherSettings(config));
     }
 
     /** The name of this token, which the log shows as the author of everything the dispatcher does. */
@@ -105,7 +109,9 @@ export class Kanban {
             return await fn();
         } catch (error) {
             if (error instanceof ApiError) {
-                throw new KanbanError(error.message, error.code, error.status === 0 && error.error === 'ConnectionError');
+                // a server error isn't the run's fault either: back off as if it were down
+                const unreachable = (error.status === 0 && error.error === 'ConnectionError') || error.status >= 500;
+                throw new KanbanError(error.message, error.code, unreachable, error.status);
             }
 
             throw error;

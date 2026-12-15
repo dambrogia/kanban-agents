@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import { dirname } from 'node:path';
 import type { Config } from '#src/config';
+import { agentEnvironment, asAgent } from '#src/env';
 import type { Prompt } from '#src/prompt';
 
 export type AgentResult = { code: number; timedOut: boolean; failure: 'usage' | 'auth' | 'other' | undefined };
@@ -22,12 +23,8 @@ export function runAgent(config: Config, prompt: Prompt, text: string, cwd: stri
         ...(model === undefined ? [] : ['--model', model]),
     ];
     const out = fs.openSync(log, 'w');
-    // as another user, only the run's variables go along: sudo resets the rest, the dispatcher's token included.
-    // They pass through the environment, not the command line, where other users could read the token
-    const [command, commandArgs] = config.runAs === undefined
-        ? [config.runner.command, args]
-        : ['sudo', ['-n', '-H', '-u', config.runAs, `--preserve-env=${Object.keys(env).join(',')}`, '--', config.runner.command, ...args]];
-    const childEnv = { ...process.env, ...env };
+    // only the basics and the run's own variables, never the rest of the dispatcher's environment
+    const [command, commandArgs, childEnv] = asAgent(config, config.runner.command, args, agentEnvironment(config, env));
     const child = spawn(command, commandArgs, { cwd, detached: true, stdio: ['pipe', out, out], env: childEnv });
     fs.closeSync(out);
 

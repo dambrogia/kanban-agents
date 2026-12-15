@@ -30,6 +30,11 @@ export function excludeFromGit(worktree: string, pattern: string): void {
     }
 }
 
+/** Whether git tracks anything at this path in the worktree. */
+export function isTracked(worktree: string, path: string): boolean {
+    return git(worktree, ['ls-files', '--', path]).stdout.trim() !== '';
+}
+
 /** Brings the remote's base branch up to date locally. */
 export function fetch(repo: string, remote: string, base: string): void {
     git(repo, ['fetch', '-q', remote, base]);

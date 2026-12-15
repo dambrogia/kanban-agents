@@ -16,7 +16,7 @@ function execAttachment(p: Product, id: string, name: string): string {
 }
 
 afterEach(() => {
-    delete process.env.OWNER_TOKEN;
+    delete process.env.TEST_OWNER_TOKEN;
 });
 
 describe('ticket files in the worktree', () => {
@@ -74,7 +74,7 @@ describe('ticket files in the worktree', () => {
 
     it("keep both versions when the owner changed the markdown during the run", async () => {
         const p = await product();
-        process.env.OWNER_TOKEN = p.human;
+        process.env.TEST_OWNER_TOKEN = p.human;
         p.prompt('todo', 'ready', 'DO: edit-ticket the agent', 'DO: owner-edit the owner', 'DO: move in-progress');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
         await run(p);
@@ -92,7 +92,7 @@ describe('ticket files in the worktree', () => {
 
     it('keep both versions of an attachment, and the owner\'s when the agent deleted it', async () => {
         const p = await product();
-        process.env.OWNER_TOKEN = p.human;
+        process.env.TEST_OWNER_TOKEN = p.human;
         p.prompt('todo', 'ready',
             'DO: attach spec.md the agent',
             'DO: owner-attach spec.md the owner',

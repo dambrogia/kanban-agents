@@ -22,6 +22,11 @@ export function registerRead(app: App, context: Context): void {
         return c.json({ name, role, scope }, 200);
     });
 
+    app.openapi(route({
+        method: 'get', path: '/limits', roles, summary: 'The size limits in bytes: the markdown, one attachment, and all of a ticket\'s attachments',
+        response: z.object({ ticketBytes: z.int(), attachmentBytes: z.int(), ticketAttachmentBytes: z.int() }),
+    }), async (c) => c.json((await context.current()).config.limits, 200));
+
     app.openapi(route({ method: 'get', path: '/boards', roles, summary: 'The boards, and how much work is in progress on each', response: z.array(BoardSchema) }),
         async (c) => c.json(await (await context.current()).boardSummaries(), 200));
 

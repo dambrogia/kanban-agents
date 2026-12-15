@@ -53,14 +53,14 @@ export async function tick(config: Config, { wait = false } = {}): Promise<TickR
                 for (let ticket = await kanban.pop(group.boards, group.maxTaken); ticket !== null; ticket = await kanban.pop(group.boards, group.maxTaken)) {
                     const record = readRecord(config, ticket.id);
                     const runId = randomUUID().slice(0, 8);
+                    const run = { id: runId, status: ticket.status, worktree: paths(config).worktree(ticket.id, runId), startedAt: new Date().toISOString() };
 
+                    // recorded first, with this process, so a hold whose answer never arrives is still recovered
+                    writeRecord(config, { ...record, run: { ...run, pid: process.pid, held: false } });
                     // until the run commits or aborts, the agent's moves are only recorded
                     await kanban.hold(ticket.id, holder(name, runId));
                     const child = start(config, ticket.id, runId);
-                    writeRecord(config, {
-                        ...record,
-                        run: { id: runId, pid: child.pid!, status: ticket.status, worktree: paths(config).worktree(ticket.id, runId), startedAt: new Date().toISOString() },
-                    });
+                    writeRecord(config, { ...record, run: { ...run, pid: child.pid!, held: true } });
                     children.push(child);
                     started.push(ticket.id);
                 }
@@ -102,8 +102,10 @@ function start(config: Config, ticket: string, runId: string): ChildProcess {
 }
 
 /**
- * Runs whose supervisor died: abort the hold, count it as a failed attempt, and remove the worktree. A run that
- * stopped because the server couldn't be reached isn't the ticket's fault, so it doesn't count.
+ * Runs whose supervisor died, or that never started: abort the hold, count a failed attempt, and remove the worktree.
+ * A run that stopped because the server couldn't be reached isn't the ticket's fault, so it doesn't count. Holds are
+ * matched by run, so a hold made with an earlier token of this dispatcher is found too: the server only lets the
+ * token that made it abort it, so the owner has to.
  */
 async function recover(config: Config, kanban: Kanban, name: string): Promise<string[]> {
     const recovered: string[] = [];
@@ -111,26 +113,47 @@ async function recover(config: Config, kanban: Kanban, name: string): Promise<st
     for (const record of allRecords(config)) {
         const run = record.run;
 
-        if (run === undefined || isAlive(run.pid)) {
+        // a run still being held when recovery starts was left by an earlier tick: recovery runs under the tick's lock
+        if (run === undefined || (run.held !== false && isAlive(run.pid))) {
             continue;
         }
 
         const ticket = await kanban.view(record.ticket);
-        const reason = run.unreachable
+        const stopped = run.unreachable
             ? `The run ${run.id} stopped because the kanban server couldn't be reached`
-            : `The run ${run.id} stopped without finishing`;
+            : run.held === false ? `The run ${run.id} never started` : `The run ${run.id} stopped without finishing`;
+        let count = ! run.unreachable;
+        let done: string;
 
-        if (ticket.hold?.by === holder(name, run.id)) {
-            await kanban.abort(record.ticket, reason);
+        if (ticket.hold?.by.endsWith(`:${run.id}`)) {
+            try {
+                await kanban.abort(record.ticket, stopped);
+                done = 'so its hold was aborted';
+            } catch (error) {
+                if (! (error instanceof KanbanError && error.code === 7)) {
+                    throw error;
+                }
+
+                count = false;
+                done = `but it is held by an earlier token of this dispatcher (${ticket.hold.by}), which only the owner can abort now: `
+                    + `kanban dispatch abort ${record.ticket} --reason "…"`;
+            }
+        } else if (run.held === false && ticket.hold === null && ticket.takenAt !== null) {
+            // popped, but the hold never happened, or its answer never came
+            await kanban.release(record.ticket);
+            count = false;
+            done = 'so it was released';
+        } else {
+            done = ticket.hold === null ? 'and it was no longer held' : `and someone else holds it now (${ticket.hold.by})`;
         }
 
         removeWorktree(config.repo, run.worktree);
         writeRecord(config, {
             ...record,
             run: undefined,
-            attempts: run.unreachable ? record.attempts : { ...record.attempts, [run.status]: (record.attempts[run.status] ?? 0) + 1 },
+            attempts: count ? { ...record.attempts, [run.status]: (record.attempts[run.status] ?? 0) + 1 } : record.attempts,
         });
-        notify(config, 'warn', `${record.ticket}: ${reason}, so its hold was aborted`);
+        notify(config, done.includes('only the owner') ? 'action' : 'warn', `${record.ticket}: ${stopped}, ${done}`);
         recovered.push(record.ticket);
     }
 

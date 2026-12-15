@@ -6,7 +6,7 @@ export class ConfigError extends Error {
 export class KanbanError extends Error {
     override name = 'KanbanError';
 
-    constructor(message: string, public readonly code: number, public readonly unreachable = false) {
+    constructor(message: string, public readonly code: number, public readonly unreachable = false, public readonly status = 0) {
         super(message);
     }
 }

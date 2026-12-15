@@ -15,6 +15,8 @@ export type RunRecord = {
         startedAt: string;
         /** The run stopped because the server couldn't be reached. Not a failed attempt. */
         unreachable?: boolean | undefined;
+        /** False while the tick is still holding the ticket: pid is then the tick's own. */
+        held?: boolean | undefined;
     } | undefined;
     /** Failed runs per status, reset once the ticket moves on. */
     attempts: Record<string, number>;

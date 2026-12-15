@@ -1,5 +1,5 @@
 // Stands in for claude. Follows "DO: <action> <args>" lines in its prompt, in the worktree it was started in.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -7,8 +7,8 @@ const prompt = fs.readFileSync(0, 'utf8');
 const ticket = process.env.KANBAN_TICKET;
 const dir = process.env.KANBAN_TICKET_DIR;
 const kanban = (...args) => execFileSync('kanban', args, { encoding: 'utf8' });
-// the owner's token, which a test puts in OWNER_TOKEN, to change the ticket during the run as a person would
-const owner = (args, input = '') => execFileSync('kanban', args, { encoding: 'utf8', input, env: { ...process.env, KANBAN_TOKEN: process.env.OWNER_TOKEN } });
+// the owner's token, which a test puts in TEST_OWNER_TOKEN, to change the ticket during the run as a person would
+const owner = (args, input = '') => execFileSync('kanban', args, { encoding: 'utf8', input, env: { ...process.env, KANBAN_TOKEN: process.env.TEST_OWNER_TOKEN } });
 const write = (file, text) => {
     fs.mkdirSync(dirname(file), { recursive: true });
     fs.writeFileSync(file, text);
@@ -51,9 +51,37 @@ for (const line of prompt.split('\n').filter((line) => line.startsWith('DO: ')))
         // the first run only: later runs find the marker
         if (! fs.existsSync(args[0])) {
             fs.writeFileSync(args[0], '');
-            process.kill(Number(process.env.TEST_SERVER_PID));
-            await new Promise((done) => setTimeout(done, 300));
+            const pid = Number(process.env.TEST_SERVER_PID);
+            process.kill(pid);
+
+            // until it is really gone, so the supervisor's next call can't still reach it
+            for (let alive = true; alive;) {
+                try {
+                    process.kill(pid, 0);
+                    await new Promise((done) => setTimeout(done, 20));
+                } catch {
+                    alive = false;
+                }
+            }
         }
+    } else if (action === 'sh') {
+        // anything else the agent could do in its worktree, such as making links
+        execSync(args.join(' '), { stdio: 'inherit', shell: '/bin/sh' });
+    } else if (action === 'env-all') {
+        fs.writeFileSync(args[0], JSON.stringify(process.env));
+    } else if (action === 'cli-edit-ticket') {
+        // the same text in ticket.md and through the CLI, as an agent that does both would
+        fs.writeFileSync(join(dir, 'ticket.md'), args.join(' ') + '\n');
+        kanban('ticket', 'edit', ticket, '--file', join(dir, 'ticket.md'));
+    } else if (action === 'binary') {
+        write(join(dir, 'attachments', args[0]), Buffer.from(Array.from({ length: 256 }, (_, byte) => byte)));
+    } else if (action === 'empty') {
+        write(join(dir, 'attachments', args[0]), '');
+    } else if (action === 'revoke-own-token') {
+        // the owner revokes this run's token, as if it had expired
+        const tokens = JSON.parse(owner(['token', 'list']));
+        const own = tokens.find((token) => token.role === 'agent' && token.revokedAt === null && token.scope?.ticket === ticket);
+        owner(['token', 'revoke', own.id]);
     } else if (action === 'sleep') {
         await new Promise((done) => setTimeout(done, Number(args[0])));
     } else if (action === 'print') {

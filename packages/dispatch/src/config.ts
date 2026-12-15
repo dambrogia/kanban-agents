@@ -59,6 +59,14 @@ const schema = z.strictObject({
     model: text.optional(),
     /** Used when a status doesn't set its own. */
     timeoutMinutes: minutes.default(45),
+    /**
+     * Variables of the dispatcher's own environment that the agent and the setup and after hooks get, besides the
+     * run's KANBAN_* ones and the basics (PATH, HOME, USER, LANG, LC_*, TERM, TMPDIR, TZ, SHELL). A trailing *
+     * matches a prefix. Everything else, such as cloud credentials, stays with the dispatcher.
+     */
+    passEnv: z.array(text).default(['ANTHROPIC_*', 'CLAUDE_*']),
+    /** The setup and after hooks are stopped after this long, and count as failed. */
+    hookTimeoutMinutes: minutes.default(10),
     /** How often a run sends a heartbeat to its ticket, so it doesn't look stale. */
     heartbeatMinutes: minutes.default(15),
     /** Failed runs per ticket and status before the ticket is blocked for a person. */

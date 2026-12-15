@@ -7,7 +7,7 @@ import { ConfigError, KanbanError } from '#src/errors';
 import { Kanban, serverUrl, type BoardInfo, type Ticket } from '#src/kanban';
 import { promptFor, promptPath, render, statusSettings, type Prompt } from '#src/prompt';
 import { backOff, paths, readRecord, withLock, writeRecord } from '#src/state';
-import { syncTicketFiles, ticketDir, writeTicketFiles } from '#src/ticket-files';
+import { checkTicketDir, syncTicketFiles, TicketFilesError, ticketDir, writeTicketFiles, type Manifest } from '#src/ticket-files';
 
 /** The server's limit for an agent token. */
 const MAX_AGENT_MINUTES = 24 * 60;
@@ -31,9 +31,10 @@ export async function supervise(config: Config, id: string, runId: string): Prom
     try {
         return await run(config, id, runId);
     } catch (error) {
-        // the dispatcher's calls fail as KanbanError, the agent token's (the ticket files) as ApiError
+        // the dispatcher's calls fail as KanbanError, the agent token's (the ticket files) as ApiError.
+        // A server error counts as unreachable too: it isn't the run's fault
         const unreachable = (error instanceof KanbanError && error.unreachable)
-            || (error instanceof ApiError && error.status === 0 && error.error === 'ConnectionError');
+            || (error instanceof ApiError && ((error.status === 0 && error.error === 'ConnectionError') || error.status >= 500));
 
         if (! unreachable) {
             throw error;
@@ -78,8 +79,10 @@ async function run(config: Config, id: string, runId: string): Promise<Outcome> 
 
     // the run gets its own token, which only changes this ticket while the run holds it, and the ones it creates.
     // Everything that runs in the worktree or the repo after the agent gets that token or none, never the dispatcher's
+    // it has to last through the setup hook, the agent, the after hook and the sync
+    const tokenMinutes = (prompt.timeoutMinutes ?? config.timeoutMinutes) + 2 * config.hookTimeoutMinutes + 10;
     const agentToken = await kanban.agentToken(id, plainName(runId), plainName(prompt.agent ?? 'agent'),
-        Math.min(MAX_AGENT_MINUTES, Math.ceil((prompt.timeoutMinutes ?? config.timeoutMinutes) + 10)));
+        Math.min(MAX_AGENT_MINUTES, Math.ceil(tokenMinutes)));
     const url = serverUrl(config);
     const agent = new KanbanClient({ ...clientSettings({ ...process.env, KANBAN_URL: url, KANBAN_TOKEN: agentToken }) });
     const branch = branchOf(id);
@@ -102,8 +105,20 @@ async function run(config: Config, id: string, runId: string): Promise<Outcome> 
     addWorktree(config.repo, worktree, branch, config.baseBranch, config.remote);
 
     // the agent edits the ticket's markdown and attachments as files; what it changes is sent back after the run
-    const manifest = await writeTicketFiles(agent, id, worktree);
-    const setup = runHook(config, 'setup', worktree, runEnv);
+    let manifest: Manifest | undefined;
+    let unsafe: string | undefined;
+
+    try {
+        manifest = await writeTicketFiles(agent, id, worktree);
+    } catch (error) {
+        if (! (error instanceof TicketFilesError)) {
+            throw error;
+        }
+
+        unsafe = error.message;
+    }
+
+    const setup = unsafe === undefined ? runHook(config, 'setup', worktree, runEnv) : 1;
     const result = setup === 0
         ? await runAgent(config, prompt, render(prompt.text, ticket, board, ticketDir(worktree)), worktree, log, runEnv,
             () => kanban.heartbeat(id))
@@ -119,20 +134,34 @@ async function run(config: Config, id: string, runId: string): Promise<Outcome> 
     }
 
     const after = setup === 0 ? runHook(config, 'after', worktree, { ...runEnv, KANBAN_RUN_EXIT: String(result?.code ?? 1) }) : 1;
-    // sent while the run still holds the ticket, so the agent's token may write it
-    const synced = setup === 0 ? await syncTicketFiles(agent, id, plainName(runId), worktree, manifest) : undefined;
+    // only the work of an agent that finished is saved: a timed out or crashed one may have left files half written.
+    // Sent while the run still holds the ticket, so the agent's token may write it
+    const finished = setup === 0 && result !== undefined && result.code === 0 && ! result.timedOut;
+    const synced = finished && manifest !== undefined ? await syncTicketFiles(agent, id, plainName(runId), worktree, manifest) : undefined;
 
     if (synced?.conflicts.length) {
         notify(config, 'info', `${id}: ${synced.conflicts.join(', ')} changed during the run as well, so the run's versions were kept beside them`);
     }
 
-    commitAll(worktree, `${id}: ${ticket.status} (run ${runId})`);
+    // the agent may have swapped .kanban for a link since: never commit one
+    let committable: string | undefined;
 
-    const why = setup !== 0
+    try {
+        checkTicketDir(worktree);
+        commitAll(worktree, `${id}: ${ticket.status} (run ${runId})`);
+    } catch (error) {
+        if (! (error instanceof TicketFilesError)) {
+            throw error;
+        }
+
+        committable = error.message;
+    }
+
+    const why = unsafe ?? committable ?? (setup !== 0
         ? 'the setup hook failed'
         : result!.timedOut ? 'the run timed out'
         : after !== 0 ? 'the after hook failed, so nothing was merged'
-        : synced?.failure;
+        : synced?.failure);
 
     // a rejected run is not merged, but its branch stays until the next run of this ticket resets it
     const merged = why === undefined
