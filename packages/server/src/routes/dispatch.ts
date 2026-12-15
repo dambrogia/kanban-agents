@@ -1,6 +1,7 @@
 import { z } from '@hono/zod-openapi';
 import { NewTokenSchema, TicketSummarySchema } from '@kanban-agents/api';
-import { ConflictError, ForbiddenError, NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
+import { ConflictError, ForbiddenError, LEVELS, NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
+import { messageKey } from '../workers.js';
 import { createToken } from '../auth.js';
 import { route, type App, type Context } from '../app.js';
 import { summary } from '../present.js';
@@ -65,6 +66,29 @@ export function registerDispatch(app: App, context: Context): void {
         z.object({ assignees: z.array(z.string()) }), (kanban, id, { assignees }) => kanban.assign(id, assignees));
     action('block', 'Block the ticket on another ticket, or on a reason for the owner',
         z.object({ ticket: z.string().optional(), reason: z.string().optional() }), (kanban, id, by) => kanban.block(id, by));
+
+    app.openapi(route({
+        method: 'post', path: '/dispatch/events', roles,
+        summary: 'Tell people about something, such as a run that failed. It goes to every notification sink that takes its level. The same key is sent at most once an hour',
+        request: body(z.object({
+            level: z.enum(LEVELS),
+            message: z.string().min(1).max(2000),
+            ticket: z.string().optional(),
+            key: z.string().min(1).max(200).optional().openapi({ description: 'Defaults to the sender and the message' }),
+        })),
+        response: z.object({ added: z.boolean() }),
+    }), async (c) => {
+        const { level, message, ticket: id, key } = c.req.valid('json');
+        const caller = c.get('caller');
+        const added = await context.storage.transaction((tx) => tx.outbox.add({
+            key: key === undefined ? messageKey(caller.name, message) : `event:${caller.name}:${key}`,
+            level,
+            message,
+            ticket: id,
+        }, new Date().toISOString()));
+
+        return c.json({ added }, 200);
+    });
 
     app.openapi(route({
         method: 'post', path: '/dispatch/agent-tokens', roles, status: 201,

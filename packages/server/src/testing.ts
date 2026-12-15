@@ -17,14 +17,17 @@ export type TestServer = {
     dir: string;
     /** Applies a board config with the human token. */
     applyConfig(config: unknown): Promise<void>;
+    /** One pass of the background work now: the outbox, stale tickets, silent dispatchers. A spawned server's own run every second: this waits for one. */
+    runWorkers(now?: Date): Promise<void>;
     close(): Promise<void>;
 };
 
 /** A server on a free port with a fresh sqlite file, for tests of the packages that call it. */
-export async function startTestServer(config?: unknown): Promise<TestServer> {
+export async function startTestServer(config?: unknown, { env }: { env?: NodeJS.ProcessEnv } = {}): Promise<TestServer> {
     const dir = fs.mkdtempSync(join(process.env.KANBAN_TEST_DIR ?? tmpdir(), 'kanban-server-'));
     const storage = new SqliteStorage(join(dir, 'kanban.db'));
-    const running = await startServer(storage, '127.0.0.1:0');
+    // the workers only run when the test asks
+    const running = await startServer(storage, '127.0.0.1:0', { workerSeconds: 0, env });
     const human = (await createToken(storage, { name: 'human', role: 'human' })).token;
     const dispatcher = (await createToken(storage, { name: 'dispatch-test', role: 'dispatcher' })).token;
 
@@ -50,6 +53,7 @@ export async function startTestServer(config?: unknown): Promise<TestServer> {
         dispatcher,
         dir,
         applyConfig,
+        runWorkers: (now) => running.workers.run(now),
         close: async () => {
             await running.close();
             await storage.close();
@@ -70,10 +74,11 @@ export type SpawnedTestServer = TestServer & {
  * server in their own process. Tokens are created through kanban-server, as on a real host. With dir, it
  * uses the database there, such as one a stopped server left behind, and its earlier tokens still work.
  */
-export async function spawnTestServer(config?: unknown, options: { dir?: string } = {}): Promise<SpawnedTestServer> {
+export async function spawnTestServer(config?: unknown, options: { dir?: string; env?: NodeJS.ProcessEnv } = {}): Promise<SpawnedTestServer> {
     const dir = options.dir ?? fs.mkdtempSync(join(process.env.KANBAN_TEST_DIR ?? tmpdir(), 'kanban-server-'));
     const bin = fileURLToPath(new URL('../bin/kanban-server.js', import.meta.url));
-    const env = { ...process.env, KANBAN_DB_URL: `sqlite:${join(dir, 'kanban.db')}`, KANBAN_LISTEN: '127.0.0.1:0' };
+    // the workers run every second, with the sinks' secrets from options.env
+    const env = { ...process.env, KANBAN_WORKER_SECONDS: '1', ...options.env, KANBAN_DB_URL: `sqlite:${join(dir, 'kanban.db')}`, KANBAN_LISTEN: '127.0.0.1:0' };
     const token = (name: string, role: string) =>
         JSON.parse(execFileSync(process.execPath, [bin, 'token', 'create', name, '--role', role], { env, encoding: 'utf8' })).token as string;
     const human = token('human', 'human');
@@ -116,6 +121,8 @@ export async function spawnTestServer(config?: unknown, options: { dir?: string 
         human,
         dispatcher,
         dir,
+        // its workers run every second by themselves: this waits for the next pass
+        runWorkers: () => new Promise((resolve) => setTimeout(resolve, 1_500)),
         applyConfig: async (value) => {
             const response = await fetch(`${url}/admin/config`, {
                 method: 'POST',

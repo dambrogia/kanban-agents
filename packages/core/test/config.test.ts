@@ -33,6 +33,19 @@ describe('config', () => {
         expect(() => validateConfig({})).toThrow(/boards/);
     });
 
+    it('names each sink after its type and position, unless it has a name', () => {
+        const { notify } = validateConfig({
+            ...exampleConfig(),
+            notify: [
+                { type: 'command', levels: ['warn'], run: 'a' },
+                { type: 'command', name: 'sms', levels: ['critical'], run: 'b' },
+                { type: 'webhook', levels: ['info'], url: 'https://example.com' },
+            ],
+        });
+
+        expect(notify.map((sink) => sink.name)).toEqual(['command-1', 'sms', 'webhook-3']);
+    });
+
     it('fills in the default limits, and takes others', () => {
         expect(validateConfig(exampleConfig()).limits).toEqual({
             ticketBytes: 64 * 1024, attachmentBytes: 10 * 1024 * 1024, ticketAttachmentBytes: 50 * 1024 * 1024,
@@ -69,6 +82,13 @@ describe('config', () => {
         }, /"nope" is not a status on this board[\s\S]*workflows\.delivery\.columns\.todo\.statuses\.ready\.edges/],
         ['a root, which is no longer part of the board config', (config) => { config.root = './kanban'; }, /root/],
         ['an unknown limit', (config) => { config.limits = { tickets: 1 }; }, /tickets/],
+        ['a sink of an unknown type', (config) => { config.notify = [{ type: 'pager', levels: ['critical'] }]; }, /notify/],
+        ['a sink without levels', (config) => { config.notify = [{ type: 'command', levels: [], run: 'x' }]; }, /levels/],
+        ['a sink with an unknown level', (config) => { config.notify = [{ type: 'command', levels: ['loud'], run: 'x' }]; }, /levels/],
+        ['a secret given as a value instead of a variable name', (config) => {
+            config.notify = [{ type: 'telegram', levels: ['action'], botTokenEnv: '123:abc', chatIdEnv: 'CHAT' }];
+        }, /environment variable/],
+        ['an unknown watch setting', (config) => { config.watch = { staleMinutes: 5 }; }, /staleMinutes/],
         ['a board ID that differs from its key', (_, board) => { board.id = 'dev'; }, /must match its key "development"/],
         ['a column ID that differs from its key', (_, board) => { board.columns.todo.id = 'other'; }, /must match its key "todo"/],
         ['a status ID that differs from its key', (_, board) => { board.columns.todo.statuses.ready.id = 'other'; }, /must match its key "ready"/],

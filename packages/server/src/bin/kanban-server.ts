@@ -12,7 +12,9 @@ const USAGE = `Usage:
 
 Environment:
   KANBAN_DB_URL   a sqlite file, such as sqlite:/var/lib/kanban/kanban.db (required, except for spec)
-  KANBAN_LISTEN   host:port or unix:<path> (default 127.0.0.1:7420)`;
+  KANBAN_LISTEN   host:port or unix:<path> (default 127.0.0.1:7420)
+  KANBAN_WORKER_SECONDS   seconds between passes of the background work (default 60)
+  and the variables the config's notification sinks name, such as TELEGRAM_BOT_TOKEN`;
 
 const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -38,7 +40,8 @@ function fail(message: string): never {
 if (values.help) {
     console.log(USAGE);
 } else if (command === 'serve') {
-    const running = await startServer(storage(), process.env.KANBAN_LISTEN);
+    const seconds = Number(process.env.KANBAN_WORKER_SECONDS ?? 60);
+    const running = await startServer(storage(), process.env.KANBAN_LISTEN, { workerSeconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 60 });
     console.error(`kanban-server listening on ${running.url}`);
 
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {

@@ -176,6 +176,23 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
     return result;
 }
 
+/** A notification in the server's outbox. */
+export type Notified = { key: string; level: string; message: string; ticket?: string; delivered: string[] };
+
+/** What the server's outbox has, oldest first: everything the dispatcher and the server told people. */
+export async function notifications(product: Product): Promise<Notified[]> {
+    const response = await fetch(`${product.url}/admin/outbox?limit=500`, { headers: { Authorization: `Bearer ${product.human}` } });
+
+    if (! response.ok) {
+        throw new Error(`GET /admin/outbox: ${response.status} ${await response.text()}`);
+    }
+
+    return (await response.json() as Notified[]).reverse();
+}
+
+/** The same, as "<level> <message>" lines. */
+export const notified = async (product: Product) => (await notifications(product)).map(({ level, message }) => `${level} ${message}`);
+
 export const hooks = (product: Product) =>
     fs.existsSync(product.hookLog) ? fs.readFileSync(product.hookLog, 'utf8').trim().split('\n').map((line) => line.trim()) : [];
 

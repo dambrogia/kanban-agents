@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import type { Config } from '#src/config';
 import { agentEnvironment, asAgent } from '#src/env';
+import { KanbanError } from '#src/errors';
+import { Kanban } from '#src/kanban';
 
 export type Hook = keyof Config['hooks'];
 
@@ -9,7 +11,7 @@ export type Hook = keyof Config['hooks'];
  * - setup and after run in the worktree, on code the agent may have written: as the agent (runAs), with the agent's
  *   environment and token, and stopped after hookTimeoutMinutes.
  * - afterMerge runs in the main checkout, as the dispatcher, but with the agent's environment and no token.
- * - notify is the dispatcher's own, without its token.
+ * - notify is the dispatcher's own, without its token. It is only used when the server can't be reached.
  */
 export function runHook(config: Config, hook: Hook, cwd: string, env: Record<string, string> = {}): number {
     const command = config.hooks[hook];
@@ -36,8 +38,25 @@ export function runHook(config: Config, hook: Hook, cwd: string, env: Record<str
 /** action: a ticket waits on a person. The others are about the dispatcher itself. */
 export type Level = 'info' | 'action' | 'warn' | 'error' | 'critical';
 
-export function notify(config: Config, level: Level, message: string): void {
+/**
+ * Tells people, through the server's notification sinks. When the server can't be reached, or for the outage itself
+ * (fallback), it goes to the notify hook instead, if there is one: nothing else would carry it. Always logged.
+ */
+export async function notify(config: Config, level: Level, message: string, { ticket, fallback = false }: { ticket?: string; fallback?: boolean } = {}): Promise<void> {
     console.error(`${new Date().toISOString()} ${level}: ${message}`);
+
+    if (! fallback) {
+        try {
+            await new Kanban(config).event({ level, message, ...(ticket === undefined ? {} : { ticket }) });
+            return;
+        } catch (error) {
+            if (! (error instanceof KanbanError && error.unreachable)) {
+                console.error(`${new Date().toISOString()} warn: could not send that notification: ${error instanceof Error ? error.message : error}`);
+                return;
+            }
+        }
+    }
+
     runHook(config, 'notify', config.repo, { KANBAN_NOTIFY_LEVEL: level, KANBAN_NOTIFY_MESSAGE: message });
 }
 

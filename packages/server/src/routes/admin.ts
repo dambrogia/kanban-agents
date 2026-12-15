@@ -1,5 +1,5 @@
 import { z } from '@hono/zod-openapi';
-import { ArchivedSchema, ConfigVersionSchema, NewTokenSchema, TokenSchema } from '@kanban-agents/api';
+import { ArchivedSchema, ConfigVersionSchema, NewTokenSchema, OutboxEntrySchema, TokenSchema } from '@kanban-agents/api';
 import { Board, ConfigError, NotFoundError, validateConfig } from '@kanban-agents/core';
 import { createToken } from '../auth.js';
 import { route, type App, type Context } from '../app.js';
@@ -47,6 +47,12 @@ export function registerAdmin(app: App, context: Context): void {
 
         return c.json(applied, 200);
     });
+
+    app.openapi(route({
+        method: 'get', path: '/admin/outbox', roles, summary: 'The latest notifications, newest first, with which sinks they reached and the last error',
+        request: { query: z.object({ limit: z.coerce.number().int().positive().max(500).default(50) }) },
+        response: z.array(OutboxEntrySchema),
+    }), async (c) => c.json(await context.storage.transaction((tx) => tx.outbox.list(c.req.valid('query').limit), { readonly: true }), 200));
 
     app.openapi(route({ method: 'get', path: '/admin/tokens', roles, summary: 'Every token, newest first, without secrets', response: z.array(TokenSchema) }),
         async (c) => {

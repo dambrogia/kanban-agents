@@ -402,10 +402,22 @@ export class Kanban {
             const others = ticket.blockedBy.filter((blocker) => blocker.ticket === undefined || blocker.ticket !== by.ticket);
             const blocker = Object.fromEntries(Object.entries(by).filter(([, value]) => value !== undefined));
 
-            return this.view(snapshot, await this.save(tx, snapshot, ticket, {
+            const saved = await this.save(tx, snapshot, ticket, {
                 changes: { blockedBy: [...others, { ...blocker, at: new Date().toISOString() }] },
                 log: { type: 'block', ...by, author },
-            }));
+            });
+
+            // an agent asking the owner for something: only a person can lift a blocker that isn't a ticket
+            if (by.ticket === undefined && by.reason !== undefined && this.actor?.role === 'agent') {
+                await tx.outbox.add({
+                    key: `asks:${id}:${saved.version}`,
+                    level: 'action',
+                    message: `${id} "${saved.title}" is waiting on you: ${by.reason}`,
+                    ticket: id,
+                }, saved.updatedAt);
+            }
+
+            return this.view(snapshot, saved);
         });
     }
 
@@ -863,6 +875,16 @@ export class Kanban {
             },
             log: commit ? [{ type: 'commit', by: holder(ticket), author: options.author }, move] : move,
         });
+
+        // the owner decides here. They know when they moved it there themselves
+        if (! board.status(to).queued && ! this.isOwner) {
+            await tx.outbox.add({
+                key: `waiting:${ticket.id}:${to}:${saved.version}`,
+                level: 'action',
+                message: `${ticket.id} "${saved.title}" is waiting on you in ${board.status(to).label}`,
+                ticket: ticket.id,
+            }, saved.updatedAt);
+        }
 
         if (! board.isEnd(from) && board.isEnd(to)) {
             await this.tellBlocked(tx, snapshot, saved, options.comment);

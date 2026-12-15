@@ -9,13 +9,13 @@ import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
     ConflictError, NotFoundError,
     type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type SearchHit,
-    type ConfigStore, type ConfigVersion, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
+    type ConfigStore, type ConfigVersion, type Notification, type OutboxEntry, type OutboxStore, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
     type TicketMeta, type TokenRecord, type TokenStore, type Tx,
 } from '@kanban-agents/core';
 import { snippet } from '../snippet.js';
 import * as schema from './schema.js';
 
-const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows, tokens, configVersions } = schema;
+const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows, tokens, configVersions, outbox } = schema;
 const { content: _content, ...metaColumns } = getTableColumns(tickets);
 
 const MIGRATIONS = fileURLToPath(new URL('../../migrations/sqlite', import.meta.url));
@@ -118,10 +118,12 @@ type MetaRow = Omit<typeof tickets.$inferSelect, 'content'>;
 class SqliteTx implements Tx {
     readonly tokens: TokenStore;
     readonly configs: ConfigStore;
+    readonly outbox: OutboxStore;
 
     constructor(private readonly db: Db) {
         this.tokens = new SqliteTokens(db);
         this.configs = new SqliteConfigs(db);
+        this.outbox = new SqliteOutbox(db);
     }
 
     async ticket(id: string): Promise<Ticket | undefined> {
@@ -466,6 +468,10 @@ class SqliteTokens implements TokenStore {
         return this.db.update(tokens).set({ revokedAt: at }).where(and(eq(tokens.id, id), isNull(tokens.revokedAt))).run().changes > 0;
     }
 
+    async seen(id: string, at: string): Promise<void> {
+        this.db.update(tokens).set({ lastSeenAt: at }).where(eq(tokens.id, id)).run();
+    }
+
     async revokeForTicket(ticket: string, at: string): Promise<number> {
         return this.db.update(tokens).set({ revokedAt: at })
             .where(and(eq(tokens.role, 'agent'), isNull(tokens.revokedAt), sql`json_extract(${tokens.scope}, '$.ticket') = ${ticket}`))
@@ -488,4 +494,64 @@ class SqliteConfigs implements ConfigStore {
         this.db.insert(configVersions).values(row).run();
         return row;
     }
+}
+
+class SqliteOutbox implements OutboxStore {
+    constructor(private readonly db: Db) {}
+
+    async add(notification: Notification, at: string, { once = false }: { once?: boolean } = {}): Promise<boolean> {
+        const hourBefore = new Date(Date.parse(at) - 3_600_000).toISOString();
+        const recent = this.db.select({ id: outbox.id }).from(outbox)
+            .where(once ? eq(outbox.key, notification.key) : and(eq(outbox.key, notification.key), gte(outbox.createdAt, hourBefore)))
+            .limit(1)
+            .get();
+
+        if (recent !== undefined) {
+            return false;
+        }
+
+        this.db.insert(outbox).values({
+            key: notification.key,
+            level: notification.level,
+            message: notification.message,
+            ticket: notification.ticket ?? null,
+            createdAt: at,
+            delivered: [],
+            attempts: 0,
+            nextAttemptAt: at,
+            lastError: null,
+            doneAt: null,
+        }).run();
+
+        return true;
+    }
+
+    async due(at: string, limit: number): Promise<OutboxEntry[]> {
+        return this.db.select().from(outbox)
+            .where(and(isNull(outbox.doneAt), sql`${outbox.nextAttemptAt} <= ${at}`))
+            .orderBy(asc(outbox.id))
+            .limit(limit)
+            .all()
+            .map(toEntry);
+    }
+
+    async attempted(id: number, { delivered, error, nextAttemptAt, done }: { delivered: string[]; error: string | null; nextAttemptAt: string; done: boolean }, at: string): Promise<void> {
+        this.db.update(outbox)
+            .set({ delivered, lastError: error, nextAttemptAt, attempts: sql`${outbox.attempts} + 1`, doneAt: done ? at : null })
+            .where(eq(outbox.id, id))
+            .run();
+    }
+
+    async list(limit: number): Promise<OutboxEntry[]> {
+        return this.db.select().from(outbox).orderBy(desc(outbox.id)).limit(limit).all().map(toEntry);
+    }
+
+    async prune(before: string): Promise<number> {
+        return this.db.delete(outbox).where(and(isNotNull(outbox.doneAt), sql`${outbox.doneAt} < ${before}`)).run().changes;
+    }
+}
+
+function toEntry(row: typeof outbox.$inferSelect): OutboxEntry {
+    const { ticket, ...rest } = row;
+    return { ...rest, ...(ticket === null ? {} : { ticket }) };
 }

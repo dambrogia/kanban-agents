@@ -40,7 +40,10 @@ const schema = z.strictObject({
         after: text.optional(),
         /** In the main checkout after a merge. */
         afterMerge: text.optional(),
-        /** When something needs a person: KANBAN_NOTIFY_LEVEL and KANBAN_NOTIFY_MESSAGE. */
+        /**
+         * Only when the kanban server can't be reached, which its own notifications can't report: KANBAN_NOTIFY_LEVEL
+         * and KANBAN_NOTIFY_MESSAGE. Everything else goes to the server's notification sinks.
+         */
         notify: text.optional(),
     }).default({}),
     /** Where a merge conflict is filed as a ticket. The original ticket is blocked by it. */

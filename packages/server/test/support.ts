@@ -43,10 +43,10 @@ export function caller(server: TestServer) {
 }
 
 /** A test server with a config applied, closed after the test. */
-export async function server(change: (config: any) => void = () => {}) {
+export async function server(change: (config: any) => void = () => {}, { env }: { env?: NodeJS.ProcessEnv } = {}) {
     const config = exampleConfig();
     change(config);
-    const started = await startTestServer(config);
+    const started = await startTestServer(config, env === undefined ? {} : { env });
     onTestFinished(() => started.close());
 
     return { server: started, config, call: caller(started) };

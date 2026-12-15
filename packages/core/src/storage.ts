@@ -1,3 +1,4 @@
+import type { Level } from './config.js';
 import type { Activity, LogEntry, LogRecord } from './log.js';
 import type { SearchOptions, SearchQuery, SearchResult } from './search.js';
 import type { Ticket, TicketMeta } from './ticket.js';
@@ -54,6 +55,8 @@ export type TokenRecord = {
     createdAt: string;
     expiresAt: string | null;
     revokedAt: string | null;
+    /** When it last called the server, to the minute. Kept for dispatchers, which are expected to call regularly. */
+    lastSeenAt: string | null;
 };
 
 /** The board config, as applied to the store. */
@@ -72,6 +75,45 @@ export interface TokenStore {
     revoke(id: string, at: string): Promise<boolean>;
     /** Revokes the agent tokens of a ticket, such as when its run ends. Returns how many. */
     revokeForTicket(ticket: string, at: string): Promise<number>;
+    seen(id: string, at: string): Promise<void>;
+}
+
+/** Something to tell people, such as a ticket that waits on the owner. */
+export type Notification = {
+    /** The same key is sent at most once an hour, so repeats don't flood anyone. */
+    key: string;
+    level: Level;
+    message: string;
+    ticket?: string | undefined;
+};
+
+/** A notification waiting to be sent to every sink that takes its level. */
+export type OutboxEntry = Notification & {
+    id: number;
+    createdAt: string;
+    /** The sinks it reached. */
+    delivered: string[];
+    attempts: number;
+    nextAttemptAt: string;
+    lastError: string | null;
+    /** Set once it reached every sink, or was given up on. */
+    doneAt: string | null;
+};
+
+export interface OutboxStore {
+    /**
+     * Adds it, unless one with the same key was added in the hour before at, or ever, with once. Returns whether it
+     * was added.
+     */
+    add(notification: Notification, at: string, options?: { once?: boolean }): Promise<boolean>;
+    /** Entries not done whose next attempt is due, oldest first. */
+    due(at: string, limit: number): Promise<OutboxEntry[]>;
+    /** Records an attempt: the sinks it reached so far, and when to try the rest, or that it is done. */
+    attempted(id: number, update: { delivered: string[]; error: string | null; nextAttemptAt: string; done: boolean }, at: string): Promise<void>;
+    /** Newest first. */
+    list(limit: number): Promise<OutboxEntry[]>;
+    /** Deletes done entries from before this time. */
+    prune(before: string): Promise<number>;
 }
 
 export interface ConfigStore {
@@ -82,6 +124,8 @@ export interface ConfigStore {
 export interface Tx {
     tokens: TokenStore;
     configs: ConfigStore;
+    /** Written in the same transaction as the change it is about, so a notification never goes out for a change that failed. */
+    outbox: OutboxStore;
 
     /** With its markdown. */
     ticket(id: string): Promise<Ticket | undefined>;

@@ -184,7 +184,7 @@ describe.each(backends)('%s storage', (_, open) => {
     it('keeps tokens by the hash of their secret, and revokes them one by one or per ticket', async () => {
         const store = storage();
         const token = (id: string, changes: Partial<TokenRecord> = {}): TokenRecord => ({
-            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: AT }, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, ...changes,
+            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: AT }, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null, ...changes,
         });
         await store.transaction(async (tx) => {
             await tx.tokens.insert(token('human', { role: 'human', scope: null, createdBy: null }), 'hash-h');
@@ -195,6 +195,8 @@ describe.each(backends)('%s storage', (_, open) => {
         expect(await store.transaction((tx) => tx.tokens.bySecret('hash-h'))).toEqual(token('human', { role: 'human', scope: null, createdBy: null }));
         expect(await store.transaction((tx) => tx.tokens.bySecret('nope'))).toBeUndefined();
         expect((await store.transaction((tx) => tx.tokens.byId('a1')))?.name).toBe('a1');
+        await store.transaction((tx) => tx.tokens.seen('human', '2026-06-15T12:05:00.000Z'));
+        expect((await store.transaction((tx) => tx.tokens.byId('human')))?.lastSeenAt).toBe('2026-06-15T12:05:00.000Z');
         expect(await store.transaction((tx) => tx.tokens.byId('nope'))).toBeUndefined();
         expect(await store.transaction((tx) => tx.tokens.revokeForTicket('DEV-1', AT))).toBe(1);
         expect(await store.transaction((tx) => tx.tokens.revoke('a2', AT))).toBe(true);
@@ -217,6 +219,62 @@ describe.each(backends)('%s storage', (_, open) => {
 
         expect(second).toEqual({ version: 2, config: { boards: { a: 1 } }, appliedBy: 'human', appliedAt: AT });
         expect(await store.transaction((tx) => tx.configs.current())).toEqual(second);
+    });
+
+    describe('outbox', () => {
+        const LATER = (minutes: number) => new Date(Date.parse(AT) + minutes * 60_000).toISOString();
+        const note = (key: string, level: 'info' | 'action' = 'action') => ({ key, level, message: `about ${key}`, ticket: 'DEV-1' });
+
+        it('adds a key once an hour, or once ever', async () => {
+            const store = storage();
+
+            expect(await store.transaction((tx) => tx.outbox.add(note('a'), AT))).toBe(true);
+            expect(await store.transaction((tx) => tx.outbox.add(note('a'), LATER(59)))).toBe(false);
+            expect(await store.transaction((tx) => tx.outbox.add(note('a'), LATER(61)))).toBe(true);
+
+            expect(await store.transaction((tx) => tx.outbox.add(note('b'), AT, { once: true }))).toBe(true);
+            expect(await store.transaction((tx) => tx.outbox.add(note('b'), LATER(60 * 24 * 30), { once: true }))).toBe(false);
+
+            expect((await store.transaction((tx) => tx.outbox.list(10))).map((entry) => entry.key)).toEqual(['b', 'a', 'a']);
+        });
+
+        it('hands out what is due, oldest first, and records each attempt', async () => {
+            const store = storage();
+            await store.transaction(async (tx) => {
+                await tx.outbox.add(note('first'), AT);
+                await tx.outbox.add(note('second', 'info'), AT);
+                await tx.outbox.add(note('later'), LATER(10));
+            });
+
+            const due = await store.transaction((tx) => tx.outbox.due(LATER(5), 10));
+            expect(due.map((entry) => entry.key)).toEqual(['first', 'second']);
+            expect(due[0]).toMatchObject({
+                level: 'action', message: 'about first', ticket: 'DEV-1', createdAt: AT, delivered: [], attempts: 0, nextAttemptAt: AT, lastError: null, doneAt: null,
+            });
+            expect(await store.transaction((tx) => tx.outbox.due(LATER(5), 1))).toHaveLength(1);
+
+            await store.transaction((tx) => tx.outbox.attempted(due[0]!.id, { delivered: ['hook'], error: 'telegram: down', nextAttemptAt: LATER(20), done: false }, LATER(5)));
+            await store.transaction((tx) => tx.outbox.attempted(due[1]!.id, { delivered: ['hook'], error: null, nextAttemptAt: LATER(5), done: true }, LATER(5)));
+
+            expect((await store.transaction((tx) => tx.outbox.due(LATER(15), 10))).map((entry) => entry.key)).toEqual(['later']);
+            const retried = (await store.transaction((tx) => tx.outbox.due(LATER(20), 10))).find((entry) => entry.key === 'first');
+            expect(retried).toMatchObject({ delivered: ['hook'], attempts: 1, lastError: 'telegram: down', doneAt: null });
+            expect((await store.transaction((tx) => tx.outbox.list(10))).find((entry) => entry.key === 'second')).toMatchObject({ attempts: 1, doneAt: LATER(5) });
+        });
+
+        it('prunes only entries that are done', async () => {
+            const store = storage();
+            await store.transaction(async (tx) => {
+                await tx.outbox.add(note('done'), AT);
+                await tx.outbox.add(note('open'), AT);
+            });
+            const [done] = await store.transaction((tx) => tx.outbox.due(AT, 1));
+            await store.transaction((tx) => tx.outbox.attempted(done!.id, { delivered: [], error: null, nextAttemptAt: AT, done: true }, AT));
+
+            expect(await store.transaction((tx) => tx.outbox.prune(AT))).toBe(0);
+            expect(await store.transaction((tx) => tx.outbox.prune(LATER(1)))).toBe(1);
+            expect((await store.transaction((tx) => tx.outbox.list(10))).map((entry) => entry.key)).toEqual(['open']);
+        });
     });
 
     describe('search', () => {

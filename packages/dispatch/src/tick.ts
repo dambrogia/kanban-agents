@@ -27,7 +27,7 @@ export async function tick(config: Config, { wait = false } = {}): Promise<TickR
         const failed = await withLock(paths(config).lock('merge'), () => pull(config.repo, config.remote!, config.baseBranch));
 
         if (failed !== undefined) {
-            notify(config, 'warn', `Could not update ${config.baseBranch} from ${config.remote}, so runs use what is checked out: ${failed}`);
+            await notify(config, 'warn', `Could not update ${config.baseBranch} from ${config.remote}, so runs use what is checked out: ${failed}`);
         }
     }
 
@@ -72,7 +72,7 @@ export async function tick(config: Config, { wait = false } = {}): Promise<TickR
             }
 
             backOff(config);
-            notify(config, 'critical', `The kanban server can't be reached: ${error.message}. Paused for ${config.backoffMinutes} min`);
+            await notify(config, 'critical', `The kanban server can't be reached: ${error.message}. Paused for ${config.backoffMinutes} min`, { fallback: true });
             return { started, recovered, skipped: 'unreachable' };
         }
 
@@ -153,7 +153,7 @@ async function recover(config: Config, kanban: Kanban, name: string): Promise<st
             run: undefined,
             attempts: count ? { ...record.attempts, [run.status]: (record.attempts[run.status] ?? 0) + 1 } : record.attempts,
         });
-        notify(config, done.includes('only the owner') ? 'action' : 'warn', `${record.ticket}: ${stopped}, ${done}`);
+        await notify(config, done.includes('only the owner') ? 'action' : 'warn', `${record.ticket}: ${stopped}, ${done}`, { ticket: record.ticket });
         recovered.push(record.ticket);
     }
 

@@ -153,9 +153,18 @@ export function createApp(storage: Storage): { app: App; context: Context } {
     app.openAPIRegistry.registerComponent('securitySchemes', 'token', { type: 'http', scheme: 'bearer' });
     app.doc31('/openapi.json', openApiInfo);
 
+    // when each dispatcher last called, to the minute, so a dispatcher that stopped is noticed
+    const lastSeen = new Map<string, number>();
+
     app.use('*', async (c, next) => {
         if (c.req.path !== '/health' && c.req.path !== '/openapi.json') {
-            c.set('caller', await authenticate(storage, c.req.header('Authorization')));
+            const caller = await authenticate(storage, c.req.header('Authorization'));
+            c.set('caller', caller);
+
+            if (caller.role === 'dispatcher' && Date.now() - (lastSeen.get(caller.id) ?? 0) >= 60_000) {
+                lastSeen.set(caller.id, Date.now());
+                await storage.transaction((tx) => tx.tokens.seen(caller.id, new Date().toISOString()));
+            }
         }
 
         await next();

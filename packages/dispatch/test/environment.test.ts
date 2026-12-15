@@ -58,9 +58,11 @@ describe("the agent's and the hooks' environment", () => {
             expect(env).not.toContain(p.dispatcher);
         }
 
-        // afterMerge runs the merged code without a token; notify is the dispatcher's own, but without its token
+        // afterMerge runs the merged code without a token; the notify hook, the fallback while the server is down, is the
+        // dispatcher's own, but without its token
         expect(fs.readFileSync(join(seen, 'after-merge.env'), 'utf8')).toMatch(/^KANBAN_TOKEN=$/m);
-        notify(loadConfig(p.config.file), 'warn', 'a test');
+        expect(fs.existsSync(join(seen, 'notify.log'))).toBe(false);
+        await notify(loadConfig(p.config.file), 'warn', 'a test', { fallback: true });
         expect(fs.readFileSync(join(seen, 'notify.log'), 'utf8').trim()).toBe('token=[] secret=[cloud-secret]');
     });
 

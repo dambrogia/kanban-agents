@@ -43,7 +43,7 @@ export async function supervise(config: Config, id: string, runId: string): Prom
         backOff(config);
         const record = readRecord(config, id);
         writeRecord(config, { ...record, ...(record.run === undefined ? {} : { run: { ...record.run, unreachable: true } }) });
-        notify(config, 'critical', `The kanban server can't be reached, during the run of ${id}: ${(error as Error).message}. Paused for ${config.backoffMinutes} min`);
+        await notify(config, 'critical', `The kanban server can't be reached, during the run of ${id}: ${(error as Error).message}. Paused for ${config.backoffMinutes} min`, { fallback: true });
 
         return 'unreachable';
     }
@@ -73,7 +73,7 @@ async function run(config: Config, id: string, runId: string): Promise<Outcome> 
         const reason = invalid ?? `No prompt for this status: expected ${promptPath(config, board, ticket)}`;
         await kanban.abort(id, reason);
         await kanban.block(id, { reason });
-        notify(config, 'error', `${id}: ${reason}`);
+        await notify(config, 'error', `${id}: ${reason}`, { ticket: id });
         return done('no-prompt');
     }
 
@@ -129,7 +129,7 @@ async function run(config: Config, id: string, runId: string): Promise<Outcome> 
         backOff(config);
         await kanban.abort(id, reason);
         removeWorktree(config.repo, worktree);
-        notify(config, result.failure === 'auth' ? 'critical' : 'warn', `${reason} of ${id}. Paused for ${config.backoffMinutes} min. Log: ${log}`);
+        await notify(config, result.failure === 'auth' ? 'critical' : 'warn', `${reason} of ${id}. Paused for ${config.backoffMinutes} min. Log: ${log}`, { ticket: id });
         return done('paused');
     }
 
@@ -140,7 +140,7 @@ async function run(config: Config, id: string, runId: string): Promise<Outcome> 
     const synced = finished && manifest !== undefined ? await syncTicketFiles(agent, id, plainName(runId), worktree, manifest) : undefined;
 
     if (synced?.conflicts.length) {
-        notify(config, 'info', `${id}: ${synced.conflicts.join(', ')} changed during the run as well, so the run's versions were kept beside them`);
+        await notify(config, 'info', `${id}: ${synced.conflicts.join(', ')} changed during the run as well, so the run's versions were kept beside them`, { ticket: id });
     }
 
     // the agent may have swapped .kanban for a link since: never commit one
@@ -174,7 +174,7 @@ async function run(config: Config, id: string, runId: string): Promise<Outcome> 
     }
 
     if (merged !== undefined && 'error' in merged) {
-        notify(config, 'error', `${id}: could not merge ${branch} into ${config.baseBranch}: ${merged.error}`);
+        await notify(config, 'error', `${id}: could not merge ${branch} into ${config.baseBranch}: ${merged.error}`, { ticket: id });
     }
 
     if (merged?.merged) {
@@ -213,7 +213,7 @@ async function settle(config: Config, kanban: Kanban, board: BoardInfo, before: 
 
             // the work is merged, so this isn't the run's fault: it goes again once the move fits
             await kanban.abort(before.id, `The move to ${now.pendingMove.to} no longer fits: ${error.message}`);
-            notify(config, 'info', `${before.id}: the move to ${now.pendingMove.to} no longer fits, so it stays in ${before.status}`);
+            await notify(config, 'info', `${before.id}: the move to ${now.pendingMove.to} no longer fits, so it stays in ${before.status}`, { ticket: before.id });
             return 'failed';
         }
     }
@@ -222,14 +222,7 @@ async function settle(config: Config, kanban: Kanban, board: BoardInfo, before: 
     if (failure === undefined && now.blocked) {
         await kanban.abort(before.id, 'The agent blocked the ticket');
 
-        // a blocker that isn't a ticket is something only a person can do
-        const asks = now.blockedBy.filter((blocker) => blocker.ticket === undefined && blocker.blocking
-            && ! before.blockedBy.some((earlier) => earlier.at === blocker.at));
-
-        for (const blocker of asks) {
-            notify(config, 'action', `${before.id} "${before.title}" is waiting on you: ${blocker.reason ?? 'no reason given'}`);
-        }
-
+        // a blocker that isn't a ticket asks a person for something: the server tells them, as the agent blocked it
         return 'blocked';
     }
 
@@ -247,7 +240,7 @@ async function settle(config: Config, kanban: Kanban, board: BoardInfo, before: 
 
     if (attempts >= config.maxAttempts) {
         await kanban.block(before.id, { reason: `${attempts} runs in ${before.status} failed, the last because ${reason}. Log: ${log}` });
-        notify(config, 'error', `${before.id} is blocked after ${attempts} failed runs in ${before.status}: ${reason}`);
+        await notify(config, 'error', `${before.id} is blocked after ${attempts} failed runs in ${before.status}: ${reason}`, { ticket: before.id });
         return 'failed';
     }
 
@@ -276,9 +269,7 @@ async function arrive(config: Config, kanban: Kanban, board: BoardInfo, id: stri
         await kanban.assign(id, [agent]);
     }
 
-    if ((await kanban.statuses(board.id)).find((status) => status.id === ticket.status)?.queued === false) {
-        notify(config, 'action', `${id} "${ticket.title}" is waiting on you in ${ticket.status}`);
-    }
+    // a status where people decide: the server tells them, as the move arrived there
 }
 
 /** Files the conflict as a ticket and blocks the original by it. The worktree stays for whoever resolves it. */
@@ -311,5 +302,5 @@ async function fileConflict(config: Config, kanban: Kanban, ticket: Ticket, bran
 
     const record = readRecord(config, ticket.id);
     writeRecord(config, { ...record, conflicts: [...record.conflicts, { ticket: conflict.id, worktree, branch }] });
-    notify(config, 'warn', `${ticket.id} could not be merged into ${config.baseBranch}. Filed ${conflict.id}`);
+    await notify(config, 'warn', `${ticket.id} could not be merged into ${config.baseBranch}. Filed ${conflict.id}`, { ticket: ticket.id });
 }

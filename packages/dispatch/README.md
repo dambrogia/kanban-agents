@@ -98,7 +98,7 @@ How each status runs is in `<promptsDir>/<workflow>/statuses.json`, so it is set
 | `model` | `opus`, `sonnet`, `haiku` or a full model name. The config's `model` when left out |
 | `maxTurns`, `timeoutMinutes` | Limits for the run. The config's `timeoutMinutes` when left out |
 
-A status that isn't listed runs with the defaults. When a move lands a ticket in a status with `queued: false` in the board config, where a person does the work, `notify` runs with the level `action`. So it does when the agent blocks the ticket on a reason instead of on another ticket: only a person can lift that kind of blocker.
+A status that isn't listed runs with the defaults. When a move lands a ticket in a status with `queued: false` in the board config, where a person does the work, the server notifies with the level `action`. So it does when the agent blocks the ticket on a reason instead of on another ticket: only a person can lift that kind of blocker. See [Notifications](#notifications).
 
 The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_TOKEN` and `KANBAN_TICKET_DIR`, so `kanban` commands work without options.
 
@@ -106,7 +106,7 @@ That, and only that, besides the basics (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHE
 
 `KANBAN_TOKEN` is an agent token for this run only, never the dispatcher's own. The dispatcher creates it right after the hold, before the `setup` hook (`kanban dispatch agent-token`), named after the status's `agent` (or `agent`) with the ticket and run, such as `builder (DEV-12 3f9a2c1d)`, which is the author the log shows. It may only change the held ticket and the tickets the agent creates, comment on any ticket, and read everything. It expires after the run's timeout, plus twice `hookTimeoutMinutes` for the hooks, plus 10 minutes, 24 hours at most, and stops working as soon as the run's hold ends: the server revokes it when the run commits or aborts. It can't move a ticket out of a status where people decide, or lift a blocker that waits on a person.
 
-A ticket in a status without a prompt, or with an invalid `statuses.json`, is blocked with the reason, and `notify` runs.
+A ticket in a status without a prompt, or with an invalid `statuses.json`, is blocked with the reason, and the dispatcher notifies with `error`.
 
 ## The ticket's files
 
@@ -116,14 +116,14 @@ The agent reads and edits them as plain files. After the agent and the `after` h
 
 - **Changed, added and deleted files** are saved to the ticket, deletions first, so a folder can become a file and a name can change its case. Unchanged ones aren't sent again, and neither are files the ticket already has in the same version, such as markdown the agent also saved with `kanban ticket edit`. A deleted `ticket.md` is ignored: a ticket always has markdown.
 - **Each write** first reads the file on the server and checks it is still what the run started with, then writes with `If-Match` on the version it read. So a heartbeat or a comment in between doesn't stop it, but a change to the same file does.
-- **If someone changed the same file during the run as well**, such as the owner editing the markdown, both are kept: theirs stays, and the run's goes beside it, as `ticket-run-<run>.md` for the markdown or `<name>.run-<run>` for an attachment. A comment on the ticket lists them, and `notify` runs with `info`. If the agent deleted a file that someone else changed, their version stays. The run itself still counts as done.
+- **If someone changed the same file during the run as well**, such as the owner editing the markdown, both are kept: theirs stays, and the run's goes beside it, as `ticket-run-<run>.md` for the markdown or `<name>.run-<run>` for an attachment. A comment on the ticket lists them, and the dispatcher notifies with `info`. If the agent deleted a file that someone else changed, their version stays. The run itself still counts as done.
 - **Only plain files and folders.** A link, or anything else, anywhere in the folder fails the run: following it would send files from outside the worktree. So does a `.kanban` or `.kanban/ticket` that is a link or a file, or a `.kanban` that git tracks, checked before the files are written, before they are sent back and before the commit. Nothing is committed or merged then.
 - **A file over a size limit**, checked before it is read, a `ticket.md` that isn't UTF-8, a name the server refuses, or an agent token that no longer works, fails the run, with the reason in the ticket's log. Nothing is merged.
 - **A server error** while sending them back is handled like a server that can't be reached: see below.
 
 ## A run
 
-1. `tick` fast-forwards the main checkout from `remote`, if there is one, so prompts, configs and hooks that others pushed take effect. If that fails, it notifies and goes on with what is checked out. Then it recovers runs whose supervisor died, and pops tickets until each group is at its limit. It holds each one (`kanban dispatch hold`) and starts a supervisor for it in the background.
+1. `tick` fast-forwards the main checkout from `remote`, if there is one, so prompts, configs and hooks that others pushed take effect. If that fails, it notifies with `warn` and goes on with what is checked out. Then it recovers runs whose supervisor died, and pops tickets until each group is at its limit. It holds each one (`kanban dispatch hold`) and starts a supervisor for it in the background.
 2. The supervisor creates a worktree on `kanban/<ticket>` from the base branch, after fetching it from `remote` if there is one, and runs the `setup` hook in it.
 3. It runs the agent, with a timeout for the whole process group, and sends `kanban dispatch heartbeat` every `heartbeatMinutes`. Because the ticket is held, the agent's `kanban ticket move` is checked but only recorded: the ticket stays in its status, and taken.
 4. It runs the `after` hook in the worktree, commits whatever is left, and merges the branch into the base branch, one merge at a time. With `remote`, it first brings the base branch up to date, and pushes after the merge. If another dispatcher pushed in between, it undoes its merge and does it again on top, up to 3 times before it counts as a failed merge. Then it runs `afterMerge` in the main checkout, and removes the worktree.
@@ -131,9 +131,9 @@ The agent reads and edits them as plain files. After the agent and the `after` h
    - **The work is merged and the agent moved the ticket:** `commit` applies the move. If the move no longer fits, for example because the board reached its WIP limit meanwhile, the hold is aborted without counting an attempt. The work stays merged.
    - **The agent blocked the ticket:** the hold is aborted, and the block stays.
    - **No move, but a delay** (`kanban ticket edit --delay-minutes`) the agent set: the ticket is released, and runs again once the delay is over. That isn't counted as a failure.
-   - **Anything else** (no move, a failed hook, a timeout, a failed merge): `abort` discards the move and releases the ticket, with the reason in its log, and a delay before the next try. Partial work that was merged stays, so the next run builds on it. After `maxAttempts`, the ticket is blocked with the reason, and `notify` runs.
-   - **Usage limit or expired login:** the hold is aborted without counting an attempt, the queue pauses for `backoffMinutes`, and `notify` runs.
-   - **The kanban server can't be reached:** the supervisor stops where it is, the queue pauses for `backoffMinutes`, and `notify` runs with `critical`. The hold stays. The first tick after the pause, with the server back, aborts it without counting an attempt, and the ticket runs again. A tick that can't reach the server pauses the same way, and starts nothing.
+   - **Anything else** (no move, a failed hook, a timeout, a failed merge): `abort` discards the move and releases the ticket, with the reason in its log, and a delay before the next try. Partial work that was merged stays, so the next run builds on it. After `maxAttempts`, the ticket is blocked with the reason, and the dispatcher notifies with `error`.
+   - **Usage limit or expired login:** the hold is aborted without counting an attempt, the queue pauses for `backoffMinutes`, and the dispatcher notifies, with `warn` or, for the login, `critical`.
+   - **The kanban server can't be reached:** the supervisor stops where it is, the queue pauses for `backoffMinutes`, and the `notify` hook runs with `critical`: the server can't pass it on. The hold stays. The first tick after the pause, with the server back, aborts it without counting an attempt, and the ticket runs again. A tick that can't reach the server pauses the same way, and starts nothing.
    - **Merge conflict:** see below.
 
 So a ticket only moves on once its work is in the base branch, and nothing can pick it up while that is happening.
@@ -142,20 +142,36 @@ So a ticket only moves on once its work is in the base branch, and nothing can p
 
 **Pausing:** `touch .kanban-dispatch/PAUSE` stops new runs. Runs in progress finish.
 
+## Notifications
+
+The dispatcher tells people through the kanban server: it sends each notification with `POST /dispatch/events`, and the server passes it to the notification sinks of the board config (`notify`), such as Telegram, a webhook or a command, by level. The same message from the same dispatcher goes out at most once an hour. The owner sees them all with `GET /admin/outbox`.
+
+| Level | What the dispatcher reports |
+|---|---|
+| `info` | A move that no longer fits after the work was merged; files changed by someone else during the run as well |
+| `warn` | A main checkout that couldn't be updated from `remote`; a merge conflict, filed as a ticket; a run whose supervisor died, found by the next tick; a usage limit |
+| `error` | A ticket blocked after `maxAttempts` failed runs; a status without a prompt, or an invalid `statuses.json`; work that couldn't be merged |
+| `action` | A hold of an earlier token of this dispatcher, which only the owner can abort |
+| `critical` | An expired agent login; a kanban server that can't be reached |
+
+The server itself tells people when a ticket arrives in a status where people decide, and when an agent blocks a ticket on a reason (both `action`), written with the change itself, so the dispatcher doesn't send those.
+
+The `notify` hook is only a fallback: it runs when the server can't be reached, as it can't pass anything on then. A notification the server refuses for another reason is only written to the supervisor's log.
+
 ## Hooks
 
 Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. Never with the dispatcher's token, because they can run code the agent wrote, such as tests:
 
 - `setup` and `after` run like the agent: with its environment (see above) and token in `KANBAN_TOKEN`, as the `runAs` user if there is one, and stopped after `hookTimeoutMinutes`.
 - `afterMerge` runs in the main checkout as the dispatcher's user, with the agent's environment and an empty `KANBAN_TOKEN`: the run is over and its token revoked. `kanban` then exits with code 4, and doesn't fall back to `~/.config/kanban/client.json`.
-- `notify` runs the owner's command with the dispatcher's environment, but an empty `KANBAN_TOKEN`.
+- `notify` runs the owner's command with the dispatcher's environment, but an empty `KANBAN_TOKEN`. Only when the server can't be reached: see [Notifications](#notifications).
 
 | Hook | Runs | Used for |
 |---|---|---|
 | `setup` | In the new worktree, before the agent | Installing dependencies. Failing counts as a failed run |
 | `after` | In the worktree after the agent, with `KANBAN_RUN_EXIT` | Checks, such as reverting changes the run wasn't allowed to make. Failing stops the merge |
 | `afterMerge` | In the main checkout after a merge, and after the push with `remote` | Anything that should follow new work on the base branch |
-| `notify` | When something needs a person, with `KANBAN_NOTIFY_LEVEL` (`info`, `action` for a ticket waiting on a person, `warn`, `error`, `critical`) and `KANBAN_NOTIFY_MESSAGE` | Alerts |
+| `notify` | When the kanban server can't be reached, so it can't pass on a notification, with `KANBAN_NOTIFY_LEVEL` and `KANBAN_NOTIFY_MESSAGE` | An alert that doesn't depend on the server, such as a mail from the dispatcher's host |
 
 ## runAs
 

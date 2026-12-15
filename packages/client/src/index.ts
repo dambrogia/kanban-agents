@@ -3,12 +3,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type {
     ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
-    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
 } from '@kanban-agents/api';
 
 export type {
     ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
-    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
 };
 
 export type TicketCreate = {
@@ -175,6 +175,9 @@ export class KanbanClient {
         agentToken: (body: { ticket: string; run: string; name: string; minutes: number }) =>
             this.send<NewTokenInfo>('POST', '/dispatch/agent-tokens', { json: body }),
         revokeAgentToken: (tokenId: string) => this.send<{ revoked: boolean }>('DELETE', path`/dispatch/agent-tokens/${tokenId}`),
+        /** Tells people about something, through the server's notification sinks. */
+        event: (body: { level: 'info' | 'action' | 'warn' | 'error' | 'critical'; message: string; ticket?: string | undefined; key?: string | undefined }) =>
+            this.send<{ added: boolean }>('POST', '/dispatch/events', { json: body }),
     };
 
     /** For the owner. */
@@ -182,6 +185,7 @@ export class KanbanClient {
         config: () => this.get<ConfigVersionInfo | null>('/admin/config'),
         applyConfig: (config: unknown) => this.send<ConfigVersionInfo>('POST', '/admin/config', { json: config }),
         tokens: () => this.get<TokenInfo[]>('/admin/tokens'),
+        outbox: (limit?: number) => this.get<OutboxEntryInfo[]>('/admin/outbox', { limit }),
         createToken: (body: { name: string; role: 'human' | 'dispatcher'; days?: number | undefined }) =>
             this.send<NewTokenInfo>('POST', '/admin/tokens', { json: body }),
         revokeToken: (tokenId: string) => this.send<{ revoked: boolean }>('DELETE', path`/admin/tokens/${tokenId}`),

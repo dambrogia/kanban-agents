@@ -29,6 +29,7 @@ export async function createToken(
         createdAt: new Date(now).toISOString(),
         expiresAt: minutes === undefined ? null : new Date(now + minutes * 60_000).toISOString(),
         revokedAt: null,
+        lastSeenAt: null,
     };
 
     await storage.transaction((tx) => tx.tokens.insert(record, hashSecret(token)));

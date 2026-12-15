@@ -29,6 +29,30 @@
                 }
             }
         },
+        "notify": {
+            "description": "Where notifications go. Nothing is sent without one.",
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/sink"
+            }
+        },
+        "watch": {
+            "description": "What the server watches by itself.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "dispatcherSilentMinutes": {
+                    "description": "A dispatcher that hasn't called the server for this long is reported, once until it calls again. Default 15.",
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                },
+                "archiveDays": {
+                    "description": "Finished tickets are archived after this many days without a change. Never when left out.",
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        },
         "workflows": {
             "description": "Columns and a WIP limit that several boards share, keyed by workflow name. A board uses one with \"workflow\".",
             "type": "object",
@@ -232,6 +256,139 @@
                     }
                 }
             }
+        },
+        "envName": {
+            "description": "The name of an environment variable of the server.",
+            "type": "string",
+            "pattern": "^[A-Z_][A-Z0-9_]*$"
+        },
+        "sink": {
+            "description": "Where notifications go. Send-only.",
+            "oneOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "type",
+                        "levels",
+                        "botTokenEnv",
+                        "chatIdEnv"
+                    ],
+                    "properties": {
+                        "type": {
+                            "const": "telegram"
+                        },
+                        "name": {
+                            "description": "Shown in the outbox, so a failing sink can be told apart. Defaults to the type and its position.",
+                            "$ref": "#/$defs/id"
+                        },
+                        "levels": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "enum": [
+                                    "info",
+                                    "action",
+                                    "warn",
+                                    "error",
+                                    "critical"
+                                ]
+                            },
+                            "description": "The levels it gets. action: a ticket waits on a person."
+                        },
+                        "botTokenEnv": {
+                            "description": "The variable with the bot's token.",
+                            "$ref": "#/$defs/envName"
+                        },
+                        "chatIdEnv": {
+                            "description": "The variable with the chat ID.",
+                            "$ref": "#/$defs/envName"
+                        },
+                        "apiUrl": {
+                            "description": "Only for tests.",
+                            "type": "string",
+                            "format": "uri"
+                        }
+                    }
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "type",
+                        "levels",
+                        "url"
+                    ],
+                    "properties": {
+                        "type": {
+                            "const": "webhook"
+                        },
+                        "name": {
+                            "description": "Shown in the outbox, so a failing sink can be told apart. Defaults to the type and its position.",
+                            "$ref": "#/$defs/id"
+                        },
+                        "levels": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "enum": [
+                                    "info",
+                                    "action",
+                                    "warn",
+                                    "error",
+                                    "critical"
+                                ]
+                            },
+                            "description": "The levels it gets. action: a ticket waits on a person."
+                        },
+                        "url": {
+                            "description": "POSTs { level, message, ticket, key, at } as JSON.",
+                            "type": "string",
+                            "format": "uri"
+                        },
+                        "secretEnv": {
+                            "description": "The variable with a secret: X-Kanban-Signature is then sha256=<HMAC of the body>.",
+                            "$ref": "#/$defs/envName"
+                        }
+                    }
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "type",
+                        "levels",
+                        "run"
+                    ],
+                    "properties": {
+                        "type": {
+                            "const": "command"
+                        },
+                        "name": {
+                            "description": "Shown in the outbox, so a failing sink can be told apart. Defaults to the type and its position.",
+                            "$ref": "#/$defs/id"
+                        },
+                        "levels": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "enum": [
+                                    "info",
+                                    "action",
+                                    "warn",
+                                    "error",
+                                    "critical"
+                                ]
+                            },
+                            "description": "The levels it gets. action: a ticket waits on a person."
+                        },
+                        "run": {
+                            "description": "Run through the shell, with KANBAN_NOTIFY_LEVEL, KANBAN_NOTIFY_MESSAGE and KANBAN_NOTIFY_TICKET in its environment.",
+                            "$ref": "#/$defs/text"
+                        }
+                    }
+                }
+            ]
         }
     }
 }

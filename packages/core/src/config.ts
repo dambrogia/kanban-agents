@@ -57,8 +57,46 @@ const limits = z.strictObject({
     ticketAttachmentBytes: z.int().positive().default(50 * MB),
 });
 
+/** How urgent a notification is. action: a ticket waits on a person. */
+export const LEVELS = ['info', 'action', 'warn', 'error', 'critical'] as const;
+export type Level = typeof LEVELS[number];
+
+const sinkBase = {
+    /** Shown in the outbox, so a failing sink can be told apart. Defaults to the type and its position. */
+    name: z.exactOptional(slug),
+    /** The levels it gets. */
+    levels: z.array(z.enum(LEVELS)).min(1),
+};
+/** Secrets are only ever named by environment variable of the server. */
+const envName = z.string().regex(/^[A-Z_][A-Z0-9_]*$/, 'must be the name of an environment variable');
+
+const sink = z.discriminatedUnion('type', [
+    z.strictObject({
+        type: z.literal('telegram'),
+        ...sinkBase,
+        botTokenEnv: envName,
+        chatIdEnv: envName,
+        /** Only for tests. */
+        apiUrl: z.exactOptional(z.url()),
+    }),
+    /** POSTs { level, message, ticket, key, at } as JSON. */
+    z.strictObject({ type: z.literal('webhook'), ...sinkBase, url: z.url(), secretEnv: z.exactOptional(envName) }),
+    /** Runs a command with KANBAN_NOTIFY_LEVEL, KANBAN_NOTIFY_MESSAGE and KANBAN_NOTIFY_TICKET in its environment. */
+    z.strictObject({ type: z.literal('command'), ...sinkBase, run: text }),
+]);
+
+const watch = z.strictObject({
+    /** A dispatcher that hasn't called the server for this long is reported, once until it calls again. */
+    dispatcherSilentMinutes: z.number().positive().default(15),
+    /** Finished tickets are archived after this many days without a change. Never when left out. */
+    archiveDays: z.exactOptional(z.int().positive()),
+});
+
 const kanbanConfig = z.strictObject({
     limits: limits.prefault({}),
+    /** Where notifications go. Nothing is sent without one. */
+    notify: z.array(sink).default([]),
+    watch: watch.prefault({}),
     workflows: z.record(z.string(), workflow).default({}),
     boards: z.record(z.string(), board),
 }).superRefine((config, ctx) => {
@@ -180,7 +218,9 @@ export type ColumnConfig = Named<Omit<z.infer<typeof column>, 'statuses'>> & { s
 /** A board with its workflow's columns filled in. */
 export type BoardConfig = Named<Omit<z.infer<typeof board>, 'columns'>> & { columns: Record<string, ColumnConfig> };
 export type Limits = z.infer<typeof limits>;
-export type KanbanConfig = { limits: Limits; boards: Record<string, BoardConfig> };
+export type SinkConfig = z.infer<typeof sink> & { name: string };
+export type WatchConfig = z.infer<typeof watch>;
+export type KanbanConfig = { limits: Limits; notify: SinkConfig[]; watch: WatchConfig; boards: Record<string, BoardConfig> };
 
 /** Fills in every id from its key, and each board's columns and WIP limit from its workflow. */
 function resolveConfig(input: z.infer<typeof kanbanConfig>): KanbanConfig {
@@ -189,6 +229,8 @@ function resolveConfig(input: z.infer<typeof kanbanConfig>): KanbanConfig {
 
     return {
         limits: input.limits,
+        notify: input.notify.map((sink, index) => ({ ...sink, name: sink.name ?? `${sink.type}-${index + 1}` })),
+        watch: input.watch,
         boards: withIds(input.boards, ({ columns: own, wipLimit, ...board }) => {
             const shared = board.workflow === undefined ? undefined : input.workflows[board.workflow];
             const limit = wipLimit ?? shared?.wipLimit;

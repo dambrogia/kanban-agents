@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tick } from '#src/tick';
-import { hooks, product, type Product } from './support/product.js';
+import { notified, product, type Product } from './support/product.js';
 
 const run = (p: Product) => tick(p.config, { wait: true });
 const types = (p: Product, id = 'DEV-1') => p.cli('ticket', 'view', id).log.map(({ type }: { type: string }) => type);
@@ -87,7 +87,7 @@ describe('ticket files in the worktree', () => {
             .toMatchObject({ comment: expect.stringContaining('ticket.md') });
         // a conflict on the files doesn't fail the run
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
-        expect(hooks(p).some((line) => line.startsWith('notify info DEV-1: ticket.md changed during the run'))).toBe(true);
+        expect((await notified(p)).some((line) => line.startsWith('info DEV-1: ticket.md changed during the run'))).toBe(true);
     });
 
     it('keep both versions of an attachment, and the owner\'s when the agent deleted it', async () => {

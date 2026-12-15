@@ -109,6 +109,10 @@ describe('the client', () => {
         expect((await human.admin.tokens()).map((found) => found.name)).toContain('dispatch-ops');
         expect(await human.admin.revokeToken(token.id)).toEqual({ revoked: true });
         expect(await human.admin.archive({ boards: ['DEV'], days: 30 })).toEqual([]);
+
+        expect(await dispatcher.dispatch.event({ level: 'error', message: 'a run failed', ticket: 'DEV-1' })).toEqual({ added: true });
+        expect(await dispatcher.dispatch.event({ level: 'error', message: 'a run failed', ticket: 'DEV-1' })).toEqual({ added: false });
+        expect(await human.admin.outbox(5)).toEqual([expect.objectContaining({ level: 'error', message: 'a run failed', ticket: 'DEV-1', delivered: [], doneAt: null })]);
     });
 
     it('throws an ApiError with the status, the exit code and the kind of error', async () => {

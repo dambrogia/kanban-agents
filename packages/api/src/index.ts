@@ -173,10 +173,27 @@ export const TokenSchema = z.object({
     createdAt: date,
     expiresAt: date.nullable(),
     revokedAt: date.nullable(),
+    lastSeenAt: date.nullable(),
 }).openapi('Token');
 
 /** Only returned when a token is created. */
 export const NewTokenSchema = TokenSchema.extend({ token: z.string() }).openapi('NewToken');
+
+export const OutboxEntrySchema = z.object({
+    id: z.int(),
+    key: z.string(),
+    level: z.enum(['info', 'action', 'warn', 'error', 'critical']),
+    message: z.string(),
+    ticket: z.string().optional(),
+    createdAt: date,
+    /** The sinks it reached. */
+    delivered: z.array(z.string()),
+    attempts: z.int(),
+    nextAttemptAt: date,
+    lastError: z.string().nullable(),
+    doneAt: date.nullable(),
+}).openapi('OutboxEntry');
+export type OutboxEntryInfo = z.infer<typeof OutboxEntrySchema>;
 
 export const ConfigVersionSchema = z.object({
     version: z.int(),

@@ -100,6 +100,11 @@ export class Kanban {
         return (await this.call(() => this.client.dispatch.agentToken({ ticket: id, run, name: agent, minutes }))).token;
     }
 
+    /** Tells people about something, through the server's notification sinks. */
+    async event(body: { level: 'info' | 'action' | 'warn' | 'error' | 'critical'; message: string; ticket?: string }): Promise<void> {
+        await this.call(() => this.client.dispatch.event(body));
+    }
+
     create(board: string, ticket: { title: string; priority: number; status: string; content: string; tags?: Record<string, string> }): Promise<TicketSummary> {
         return this.call(() => this.client.createTicket({ board, ...ticket }));
     }

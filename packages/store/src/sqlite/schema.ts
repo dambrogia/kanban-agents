@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { blob, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { Activity, LogEntry, PendingMove, Role, TokenScope } from '@kanban-agents/core';
+import type { Activity, Level, LogEntry, PendingMove, Role, TokenScope } from '@kanban-agents/core';
 
 /**
  * One row per ticket. Tags and blockers have their own tables. Times are ISO strings, which sort as they should.
@@ -94,6 +94,7 @@ export const tokens = sqliteTable('tokens', {
     createdAt: text('created_at').notNull(),
     expiresAt: text('expires_at'),
     revokedAt: text('revoked_at'),
+    lastSeenAt: text('last_seen_at'),
 });
 
 /** Every board config that was applied. The highest version is the current one. */
@@ -103,3 +104,18 @@ export const configVersions = sqliteTable('config_versions', {
     appliedBy: text('applied_by').notNull(),
     appliedAt: text('applied_at').notNull(),
 });
+
+/** Notifications waiting to reach their sinks, and the ones that did, until they are pruned. */
+export const outbox = sqliteTable('outbox', {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    key: text('key').notNull(),
+    level: text('level').$type<Level>().notNull(),
+    message: text('message').notNull(),
+    ticket: text('ticket'),
+    createdAt: text('created_at').notNull(),
+    delivered: text('delivered', { mode: 'json' }).$type<string[]>().notNull(),
+    attempts: integer('attempts').notNull(),
+    nextAttemptAt: text('next_attempt_at').notNull(),
+    lastError: text('last_error'),
+    doneAt: text('done_at'),
+}, (table) => [index('outbox_key').on(table.key, table.createdAt), index('outbox_due').on(table.doneAt, table.nextAttemptAt)]);
