@@ -6,7 +6,7 @@ The product decides the workflow: the boards, statuses and edges, a prompt per s
 
 ## Setup
 
-The dispatcher's config and the scripts its hooks run live in a folder of their own, outside the product repo, such as `~/.config/kanban-dispatch/web-app/`. The dispatcher merges agents' work into the repo, so anything in it can be rewritten by a run: the next tick would then run the changed hooks as the dispatcher's user, or an agent could weaken the `after` check that decides whether its own work is merged. The dispatcher refuses to start with its config inside `repo` or a worktree, or with a hook whose script is there. Prompts may stay in the repo: they only steer agents. A project that doesn't want agents to change their own prompts points `promptsDir` outside the repo too.
+Keep the dispatcher's config and the scripts its hooks run in a folder of their own, outside the product repo, such as `~/.config/kanban-dispatch/web-app/`. The dispatcher merges agents' work into the repo, so anything in it can be rewritten by a run: the next tick would then run the changed hooks as the dispatcher's user, or an agent could weaken the `after` check that decides whether its own work is merged. Nothing enforces this: it is how you set it up. Prompts may stay in the repo: they only steer agents. A project that doesn't want agents to change their own prompts points `promptsDir` outside the repo too.
 
 In that folder, with Node 22.12 or later:
 
@@ -62,7 +62,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 | Field | Default | |
 |---|---|---|
 | `url` | `KANBAN_URL`, then `url` in `~/.config/kanban/client.json` | The kanban server. The token never goes in this file |
-| `repo` | | The main checkout. It has to stay on `baseBranch`. This file can't be inside it |
+| `repo` | `.` | The main checkout, relative to this file. It has to stay on `baseBranch` |
 | `baseBranch` | `main` | Runs start from it and merge back into it. It can be a branch of the agents' own, such as `agents`: their work then merges there, and the owner merges it into `main`, `master` or `trunk` by hand. With `remote`, only this branch is pushed |
 | `remote` | none | Shares the base branch with other dispatchers, such as one per user, each with its own clone. Runs start from the remote's base branch, and every merge is pushed. Without it, merges stay in `repo` |
 | `stateDir` | `.kanban-dispatch` | Run records, logs and worktrees |
@@ -166,11 +166,11 @@ The `notify` hook is only a fallback, for when the server can't pass anything on
 
 ## Hooks
 
-Shell commands. A hook that runs a script names it by an absolute path outside the repo, such as `~/.config/kanban-dispatch/web-app/check-run`: a relative path would run from the worktree or the checkout, which agents change. A command found on `PATH`, such as `pnpm install`, is fine. Only the first word is checked, so `sh bin/check-run` isn't caught: don't. They run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. Never with the dispatcher's token, because they can run code the agent wrote, such as tests:
+Shell commands. `setup`, `after` and `afterMerge` run from the worktree or the checkout, so whatever they run from the repo, a script or `pnpm test`, is code agents can change. That is why they run as the agent (see [runAs](#runas)). An `after` check you rely on to decide what gets merged is only as trustworthy as the files it reads: keep its script outside the repo, such as `~/.config/kanban-dispatch/web-app/check-run`. They run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. Never with the dispatcher's token, because they can run code the agent wrote, such as tests:
 
 - `setup` and `after` run like the agent: with its environment (see above) and token in `KANBAN_TOKEN`, as the `runAs` user if there is one, and stopped after `hookTimeoutMinutes`.
-- `afterMerge` runs in the main checkout as the dispatcher's user, with the agent's environment and an empty `KANBAN_TOKEN`: the run is over and its token revoked. `kanban` then exits with code 4, and doesn't fall back to `~/.config/kanban/client.json`.
-- `notify` runs the owner's command with the dispatcher's environment, but an empty `KANBAN_TOKEN`. Only when the server can't pass a notification on: see [Notifications](#notifications).
+- `afterMerge` runs in the main checkout on the code just merged, so like the agent too: with its environment, as the `runAs` user if there is one, but with an empty `KANBAN_TOKEN`: the run is over and its token revoked. It has no time limit. `kanban` then exits with code 4, and doesn't fall back to `~/.config/kanban/client.json`.
+- `notify` runs the owner's command from the config's folder, as the dispatcher's user, with its environment, but an empty `KANBAN_TOKEN`. Only when the server can't pass a notification on: see [Notifications](#notifications).
 
 | Hook | Runs | Used for |
 |---|---|---|
@@ -181,7 +181,7 @@ Shell commands. A hook that runs a script names it by an absolute path outside t
 
 ## runAs
 
-With `"runAs": "agent-dev"`, the agent, and the `setup` and `after` hooks, run as that Unix user, through `sudo -n -H -u agent-dev --preserve-env=<the run's variables> -- <command>`. They can't read the dispatcher's files, its `~/.config/kanban/client.json` included. Only the agent's environment goes along, its token among it, through the environment and never on the command line, where other users could read it.
+With `"runAs": "agent-dev"`, the agent, and the `setup`, `after` and `afterMerge` hooks, run as that Unix user, through `sudo -n -H -u agent-dev --preserve-env=<the run's variables> -- <command>`. They can't read the dispatcher's files, its `~/.config/kanban/client.json` included. Only the agent's environment goes along, its token among it, through the environment and never on the command line, where other users could read it.
 
 **Its limit:** the dispatcher's own folder, with `kanban-dispatch.json` and the hooks' scripts, has to be one only the dispatcher's user can write. Otherwise the agent's user could change what the dispatcher runs.
 
@@ -194,7 +194,9 @@ The dispatcher's user needs:
   dispatch-dev ALL=(agent-dev) NOPASSWD: /usr/local/bin/claude, /bin/sh
   ```
 
-- **Worktrees the agent can write:** `stateDir` on a group that both users share, with the setgid bit, and a umask that keeps files group-writable, so both can change what the other created.
+- **Worktrees and a checkout the agent can write:** `stateDir` and `repo` on a group that both users share, with the setgid bit, and a umask that keeps files group-writable, so both can change what the other created. `afterMerge` runs in the checkout as the agent's user.
+
+Without `runAs`, the agent runs as the dispatcher's user and can read everything the dispatcher can, its token included: fine for one person's machine, but the hooks' checks are then only against mistakes.
 
 ## Merge conflicts
 

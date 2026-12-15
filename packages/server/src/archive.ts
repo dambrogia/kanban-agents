@@ -403,7 +403,7 @@ function parse<T extends z.ZodType>(path: string, input: Uint8Array | string, sc
  * A stream that a writer fills, which waits while the reader is behind, so a large export never sits in memory.
  * If the reader goes away, the next write throws, which ends the writer.
  */
-function pushStream(produce: (write: (chunk: Uint8Array) => Promise<void>) => Promise<void>): ReadableStream<Uint8Array> {
+export function pushStream(produce: (write: (chunk: Uint8Array) => Promise<void>) => Promise<void>): ReadableStream<Uint8Array> {
     let wake: (() => void) | undefined;
     let cancelled = false;
 

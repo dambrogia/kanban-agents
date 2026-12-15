@@ -106,7 +106,7 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
     prompt('todo', 'ready', 'DO: write work.txt done', 'DO: move in-progress');
 
     const log = (name: string) => `echo "${name} $KANBAN_TICKET $KANBAN_STATUS \${KANBAN_RUN_EXIT:-}" >> ${hookLog}`;
-    // the dispatcher's own folder, outside the repo, as it has to be
+    // the dispatcher's own folder, outside the repo, as the README suggests
     const dispatchDir = join(dir, 'dispatch');
     fs.mkdirSync(dispatchDir);
     fs.writeFileSync(join(dispatchDir, 'kanban-dispatch.json'), JSON.stringify({

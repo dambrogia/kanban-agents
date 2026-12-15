@@ -78,7 +78,7 @@ describe("the agent's and the hooks' environment", () => {
         expect(abort.reason).toMatch(/the setup hook failed/);
     });
 
-    it('runs the setup and after hooks through the same sudo as the agent, with runAs', async () => {
+    it('runs the setup, after and afterMerge hooks through the same sudo as the agent, with runAs', async () => {
         const p = await product({ runAs: 'agent-dev' });
         const bin = join(p.config.stateDir, 'fake-bin');
         fs.mkdirSync(bin, { recursive: true });
@@ -89,10 +89,11 @@ describe("the agent's and the hooks' environment", () => {
         await run(p);
 
         const lines = fs.readFileSync(process.env.SUDO_LOG, 'utf8').trim().split('\n');
-        expect(lines).toHaveLength(3);
+        expect(lines).toHaveLength(4);
         expect(lines[0]).toMatch(/^-n -H -u agent-dev --preserve-env=\S+ -- \/bin\/sh -c echo "setup /);
         expect(lines[1]).toMatch(/fake-claude\.mjs/);
         expect(lines[2]).toMatch(/^-n -H -u agent-dev --preserve-env=\S+ -- \/bin\/sh -c echo "after /);
+        expect(lines[3]).toMatch(/^-n -H -u agent-dev --preserve-env=\S+ -- \/bin\/sh -c echo "afterMerge /);
         expect(lines.join('\n')).not.toContain(p.dispatcher);
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
     });

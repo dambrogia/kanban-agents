@@ -1,6 +1,8 @@
 import * as fs from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '#src/config';
+import { notify } from '#src/hooks';
 import { tick } from '#src/tick';
 import { product } from './support/product.js';
 
@@ -47,5 +49,21 @@ describe('runAs', () => {
         expect(line).not.toContain(p.dispatcher);
         expect(env.argv.join(' ')).not.toContain('kanban_');
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
+    });
+
+    it('runs the notify hook as the dispatcher, from the config\'s folder', async () => {
+        const p = await product({ runAs: 'agent-dev' });
+        const bin = join(p.config.stateDir, 'fake-bin');
+        const where = join(p.config.stateDir, 'notify-cwd');
+        fs.mkdirSync(bin, { recursive: true });
+        fs.writeFileSync(join(bin, 'sudo'), FAKE_SUDO, { mode: 0o755 });
+        process.env.PATH = `${bin}:${process.env.PATH}`;
+        process.env.SUDO_LOG = join(p.config.stateDir, 'sudo.log');
+        p.hook('notify', `pwd > ${where}`);
+
+        await notify(loadConfig(p.config.file), 'warn', 'a test', { fallback: true });
+
+        expect(fs.existsSync(process.env.SUDO_LOG)).toBe(false);
+        expect(fs.realpathSync(fs.readFileSync(where, 'utf8').trim())).toBe(fs.realpathSync(dirname(p.config.file)));
     });
 });

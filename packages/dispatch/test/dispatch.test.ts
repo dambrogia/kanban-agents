@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { classify } from '#src/agent';
 import { loadConfig } from '#src/config';
@@ -333,8 +333,9 @@ describe('merge conflicts', () => {
         p.prompt('todo', 'ready', 'DO: write shared.txt from the run', 'DO: move in-progress');
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '2', '--status', 'ready');
         // someone changes the same file on main while the run is going: the setup hook stands in for that
-        fs.writeFileSync(join(p.repo, 'change.sh'), 'echo "from main" > shared.txt && git add shared.txt && git commit -qm main');
-        p.hook('setup', `(cd ${p.repo} && sh change.sh)`);
+        const change = join(dirname(p.config.file), 'change.sh');
+        fs.writeFileSync(change, `cd ${p.repo} && echo "from main" > shared.txt && git add shared.txt && git commit -qm main`);
+        p.hook('setup', `sh ${change}`);
 
         await run(p);
 
