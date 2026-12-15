@@ -7,7 +7,7 @@ import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, s
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import {
-    ConflictError, NotFoundError,
+    ConflictError, InvalidError, NotFoundError,
     type Activity, type ActivityOptions, type AttachmentInfo, type ConfigStore, type ConfigVersion, type LeaseStore, type LogEntry,
     type LogRecord, type Notification, type OutboxEntry, type OutboxStore, type SearchHit, type SearchOptions, type SearchQuery,
     type SearchResult, type Storage, type Ticket, type TicketFilter, type TicketMeta, type TokenRecord, type TokenStore, type Tx,
@@ -27,31 +27,41 @@ const MIGRATE_LOCK = 0x6b616e63;
 /** How long a transaction waits for another process to finish its write, as on sqlite. */
 const LOCK_TIMEOUT = '15s';
 /**
- * Text attachments are searched up to this many characters per ticket. postgres can't keep a search vector over
- * 1 MB, and each word takes several bytes in it.
+ * A ticket's words are searched up to this many characters: the title, then the markdown and tag values, then
+ * text attachments. postgres can't keep a search vector over 1 MB, and each word takes several bytes in it.
  */
-const MAX_ATTACHMENT_SEARCH = 300_000;
+const MAX_SEARCH_CHARS = 300_000;
+/** postgres's codes for text it can't store, such as a NUL character. */
+const UNSTORABLE_TEXT = new Set(['22021', '22P05']);
 
 type Db = Parameters<Parameters<PostgresJsDatabase<typeof schema>['transaction']>[0]>[0];
 
 /**
  * Tickets in a postgres database. A writing transaction first takes one advisory lock, which it holds until its
  * commit, so writers run one at a time as on sqlite, across every process. A read-only one runs at REPEATABLE READ,
- * so it sees one state throughout, without keeping writers out. Migrations run on the first transaction.
+ * so it sees one state throughout, without keeping writers out. Migrations run on the first transaction, and
+ * again on the next one if they failed, such as while the database couldn't be reached.
  */
 export class PostgresStorage implements Storage {
     private readonly client: postgres.Sql;
     private readonly db: PostgresJsDatabase<typeof schema>;
-    private readonly ready: Promise<void>;
+    private ready: Promise<void> | undefined;
     /** Set inside a transaction's work, to catch one that starts another, which could wait on itself forever. */
     private readonly inside = new AsyncLocalStorage<true>();
 
     constructor(url: string) {
         this.client = postgres(url, { max: 10, onnotice: () => {} });
         this.db = drizzle(this.client, { schema });
-        this.ready = migrate(this.client);
-        // reported by the first transaction, not as an unhandled rejection
-        this.ready.catch(() => {});
+    }
+
+    /** Applies the migrations once. A failure is reported to this transaction, and the next one tries again. */
+    private open(): Promise<void> {
+        this.ready ??= migrate(this.client).catch((error: unknown) => {
+            this.ready = undefined;
+            throw error;
+        });
+
+        return this.ready;
     }
 
     async transaction<T>(work: (tx: Tx) => Promise<T>, { readonly = false }: { readonly?: boolean } = {}): Promise<T> {
@@ -59,20 +69,31 @@ export class PostgresStorage implements Storage {
             throw new Error('A transaction cannot start another one. Use the tx it was given');
         }
 
-        await this.ready;
+        await this.open();
 
-        return this.db.transaction(async (tx) => {
-            if (! readonly) {
-                await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`));
-                await tx.execute(sql`SELECT pg_advisory_xact_lock(${WRITE_LOCK})`);
+        try {
+            return await this.db.transaction(async (tx) => {
+                if (! readonly) {
+                    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`));
+                    await tx.execute(sql`SELECT pg_advisory_xact_lock(${WRITE_LOCK})`);
+                }
+
+                return this.inside.run(true, () => work(new PostgresTx(tx)));
+            }, readonly ? { isolationLevel: 'repeatable read', accessMode: 'read only' } : { isolationLevel: 'read committed' });
+        } catch (error) {
+            // such as a NUL in a ticket ID that is only looked up: the caller's mistake, as on sqlite
+            const code = (error as { code?: unknown; cause?: { code?: unknown } }).code ?? (error as { cause?: { code?: unknown } }).cause?.code;
+
+            if (typeof code === 'string' && UNSTORABLE_TEXT.has(code)) {
+                throw new InvalidError('The request contains text that can\'t be stored, such as a NUL character');
             }
 
-            return this.inside.run(true, () => work(new PostgresTx(tx)));
-        }, readonly ? { isolationLevel: 'repeatable read', accessMode: 'read only' } : { isolationLevel: 'read committed' });
+            throw error;
+        }
     }
 
     async close(): Promise<void> {
-        await this.ready.catch(() => {});
+        await this.ready?.catch(() => {});
         await this.client.end();
     }
 }
@@ -267,15 +288,21 @@ class PostgresTx implements Tx {
 
     /**
      * Rewrites the ticket's search vector: title (A), content and tag values (B), text attachments (C). Only their
-     * words go in, letters and digits as sqlite's tokenizer takes them, so both stores find the same tickets.
+     * words go in, letters and digits as sqlite's tokenizer takes them, lowercased and without accents, so both
+     * stores find the same tickets. Up to MAX_SEARCH_CHARS of words in all, in that order.
      */
     private async index(ticket: Pick<Ticket, 'id' | 'title' | 'content' | 'tags'>): Promise<void> {
-        const texts = (await this.attachmentTexts(ticket.id)).join('\n\n').slice(0, MAX_ATTACHMENT_SEARCH);
-        const vector = (text: string, weight: string) => sql`setweight(to_tsvector('simple', ${searchWords(text)}), ${sql.raw(`'${weight}'`)})`;
+        let budget = MAX_SEARCH_CHARS;
+        const vector = (text: string, weight: string) => {
+            const words = searchWords(text).slice(0, Math.max(budget, 0));
+            budget -= words.length;
+            return sql`setweight(to_tsvector('simple', ${words}), ${sql.raw(`'${weight}'`)})`;
+        };
+        const title = vector(ticket.title, 'A');
+        const body = vector(`${ticket.content}\n${tagText(ticket.tags)}`, 'B');
+        const attached = vector((await this.attachmentTexts(ticket.id)).join('\n\n'), 'C');
 
-        await this.db.update(tickets)
-            .set({ search: sql`${vector(ticket.title, 'A')} || ${vector(`${ticket.content}\n${tagText(ticket.tags)}`, 'B')} || ${vector(texts, 'C')}` })
-            .where(eq(tickets.id, ticket.id));
+        await this.db.update(tickets).set({ search: sql`${title} || ${body} || ${attached}` }).where(eq(tickets.id, ticket.id));
     }
 
     private async attachmentTexts(ticket: string): Promise<string[]> {

@@ -58,10 +58,10 @@ export function likePrefix(prefix: string): string {
 }
 
 /**
- * The words of a text as the search index takes them: runs of letters and digits, without accents, separated by
- * spaces. sqlite's unicode61 tokenizer with remove_diacritics does the same, so postgres, which gets only these
- * words, finds the same tickets.
+ * The words of a text as the search index takes them: runs of letters and digits, lowercased and without accents,
+ * separated by spaces. sqlite's unicode61 tokenizer with remove_diacritics does the same, so postgres, which gets
+ * only these words, finds the same tickets whatever its locale.
  */
 export function searchWords(text: string): string {
-    return text.normalize('NFD').replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+    return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
 }

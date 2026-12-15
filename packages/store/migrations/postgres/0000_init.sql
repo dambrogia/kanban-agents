@@ -37,7 +37,7 @@ CREATE TABLE "leases" (
 );
 --> statement-breakpoint
 CREATE TABLE "outbox" (
-	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "outbox_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"id" bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "outbox_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"key" text COLLATE "C" NOT NULL,
 	"level" text COLLATE "C" NOT NULL,
 	"message" text COLLATE "C" NOT NULL,
@@ -53,7 +53,7 @@ CREATE TABLE "outbox" (
 );
 --> statement-breakpoint
 CREATE TABLE "ticket_log" (
-	"seq" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "ticket_log_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"seq" bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "ticket_log_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"ticket" text COLLATE "C" NOT NULL,
 	"board" text COLLATE "C" NOT NULL,
 	"at" text COLLATE "C" NOT NULL,

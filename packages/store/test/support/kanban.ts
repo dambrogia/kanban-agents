@@ -30,7 +30,7 @@ export async function tempDatabase(dir: string): Promise<string> {
         return join(dir, 'kanban', 'kanban.db');
     }
 
-    const database = await createTestDatabase(inject('postgresUrl'));
+    const database = await createTestDatabase(inject('postgres'));
     onTestFinished(() => database.drop());
     return database.url;
 }

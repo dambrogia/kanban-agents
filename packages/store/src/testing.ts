@@ -6,22 +6,22 @@ import { join } from 'node:path';
 import postgres from 'postgres';
 import { PostgresStorage } from './postgres/storage.js';
 
-/** A postgres for tests: its admin URL, and stop. */
-export type TestPostgres = { url: string; stop(): Promise<void> };
-
-const TEMPLATE = 'kanban_test_template';
+/** A postgres for tests: its admin URL, the migrated template database of this run, and stop. */
+export type TestPostgres = { url: string; template: string; stop(): Promise<void> };
 
 /**
  * The postgres at KANBAN_TEST_POSTGRES_URL, whose user may create databases, or else one started for the tests
  * from the embedded-postgres package, in a temporary folder that stop removes. Either way, a template database
- * with the migrations applied is made, so each test's database is a quick copy.
+ * with the migrations applied is made, so each test's database is a quick copy. The template has a name of its
+ * own, so test runs that share one postgres don't remove each other's.
  */
 export async function startTestPostgres(): Promise<TestPostgres> {
     const given = process.env.KANBAN_TEST_POSTGRES_URL;
-    let server: TestPostgres;
+    const template = `kanban_test_template_${randomBytes(6).toString('hex')}`;
+    let server: { url: string; stop(): Promise<void> };
 
     if (given !== undefined && given !== '') {
-        server = { url: given, stop: async () => {} };
+        server = { url: given, stop: () => admin(given, (sql) => sql.unsafe(`DROP DATABASE IF EXISTS ${template} WITH (FORCE)`)) };
     } else {
         // a dev dependency, only loaded here
         const { default: EmbeddedPostgres } = await import('embedded-postgres');
@@ -52,23 +52,20 @@ export async function startTestPostgres(): Promise<TestPostgres> {
         };
     }
 
-    await admin(server.url, async (sql) => {
-        await sql.unsafe(`DROP DATABASE IF EXISTS ${TEMPLATE}`);
-        await sql.unsafe(`CREATE DATABASE ${TEMPLATE}`);
-    });
+    await admin(server.url, (sql) => sql.unsafe(`CREATE DATABASE ${template}`));
     // applies the migrations
-    const storage = new PostgresStorage(withDatabase(server.url, TEMPLATE));
+    const storage = new PostgresStorage(withDatabase(server.url, template));
     await storage.transaction(async () => {}, { readonly: true });
     await storage.close();
 
-    return server;
+    return { ...server, template };
 }
 
-/** A new, migrated database on the test postgres at url, which drop removes. */
-export async function createTestDatabase(url: string): Promise<{ url: string; drop(): Promise<void> }> {
+/** A new, migrated database on the test postgres, copied from its template, which drop removes. */
+export async function createTestDatabase({ url, template }: Pick<TestPostgres, 'url' | 'template'>): Promise<{ url: string; drop(): Promise<void> }> {
     const name = `kanban_test_${randomBytes(6).toString('hex')}`;
 
-    await admin(url, (sql) => sql.unsafe(`CREATE DATABASE ${name} TEMPLATE ${TEMPLATE}`));
+    await admin(url, (sql) => sql.unsafe(`CREATE DATABASE ${name} TEMPLATE ${template}`));
 
     return {
         url: withDatabase(url, name),

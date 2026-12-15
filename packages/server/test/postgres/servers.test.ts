@@ -9,7 +9,7 @@ const ALL_LEVELS = ['info', 'action', 'warn', 'error', 'critical'];
 
 /** A new database on the test postgres, dropped after the test. */
 async function database(): Promise<string> {
-    const created = await createTestDatabase(inject('postgresUrl'));
+    const created = await createTestDatabase(inject('postgres'));
     onTestFinished(() => created.drop());
     return created.url;
 }

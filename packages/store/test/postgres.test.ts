@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import { describe, expect, inject, it, onTestFinished } from 'vitest';
 import postgres from 'postgres';
-import { parseSearch, type Ticket } from '@kanban-agents/core';
+import { InvalidError, parseSearch, type Ticket } from '@kanban-agents/core';
 import { PostgresStorage } from '#src/postgres/storage';
 import { backend, tempStorage } from './support/kanban.js';
 
@@ -83,14 +83,14 @@ describe.runIf(backend === 'postgres')('postgres', () => {
     });
 
     it('applies each migration once when several processes open a new database at once', async () => {
-        const admin = postgres(inject('postgresUrl'), { max: 1, onnotice: () => {} });
+        const admin = postgres(inject('postgres').url, { max: 1, onnotice: () => {} });
         const name = `kanban_test_${randomBytes(6).toString('hex')}`;
         await admin.unsafe(`CREATE DATABASE ${name}`);
         onTestFinished(async () => {
             await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
             await admin.end();
         });
-        const url = new URL(inject('postgresUrl'));
+        const url = new URL(inject('postgres').url);
         url.pathname = `/${name}`;
 
         const storages = Array.from({ length: 4 }, () => open(url.toString()));
@@ -118,5 +118,101 @@ describe.runIf(backend === 'postgres')('postgres', () => {
         expect(await ids('opening')).toEqual(['DEV-1']);
         // past the cap
         expect(await ids('closing')).toEqual([]);
+    });
+
+    it('tries the migrations again after a first transaction failed, such as while the database was missing', async () => {
+        const name = `kanban_test_${randomBytes(6).toString('hex')}`;
+        const url = new URL(inject('postgres').url);
+        url.pathname = `/${name}`;
+        const storage = open(url.toString());
+
+        await expect(storage.transaction((tx) => tx.nextNumber('DEV'))).rejects.toThrow(/does not exist/);
+
+        const admin = postgres(inject('postgres').url, { max: 1, onnotice: () => {} });
+        await admin.unsafe(`CREATE DATABASE ${name}`);
+        onTestFinished(async () => {
+            await storage.close();
+            await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+            await admin.end();
+        });
+
+        expect(await storage.transaction((tx) => tx.nextNumber('DEV'))).toBe(1);
+    });
+
+    it('ignores case in any script on a database whose locale only knows ASCII', async () => {
+        const name = `kanban_test_${randomBytes(6).toString('hex')}`;
+        const admin = postgres(inject('postgres').url, { max: 1, onnotice: () => {} });
+        await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE template0 LOCALE_PROVIDER libc LOCALE 'C'`);
+        const url = new URL(inject('postgres').url);
+        url.pathname = `/${name}`;
+        const storage = new PostgresStorage(url.toString());
+        onTestFinished(async () => {
+            await storage.close();
+            await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+            await admin.end();
+        });
+
+        await storage.transaction(async (tx) => {
+            await tx.insert(ticket('DEV-1', { title: 'Привет мир' }), []);
+            await tx.insert(ticket('DEV-2', { title: 'ǅemal' }), []);
+        });
+        const ids = async (query: string) => (await storage.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id);
+
+        expect(await ids('привет')).toEqual(['DEV-1']);
+        expect(await ids('ПРИВЕТ')).toEqual(['DEV-1']);
+        expect(await ids('ǆemal')).toEqual(['DEV-2']);
+        expect(await ids('ǄEMAL')).toEqual(['DEV-2']);
+    });
+
+    it('refuses an ID or a name with a NUL that is only looked up, as the caller\'s mistake', async () => {
+        const { storage } = await tempStorage();
+        await storage.transaction((tx) => tx.insert(ticket('DEV-1'), []));
+
+        await expect(storage.transaction((tx) => tx.ticket('DEV\0-1'))).rejects.toThrow(InvalidError);
+        await expect(storage.transaction((tx) => tx.attachment('DEV-1', 'a\0b'))).rejects.toThrow(InvalidError);
+        await expect(storage.transaction((tx) => tx.deleteAttachment('DEV-1', 'a\0b'))).rejects.toThrow(InvalidError);
+        // and the store still works
+        expect((await storage.transaction((tx) => tx.ticket('DEV-1')))?.id).toBe('DEV-1');
+    });
+
+    it('stops searching a ticket\'s words at 300 000 characters: title, then markdown and tags, then attachments', async () => {
+        const { storage } = await tempStorage();
+        const content = `opening ${'filler '.repeat(30_000)}middle ${'filler '.repeat(20_000)}closing`;
+
+        await storage.transaction(async (tx) => {
+            await tx.insert(ticket('DEV-1', { title: 'headline', content, tags: { area: 'tagword' } }), []);
+            await tx.putAttachment('DEV-1', 'notes.md', new TextEncoder().encode('attachedword'), AT);
+        });
+        const ids = async (query: string) => (await storage.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id);
+
+        expect(await ids('headline')).toEqual(['DEV-1']);
+        expect(await ids('opening')).toEqual(['DEV-1']);
+        // about 210 000 characters of words before it, and 350 000 before the last word
+        expect(await ids('middle')).toEqual(['DEV-1']);
+        expect(await ids('closing')).toEqual([]);
+        expect(await ids('tagword')).toEqual([]);
+        expect(await ids('attachedword')).toEqual([]);
+    });
+});
+
+describe('documented differences between the stores', () => {
+    it('finds a phrase far into a long markdown on sqlite only: postgres keeps word positions up to 16 383', async () => {
+        const { storage } = await tempStorage();
+        const content = `${'x '.repeat(20_000)}needle haystack`;
+        await storage.transaction((tx) => tx.insert(ticket('DEV-1', { content }), []));
+        const ids = async (query: string) => (await storage.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id);
+
+        expect(await ids('needle')).toEqual(['DEV-1']);
+        expect(await ids('haystack')).toEqual(['DEV-1']);
+        expect(await ids('"needle haystack"')).toEqual(backend === 'sqlite' ? ['DEV-1'] : []);
+    });
+
+    it('matches a phrase across the end of the title and the start of the markdown on postgres only', async () => {
+        const { storage } = await tempStorage();
+        await storage.transaction((tx) => tx.insert(ticket('DEV-1', { title: 'alpha omega', content: 'beta gamma' }), []));
+        const ids = async (query: string) => (await storage.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id);
+
+        expect(await ids('"alpha omega"')).toEqual(['DEV-1']);
+        expect(await ids('"omega beta"')).toEqual(backend === 'postgres' ? ['DEV-1'] : []);
     });
 });

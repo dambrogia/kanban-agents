@@ -36,10 +36,15 @@ The store applies them itself, each once, so processes that open a new database 
 
 ## Search
 
-Titles, markdown, tag values and text attachments, weighted in that order: title highest, then markdown and tags, then attachments. Both stores take the same words: runs of letters and digits, ignoring case and accents, without stemming, so `test` doesn't find `tests`. They find the same tickets, but may rank them differently.
+Titles, markdown, tag values and text attachments, weighted in that order: title highest, then markdown and tags, then attachments. Both stores take the same words: runs of letters and digits, ignoring case and accents, without stemming, so `test` doesn't find `tests`. A search word may have at most 200 characters. The stores find the same tickets, but may rank them differently.
 
 - **sqlite:** a contentless FTS5 table, ranked with `bm25`.
-- **postgres:** a weighted `tsvector` column with a GIN index, ranked with `ts_rank`. A ticket's text attachments are searched up to their first 300 000 characters, as postgres can't keep a search vector over 1 MB.
+- **postgres:** a weighted `tsvector` column with a GIN index, ranked with `ts_rank`. The store lowercases and strips accents itself, so the database's locale doesn't matter, and no extension is needed.
+
+postgres differs from sqlite on very long tickets, because a search vector can't hold more than 1 MB or count positions past 16 383:
+- a ticket's words are indexed up to 300 000 characters in all: the title, then the markdown and tags, then attachments;
+- a `"phrase"` is found only within roughly the first 16 000 words, though its words alone are found further on;
+- a phrase can run from the end of one field into the start of the next, such as the title's last word and the markdown's first.
 
 Snippets are made the same way on both, from the ticket's text.
 

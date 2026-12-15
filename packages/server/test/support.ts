@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import { startTestServer, type TestServer } from '../src/testing.js';
 
@@ -50,4 +52,27 @@ export async function server(change: (config: any) => void = () => {}, { env }: 
     onTestFinished(() => started.close());
 
     return { server: started, config, call: caller(started) };
+}
+
+const serverBin = fileURLToPath(new URL('../dist/bin/kanban-server.js', import.meta.url));
+
+/** URLs with a NUL in a ticket ID, an attachment name or a query parameter. */
+export const NUL_PATHS = ['/tickets/DEV-1%00', '/tickets/DEV-1/attachments/a%00b', '/search?q=login%00x', '/boards/development/columns%00'];
+
+/** Runs kanban-server serve, and resolves with its exit code and stderr once it exits. Fails if it is still running after 20 s. */
+export function serveUntilExit(env: NodeJS.ProcessEnv): Promise<{ code: number | null; stderr: string }> {
+    return new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [serverBin, 'serve'], { env: { ...env, KANBAN_LISTEN: '127.0.0.1:0' }, stdio: ['ignore', 'ignore', 'pipe'] });
+        let stderr = '';
+        const timer = setTimeout(() => {
+            child.kill();
+            reject(new Error(`kanban-server didn't exit: ${stderr}`));
+        }, 20_000);
+
+        child.stderr.on('data', (chunk) => { stderr += chunk; });
+        child.once('exit', (code) => {
+            clearTimeout(timer);
+            resolve({ code, stderr });
+        });
+    });
 }

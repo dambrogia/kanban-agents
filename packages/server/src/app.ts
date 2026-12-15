@@ -154,6 +154,15 @@ export function createApp(storage: Storage): { app: App; context: Context } {
     app.openAPIRegistry.registerComponent('securitySchemes', 'token', { type: 'http', scheme: 'bearer' });
     app.doc31('/openapi.json', openApiInfo);
 
+    // a NUL in an ID or a name can't be stored on postgres, so neither store is asked for one
+    app.use('*', async (c, next) => {
+        if (/%00/i.test(c.req.url)) {
+            throw new InvalidError('The URL contains a NUL character');
+        }
+
+        await next();
+    });
+
     // when each dispatcher last called, to the minute, so a dispatcher that stopped is noticed
     const lastSeen = new Map<string, number>();
 

@@ -244,7 +244,8 @@ export class Workers {
             await this.context.storage.transaction((tx) => tx.outbox.attempted(entry.id, {
                 delivered,
                 failed,
-                error: errors.length === 0 ? null : errors.join('; '),
+                // a sink's own words, such as a command's stderr, which may hold a NUL that postgres can't store
+                error: errors.length === 0 ? null : errors.join('; ').replaceAll('\0', ''),
                 nextAttemptAt: new Date(now.getTime() + waitMs).toISOString(),
                 done: ! pending || givenUp,
             }, now.toISOString()));

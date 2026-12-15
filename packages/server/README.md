@@ -88,7 +88,7 @@ The owner gets no notification about their own moves, including one they made on
 
 **The workers** also archive finished tickets once a day, after `watch.archiveDays` without a change, if it is set, and delete agent tokens a week after they were revoked or expired. Each of their steps runs on its own: one that fails is logged, doesn't stop the others, and is tried again on the next pass. Delivery runs first, and again after the steps that add notifications.
 
-**Several servers** on one postgres all serve the API, but only one runs the workers: the one with the workers lease. It renews the lease before each step and gives it up on a clean stop, so another takes over at its next pass. One that stops without giving it up is replaced once the lease runs out, within 5 minutes.
+**Several servers** on one postgres all serve the API, but only one runs the workers: the one with the workers lease. It renews the lease before each step and gives it up on a clean stop, so another takes over at its next pass. One that stops without giving it up is replaced once the lease runs out, within 5 minutes. The lease goes by each server's clock, so keep their clocks in sync, such as with NTP: servers more than 5 minutes apart could both run the workers, though each notification is still claimed by one of them at a time.
 
 `Workers.run(now)` does one pass, for tests and tools. `now` sets the time for delivery and the dispatcher checks. Stale tickets and archiving go by the clock.
 
@@ -114,6 +114,8 @@ Every error is JSON, `{ "error", "message", "code" }`, where `code` is the exit 
 
 - **sqlite:** one file, in WAL mode, for one server. Back it up with `sqlite3 kanban.db ".backup <file>"`, which is safe while the server runs. Copying the file isn't.
 - **postgres:** for several servers, or more writers than sqlite's single writer handles comfortably. The database user needs to create tables in its schema. No extensions are needed. Back it up with `pg_dump`.
+
+`serve` checks the database before it listens: one that can't be reached, or a wrong password, ends the process with exit code 1, so its supervisor can restart it. If the connection is lost later, requests fail until it is back, then work again.
 
 ## Development
 

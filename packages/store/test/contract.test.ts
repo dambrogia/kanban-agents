@@ -474,6 +474,26 @@ describe.each(backends)('%s storage', () => {
             expect(await ids('parsers')).toEqual([]);
         });
 
+        it('ignores case in other scripts too', async () => {
+            const store = await storage();
+            await store.transaction((tx) => tx.insert(ticket('DEV-1', { title: 'Привет мир' }), []));
+            const ids = async (query: string) =>
+                (await store.transaction((tx) => tx.search(parseSearch(query), { limit: 10 }))).hits.map((hit) => hit.id);
+
+            expect(await ids('привет')).toEqual(['DEV-1']);
+            expect(await ids('ПРИВЕТ МИР')).toEqual(['DEV-1']);
+        });
+
+        it('stores a markdown of several MB, and finds its first words', async () => {
+            const store = await storage();
+            const content = `opening ${'filler words '.repeat(400_000)}`;
+            await store.transaction((tx) => tx.insert(ticket('DEV-1', { content }), []));
+
+            expect(content.length).toBeGreaterThan(4_000_000);
+            expect((await store.transaction((tx) => tx.ticket('DEV-1')))?.content).toBe(content);
+            expect((await store.transaction((tx) => tx.search(parseSearch('opening'), { limit: 10 }))).hits.map((hit) => hit.id)).toEqual(['DEV-1']);
+        });
+
         it('can be limited to boards, to unarchived tickets, and to a number of hits', async () => {
             const search = await searchable();
 

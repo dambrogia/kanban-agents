@@ -27,5 +27,15 @@ describe('search query', () => {
         expect(() => parseSearch('login -"..."')).toThrow(InvalidError);
         expect(parseSearch('c++ "v2.1"').terms).toEqual([{ text: 'c++', exclude: false }, { text: 'v2.1', exclude: false }]);
     });
-});
 
+    it('refuses a word over 200 letters or digits, which no store would find', () => {
+        const long = 'a'.repeat(201);
+
+        expect(() => parseSearch(long)).toThrow(InvalidError);
+        expect(() => parseSearch(`login -${long}`)).toThrow(/over 200 characters/);
+        expect(() => parseSearch(`"single ${long} sign"`)).toThrow(InvalidError);
+        expect(parseSearch('a'.repeat(200)).terms).toEqual([{ text: 'a'.repeat(200), exclude: false }]);
+        // words are counted one by one, not the whole phrase
+        expect(parseSearch(`"${'a'.repeat(150)} ${'b'.repeat(150)}"`).terms).toHaveLength(1);
+    });
+});

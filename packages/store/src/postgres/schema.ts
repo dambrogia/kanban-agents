@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, customType, index, integer, json, pgTable, primaryKey } from 'drizzle-orm/pg-core';
+import { bigint, boolean, customType, index, integer, json, pgTable, primaryKey } from 'drizzle-orm/pg-core';
 import type { Activity, Level, LogEntry, PendingMove, Role, TokenScope } from '@kanban-agents/core';
 
 /**
@@ -59,7 +59,7 @@ export const blockers = pgTable('blockers', {
 
 /** Every event of every ticket. Takes, moves and releases also carry the board's activity line. */
 export const ticketLog = pgTable('ticket_log', {
-    seq: integer('seq').primaryKey().generatedAlwaysAsIdentity(),
+    seq: bigint('seq', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
     ticket: text('ticket').notNull().references(() => tickets.id),
     board: text('board').notNull(),
     at: text('at').notNull(),
@@ -109,7 +109,7 @@ export const configVersions = pgTable('config_versions', {
 
 /** Notifications waiting to reach their sinks, and the ones that did, until they are pruned. */
 export const outbox = pgTable('outbox', {
-    id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
     key: text('key').notNull(),
     level: text('level').$type<Level>().notNull(),
     message: text('message').notNull(),
