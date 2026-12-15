@@ -14,8 +14,11 @@ export const CLIENT_USAGE = `Usage:
   kanban-gate <host> reset [code]       asks for a code that unlocks the gate, or uses it
 
 request prints the request's ID, such as CM3, and the owner gets its code, such as CM3-M9SK. Block the ticket on
-the owner ("approve CM3 on stage"); once they approve, they give the code, and run uses it. It runs as the deploy
-user, or as root with --root. Exit code 2 means the host refused; run's is otherwise the script's own.
+the owner ("approve CM3 on stage"); once they approve, they give the code, and run uses it. It runs as the user the
+gate's key logs in as, or as root with --root. Repository scripts are linked in the owner's message; -c and - are for a
+command or two, up to 5 lines.
+
+Exit codes: 125 the host refused, 255 ssh failed, 1 a usage error; run's is otherwise the script's own.
 
 Environment:
   KANBAN_GATE_HOSTS   a JSON file of hosts and their SSH targets, { "stage": "deploy@stage.example.com" }

@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { runClient } from '#src/client';
-import { codeIn, collector, emptyStdin, git, tempDir, testRepo } from './support.js';
+import { codeIn, collector, emptyStdin, fakeSudo, git, tempDir, testRepo } from './support.js';
 
 const BUNDLE = fileURLToPath(new URL('../dist/gate.mjs', import.meta.url));
 
@@ -130,8 +131,11 @@ describe('end to end, through a fake ssh to the bundled gate', () => {
         // like sshd with a forced command: the last argument becomes SSH_ORIGINAL_COMMAND
         fs.writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\nSSH_ORIGINAL_COMMAND="$last" SSH_CLIENT="10.1.2.3 5555 22" KANBAN_GATE_CONFIG=${dir}/config.json KANBAN_GATE_STATE=${dir}/state exec "${process.execPath}" ${BUNDLE} host\n`, { mode: 0o755 });
         fs.writeFileSync(join(dir, 'hosts.json'), JSON.stringify({ stage: 'deploy@stage' }));
+        // the host runs scripts through sudo, found on its PATH
+        const sudo = fakeSudo();
+        fs.renameSync(sudo.sudo, join(dir, 'sudo'));
 
-        const env = { ...process.env, KANBAN_GATE_SSH: ssh, KANBAN_GATE_HOSTS: join(dir, 'hosts.json'), KANBAN_TICKET: '' };
+        const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, KANBAN_GATE_SSH: ssh, KANBAN_GATE_HOSTS: join(dir, 'hosts.json'), KANBAN_TICKET: '' };
         const gate = async (...args: string[]) => {
             try {
                 const { stdout, stderr } = await promisify(execFile)(process.execPath, [BUNDLE, ...args], { env });
@@ -142,7 +146,7 @@ describe('end to end, through a fake ssh to the bundled gate', () => {
             }
         };
 
-        return { gate, sent: () => fs.existsSync(sent) ? fs.readFileSync(sent, 'utf8') : '' };
+        return { gate, sudoCalls: sudo.calls, sent: () => fs.existsSync(sent) ? fs.readFileSync(sent, 'utf8') : '' };
     }
 
     it('requests, runs once with the code, and refuses it again', async () => {
@@ -151,29 +155,31 @@ describe('end to end, through a fake ssh to the bundled gate', () => {
         const requested = await host.gate('stage', 'request', '--ticket', 'OPS-4', '-c', 'echo from the host; exit 4');
         expect(requested.code).toBe(0);
         const id = requested.stdout.trim();
-        expect(host.sent()).toContain(`stage · OPS-4 · as `);
+        // no runAs: as the user the key logs in as, without sudo
+        expect(host.sent()).toContain(`stage · OPS-4 · as ${userInfo().username}`);
         expect(host.sent()).toContain(', from 10.1.2.3');
         const code = codeIn(host.sent());
         expect(code.startsWith(`${id}-`)).toBe(true);
 
         const run = await host.gate('stage', 'run', code);
         expect(run).toMatchObject({ code: 4, stdout: 'from the host\n' });
+        expect(host.sudoCalls()).toEqual([]);
         expect(host.sent()).toContain(`${id} finished with exit code 4`);
 
         const again = await host.gate('stage', 'run', code);
-        expect(again.code).toBe(2);
+        expect(again.code).toBe(125);
         expect(again.stderr).toMatch(/REFUSED: .*a code runs once/);
 
         expect(JSON.parse((await host.gate('stage', 'status', id)).stdout)).toMatchObject({ id, state: 'finished', exitCode: 4 });
     });
 
-    it('refuses a wrong code with exit code 2', async () => {
+    it('refuses a wrong code with exit code 125', async () => {
         const host = fakeHost();
         await host.gate('stage', 'request', '-c', 'echo hi');
 
         const result = await host.gate('stage', 'run', 'ZZZ-0000');
 
-        expect(result.code).toBe(2);
+        expect(result.code).toBe(125);
         expect(result.stderr).toMatch(/REFUSED: that code doesn't match any request/);
     });
 
@@ -185,7 +191,7 @@ describe('end to end, through a fake ssh to the bundled gate', () => {
         const result = await promisify(execFile)(process.execPath, [BUNDLE, 'stage', 'status', 'CM3'], { env: { ...process.env, KANBAN_GATE_SSH: join(dir, 'ssh'), KANBAN_GATE_HOSTS: join(dir, 'hosts.json') } })
             .catch((error: { code: number; stderr: string }) => error);
 
-        expect(result).toMatchObject({ code: 2 });
+        expect(result).toMatchObject({ code: 125 });
         expect((result as { stderr: string }).stderr).toMatch(/REFUSED: can't read/);
     });
 
@@ -193,5 +199,6 @@ describe('end to end, through a fake ssh to the bundled gate', () => {
         const result = await promisify(execFile)(process.execPath, [BUNDLE, '--help']);
 
         expect(result.stdout).toMatch(/kanban-gate <host> request/);
+        expect(result.stdout).toMatch(/125 the host refused, 255 ssh failed, 1 a usage error/);
     });
 });

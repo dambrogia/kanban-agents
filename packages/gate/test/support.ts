@@ -41,12 +41,39 @@ export class TestSink implements Sink {
 const notify: SinkConfig[] = [{ type: 'command', name: 'test', levels: ['action'], run: 'true' }];
 
 export function hostConfig(changes: Partial<HostConfig> = {}): HostConfig {
-    return { host: 'stage', notify, env: {}, expiryHours: 48, ...changes };
+    return { host: 'stage', notify, env: {}, runAs: 'deploy', expiryHours: 48, ...changes } as HostConfig;
 }
 
-/** A gate on a temp folder, its sinks, and a clock the test moves. */
-export function testGate(changes: Partial<HostConfig> = {}) {
+/**
+ * A sudo that records its arguments, one call per line, drops -n, -u <user> and --, and runs the rest as this
+ * user. Returns its path and what it recorded.
+ */
+export function fakeSudo() {
     const dir = tempDir();
+    const sudo = join(dir, 'sudo');
+    const log = join(dir, 'calls');
+    fs.writeFileSync(sudo, [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> ${log}`,
+        'while [ $# -gt 0 ]; do',
+        '    case "$1" in',
+        '        -n) shift ;;',
+        '        -u) shift 2 ;;',
+        '        --) shift; break ;;',
+        '        *) break ;;',
+        '    esac',
+        'done',
+        'exec "$@"',
+        '',
+    ].join('\n'), { mode: 0o755 });
+
+    return { sudo, calls: () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trimEnd().split('\n') : [] };
+}
+
+/** A gate on a temp folder, its sinks, a clock the test moves, and a fake sudo. */
+export function testGate(changes: Partial<HostConfig> = {}, options: { stdout?: (command: string) => Writable | undefined } = {}) {
+    const dir = tempDir();
+    const sudo = fakeSudo();
     const store = new GateStore(join(dir, 'state'));
     const sink = new TestSink();
     const sinks: Sink[] = [sink];
@@ -60,7 +87,7 @@ export function testGate(changes: Partial<HostConfig> = {}) {
         const code = await runHost({
             command,
             stdin: Readable.from(stdin === '' ? [] : [Buffer.from(stdin)]),
-            stdout: out.stream,
+            stdout: options.stdout?.(command) ?? out.stream,
             stderr: err.stream,
             config,
             store,
@@ -68,6 +95,7 @@ export function testGate(changes: Partial<HostConfig> = {}) {
             now: () => clock.now,
             sinks,
             runWaitMs: 2_000,
+            sudo: sudo.sudo,
         });
 
         return { code, stdout: out.text(), stderr: err.text() };
@@ -84,7 +112,7 @@ export function testGate(changes: Partial<HostConfig> = {}) {
         clock.now = new Date(clock.now.getTime() + ms);
     };
 
-    return { dir, store, sink, sinks, clock, config, call, request, advance };
+    return { dir, store, sink, sinks, clock, config, call, request, advance, sudo };
 }
 
 /** The code in an approval message. */

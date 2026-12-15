@@ -18,7 +18,9 @@ Runs scripts on remote hosts, such as stage and prod, only after the owner appro
 The code is safe in the ticket and in an agent's hands:
 - it runs one request, once;
 - it expires;
-- it only fits that exact request: the script, or the commit and path, as the deploy user or as root, on that host.
+- it only fits that exact request: the script's bytes, or the commit and path, as its user or as root, for that ticket, on that host.
+
+The request records the sha256 of the script's bytes, as the owner was shown them. Before the run, the host checks that the file it is about to run is a plain file with exactly those bytes, and refuses otherwise.
 
 Not approving is doing nothing: the request expires, or the owner cancels it.
 
@@ -26,19 +28,21 @@ Not approving is doing nothing: the request expires, or the owner cancels it.
 
 `CM3-M9SK`, from 32 characters: digits and letters, without I, L, O and U.
 
-- **`CM3`** names the request, and isn't secret. It is the first 3 characters of the base32 sha256 of the host, the mode and the content. If another pending or running request has those, the next 3 are used, and so on. Asking again for the same request while it is pending gives the same ID, and sends no new code.
+- **`CM3`** names the request, and isn't secret. It is the first 3 characters of the base32 sha256 of the host, the mode, the ticket and the content. If a request on file already has those, the next 3 are used, and so on: an ID isn't reused while its record is kept. Asking again for the same request while it is pending gives the same ID, and sends no new code.
 - **`M9SK`** is 4 random characters. It is the only secret, and the host keeps only its hash.
 - **Typing a code:** case doesn't matter, and spaces and the dash are optional. O is read as 0, and I and L as 1.
 
 ## Limits
 
-- **Scripts sent inline** (`-c` or `-`) are at most 3000 bytes. Scripts sent inline or from the repository may only have printable ASCII, tabs and newlines, so the message shows them as they are.
-- **Repository scripts** must be at a commit on `main`. The whole repository is unpacked at that commit, so the files next to the script are there. The message shows the first 40 lines, links to the script, and links to what changed since its last run on that host.
+- **Scripts sent inline** (`-c` or `-`) are a command or two, shown whole in the message: at most 5 lines of 200 printable ASCII characters, with no empty lines and no more than 8 spaces in a row, so nothing can hide below or beside what shows. Anything longer goes in the repository.
+- **Repository scripts** must be a plain file (not a link) at a commit on `main`, which `request-repo` always fetches first. The message links to them rather than pasting them: the script's page on the repository's site, and what changed since its last run on that host (or that it is the first run, or the same commit), with its line count and the start of its sha256. The whole repository is unpacked at that commit, so the files next to the script are there, ignoring the repository's own export attributes, so the files are as committed.
 - **Expiry:** a request that isn't run within `expiryHours` (48 by default) expires.
 - **Wrong codes:**
   - 3 wrong codes for one request kill it.
   - 10 wrong codes on a host within a day lock the gate. Nothing runs until it is reset: `reset` sends an `RST-…` code, at most once an hour, valid for an hour. `reset <code>` uses it, and 3 wrong ones void it.
+- **Requests:** at most 5 wait for the owner at once, and at most 10 new codes are sent an hour on a host. Beyond that, a request is refused without sending anything.
 - **One run at a time on a host.** A run waits up to 15 minutes for the one before it.
+- **A dropped SSH connection doesn't stop a run.** It finishes, and its exit code and last 20 lines are recorded, shown by `status`, and sent to the owner. A run whose process died is marked finished, with an error.
 - **Records:** finished, expired, cancelled and dead requests are kept 30 days.
 
 ## On dev
@@ -53,7 +57,7 @@ kanban-gate <host> cancel <id>
 kanban-gate <host> reset [code]
 ```
 
-`--repo` fetches `origin/main` in the current repository, and refuses a path that isn't there. Scripts run as the deploy user, or as root with `--root`.
+`--repo` fetches `origin/main` in the current repository, and refuses a path that isn't there. Scripts run as the user the gate's key logs in as on the host (or its `runAs` user), or as root with `--root`.
 
 | Variable | |
 |---|---|
@@ -63,7 +67,11 @@ kanban-gate <host> reset [code]
 
 The user that agents run as must be able to read the key and the hosts file.
 
-**Exit codes:** 2 means the host refused, such as for a wrong code. 1 means a usage error, or SSH failed. Otherwise, `run` exits with the script's own code.
+**Exit codes:**
+- 125: the host refused, such as for a wrong code, or a script that isn't the one approved.
+- 255: SSH failed.
+- 1: a usage error on dev.
+- Otherwise, `run` exits with the script's own code. A script killed by a signal gives 128 plus the signal's number, as a shell does.
 
 ## On a host
 
@@ -72,36 +80,39 @@ The user that agents run as must be able to read the key and the hosts file.
 | `request <user\|root> [TICKET]` | Reads a script on stdin, sends the owner its code, and prints the ID |
 | `request-repo <user\|root> <commit> <path> [TICKET]` | Checks the commit is on `main` and has the script, sends the owner its code, and prints the ID |
 | `run <code>` | Runs the approved request, once, passing its output and exit code back |
-| `status <id>` | The request as JSON: its state, ticket, times and exit code |
+| `status <id>` | The request as JSON: its state, ticket, times, exit code, error and the last 20 lines of output |
 | `cancel <id>` | Cancels a pending request |
 | `reset [code]` | While the gate is locked: sends a reset code, or uses one |
 
 The states are `pending`, `running`, `finished`, `expired`, `cancelled` and `dead`.
 
-### Install
+### What a host needs
 
-1. Install Node 22 or later, and `gate.mjs` at `/usr/local/lib/kanban-gate/gate.mjs`, owned by root.
-2. For the deploy user, add the gate key to `~/.ssh/authorized_keys` as a forced command:
+How a host is set up is up to whoever runs it. The gate needs:
 
-   ```
-   command="node /usr/local/lib/kanban-gate/gate.mjs host",restrict ssh-ed25519 AAAA… kanban-gate
-   ```
+- Node 22 or later, and `gate.mjs`, such as at `/usr/local/lib/kanban-gate/gate.mjs`.
+- The gate key in the `authorized_keys` of the user it logs in as, as a forced command:
 
-3. Write `/etc/kanban-gate/config.json`, owned by `root:deploy` with mode `0640`:
+  ```
+  command="node /usr/local/lib/kanban-gate/gate.mjs host",restrict ssh-ed25519 AAAA… kanban-gate
+  ```
 
-   ```json
-   {
-       "host": "stage",
-       "notify": [
-           { "type": "telegram", "levels": ["action", "info", "warn", "error", "critical"], "botTokenEnv": "TELEGRAM_BOT_TOKEN", "chatIdEnv": "TELEGRAM_CHAT_ID" }
-       ],
-       "env": { "TELEGRAM_BOT_TOKEN": "…", "TELEGRAM_CHAT_ID": "…" },
-       "repo": { "url": "git@github.com:owner/product.git", "web": "https://github.com/owner/product", "key": "/home/deploy/.ssh/product-read" },
-       "expiryHours": 48
-   }
-   ```
+- A config file, `/etc/kanban-gate/config.json` unless `KANBAN_GATE_CONFIG` says otherwise, that this user can read:
 
-4. Create `/var/lib/kanban-gate`, owned by the deploy user. It holds one JSON file per request, `gate.json` with wrong codes and the lockout, and a mirror of the repository.
+  ```json
+  {
+      "host": "stage",
+      "notify": [
+          { "type": "telegram", "levels": ["action", "info", "warn", "error", "critical"], "botTokenEnv": "TELEGRAM_BOT_TOKEN", "chatIdEnv": "TELEGRAM_CHAT_ID" }
+      ],
+      "env": { "TELEGRAM_BOT_TOKEN": "…", "TELEGRAM_CHAT_ID": "…" },
+      "repo": { "url": "git@github.com:owner/product.git", "web": "https://github.com/owner/product", "key": "/home/deploy/.ssh/product-read" },
+      "expiryHours": 48
+  }
+  ```
+
+- A state folder this user can write, `/var/lib/kanban-gate` unless `KANBAN_GATE_STATE` says otherwise. It holds one JSON file per request, `gate.json` with wrong codes, the lockout and the codes sent, and a mirror of the repository.
+- For `--root` requests, `sudo -n bash` without a password.
 
 The config file:
 - **`notify`** takes the same sinks as the board config. See [`packages/server`](../server/README.md#notifications).
@@ -110,11 +121,12 @@ The config file:
   - results go at `info`, or at `error` for a non-zero exit;
   - a dead request or an unlocked gate at `warn`;
   - a lockout at `critical`.
-- **The sinks' secrets** go in `env`, because an SSH session has no environment of its own. That is why the file is readable only by root and deploy.
-- **`repo`** is needed only for `request-repo`. `key` is an SSH key the deploy user can read, and can be left out when none is needed.
+- **The sinks' secrets** go in `env`, because an SSH session has no environment of its own.
+- **`repo`** is needed only for `request-repo`. `key` is an SSH key the user can read, and can be left out when none is needed.
+- **`runAs`**, optional, is another user that scripts without `--root` run as, through `sudo -n -u <user>`. Left out, they run as the user the key logs in as, without sudo.
 
-`KANBAN_GATE_CONFIG` and `KANBAN_GATE_STATE` override the config and state paths.
+**What an approval grants.** An approved `--root` request runs as root, and can do anything. Any other approved request can do whatever its user can. If that is the user that owns the gate's config and state, as it is without `runAs`, an approved script could also change the gate, such as its pending requests. Read each message, and the script it links to, with that in mind.
 
-**Root mode** runs `sudo -n bash <script>`, so it needs a sudoers rule that lets the deploy user do that without a password. That rule makes every approved `--root` request a root shell, so read those messages with care.
+**Runs** happen from a temporary folder. A script that needs scratch space should use `mktemp` or paths of its own.
 
 A request whose code can't reach any sink is dropped and refused, so nothing waits on a code nobody has.

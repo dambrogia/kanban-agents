@@ -1,6 +1,6 @@
 import { readHostConfig, GateConfigError } from '../config.js';
 import { CLIENT_USAGE, runClient } from '../client.js';
-import { runHost } from '../host.js';
+import { REFUSED, runHost } from '../host.js';
 import { GateStore } from '../state.js';
 
 /**
@@ -28,7 +28,7 @@ if (first === undefined || first === '--help' || first === '-h') {
         });
     } catch (error) {
         console.error(`REFUSED: ${error instanceof GateConfigError || error instanceof Error ? error.message : String(error)}`);
-        process.exitCode = 2;
+        process.exitCode = REFUSED;
     }
 } else {
     process.exitCode = await runClient({ args: [first, ...rest], env: process.env, stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, cwd: process.cwd() });

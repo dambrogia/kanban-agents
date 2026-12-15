@@ -12,10 +12,12 @@ export type RequestState = 'pending' | 'running' | 'finished' | 'expired' | 'can
 
 export type GateRequest = {
     id: string;
-    /** The base32 sha256 of what it runs, as whom, on which host: the same request has the same hash. */
+    /** The base32 sha256 of what it runs, as whom, on which host, for which ticket: the same request has the same hash. */
     hash: string;
     mode: Mode;
     content: Content;
+    /** The sha256 of the script's bytes, as the owner was shown them. The run checks the file it runs has them. */
+    sha256: string;
     ticket: string | null;
     /** sha256 of the ID and the secret. */
     secretHash: string;
@@ -28,6 +30,12 @@ export type GateRequest = {
     startedAt: string | null;
     finishedAt: string | null;
     exitCode: number | null;
+    /** The process that runs it, so a run whose process is gone is noticed. */
+    runner: number | null;
+    /** Why it finished without an exit code, such as a script that didn't match. */
+    error: string | null;
+    /** The last lines of its output. */
+    output: string[];
 };
 
 /** The gate as a whole: wrong codes across requests, the lockout, and the reset code that lifts it. */
@@ -36,6 +44,8 @@ export type GateState = {
     failures: string[];
     lockedAt: string | null;
     reset: { secretHash: string; id: string; sentAt: string; expiresAt: string; wrong: number } | null;
+    /** When each code of the last hour was sent, to limit how many the owner gets. */
+    sent: string[];
     /** The commit each repo script last ran at, for the link to what changed since. */
     lastRuns: Record<string, string>;
 };
@@ -88,7 +98,7 @@ export class GateStore {
     }
 
     gate(): GateState {
-        return readJson<GateState>(join(this.dir, 'gate.json')) ?? { failures: [], lockedAt: null, reset: null, lastRuns: {} };
+        return { failures: [], lockedAt: null, reset: null, lastRuns: {}, sent: [], ...readJson<Partial<GateState>>(join(this.dir, 'gate.json')) };
     }
 
     saveGate(state: GateState): void {
@@ -138,7 +148,16 @@ async function acquire(path: string, waitMs: number): Promise<() => void> {
         }
 
         if (isStale(path)) {
-            fs.rmSync(path, { recursive: true, force: true });
+            // renamed away first, so of two processes taking over the same stale lock, only one removes it
+            const away = `${path}.stale.${process.pid}.${Date.now()}`;
+
+            try {
+                fs.renameSync(path, away);
+                fs.rmSync(away, { recursive: true, force: true });
+            } catch {
+                // another process took it over first
+            }
+
             continue;
         }
 

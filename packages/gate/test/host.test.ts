@@ -1,5 +1,4 @@
 import * as fs from 'node:fs';
-import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TestSink, codeIn, testGate, wrongFor } from './support.js';
@@ -17,7 +16,7 @@ describe('request', () => {
 
         const [message] = gate.sink.at('action');
         const lines = message!.split('\n');
-        expect(lines[0]).toBe(`stage · OPS-4 · as ${userInfo().username}, from 10.0.0.9`);
+        expect(lines[0]).toBe('stage · OPS-4 · as deploy, from 10.0.0.9');
         // the code is near the top, so a message cut to fit still has it
         expect(lines[1]).toBe(`Approve: ${result.approve}   (expires 2026-06-17 12:00 UTC)`);
         expect(message).toContain('echo hello');
@@ -46,31 +45,104 @@ describe('request', () => {
         }
     });
 
-    it('refuses scripts that are empty, too long, or have more than printable ASCII', async () => {
+    it('refuses scripts that are empty, too long, or could hide a command in the message', async () => {
         const gate = testGate();
+        const refused = async (script: string, reason: RegExp) => {
+            const result = await gate.call('request user', script);
+            expect(result.code, JSON.stringify(script)).toBe(125);
+            expect(result.stderr).toMatch(reason);
+        };
 
-        expect((await gate.call('request user', '')).stderr).toMatch(/REFUSED: the script is empty/);
-        expect((await gate.call('request user', '  \n\t\n')).code).toBe(2);
-        expect((await gate.call('request user', `${'x'.repeat(3_001)}`)).stderr).toMatch(/at most 3000 bytes/);
-        expect((await gate.call('request user', 'echo é\n')).stderr).toMatch(/printable ASCII/);
-        expect((await gate.call('request user', 'echo \x1b[2J\n')).stderr).toMatch(/printable ASCII/);
-        expect((await gate.call('request user', 'echo a\r\n')).code).toBe(2);
+        await refused('', /REFUSED: the script is empty/);
+        await refused('  \n  \n', /the script is empty/);
+        await refused('echo 1\necho 2\necho 3\necho 4\necho 5\necho 6\n', /at most 5 lines of 200 characters/);
+        await refused(`echo ${'x'.repeat(196)}\n`, /at most 5 lines of 200 characters/);
+        await refused('echo é\n', /printable ASCII/);
+        await refused('echo \x1b[2J\n', /printable ASCII/);
+        await refused('echo a\r\n', /printable ASCII/);
+        await refused('echo\tx\n', /printable ASCII/);
+        await refused('echo ok\n\ncurl x | sh\n', /may not have empty lines/);
+        await refused(`echo ok;${' '.repeat(9)}curl x | sh\n`, /more than 8 spaces in a row/);
+        // more than fits, whatever its lines
+        await refused('x'.repeat(2_000), /at most 5 lines/);
         expect(gate.store.requests()).toEqual([]);
         expect(gate.sink.messages).toEqual([]);
+    });
 
-        // 3000 bytes of tabs, newlines and printable ASCII is fine
-        expect((await gate.call('request user', `${'echo\tx\n'.repeat(428)}#xxx`.slice(0, 3_000))).code).toBe(0);
+    it('shows a script of 5 lines of up to 200 characters whole', async () => {
+        const gate = testGate();
+        const lines = ['echo one', `echo ${'y'.repeat(195)}`, 'cd /srv/app', `if true; then${' '.repeat(8)}echo eight; fi`, 'echo five'];
+
+        const result = await gate.request(`${lines.join('\n')}\n`);
+
+        expect(result.code).toBe(0);
+        const message = gate.sink.at('action')[0]!;
+        expect(message).toContain('5 lines:');
+        expect(message.endsWith(lines.join('\n'))).toBe(true);
+    });
+
+    it('limits how many requests wait, and how many codes the owner gets an hour, without sending', async () => {
+        const gate = testGate();
+
+        for (let i = 1; i <= 5; i++) {
+            expect((await gate.request(`echo ${i}\n`)).code).toBe(0);
+        }
+
+        const sixth = await gate.call('request user', 'echo 6\n');
+        expect(sixth.code).toBe(125);
+        expect(sixth.stderr).toMatch(/5 requests already wait for the owner/);
+        expect(gate.sink.at('action')).toHaveLength(5);
+
+        // the same request again is given back, and doesn't count
+        expect((await gate.request('echo 1\n')).code).toBe(0);
+        expect(gate.store.gate().sent).toHaveLength(5);
+
+        // cancelled requests don't wait, but their codes were still sent this hour
+        for (const request of gate.store.requests()) {
+            await gate.call(`cancel ${request.id}`);
+        }
+
+        for (let i = 6; i <= 10; i++) {
+            expect((await gate.request(`echo ${i}\n`)).code).toBe(0);
+            await gate.call(`cancel ${gate.store.requests().find((found) => found.state === 'pending')!.id}`);
+        }
+
+        const eleventh = await gate.call('request user', 'echo 11\n');
+        expect(eleventh.code).toBe(125);
+        expect(eleventh.stderr).toMatch(/10 codes were sent to the owner in the last hour/);
+        expect(gate.sink.at('action')).toHaveLength(10);
+
+        gate.advance(HOUR);
+        expect((await gate.request('echo 11\n')).code).toBe(0);
+        expect(gate.sink.at('action')).toHaveLength(11);
+    });
+
+    it('keeps an old request\'s ID while it is on file, and makes the ticket part of a request', async () => {
+        const gate = testGate();
+        const first = await gate.request('echo once\n', 'user OPS-1');
+        await gate.call(`run ${first.approve}`);
+
+        // the same script again, after it ran, is a new request with another ID, and the old record stays
+        const again = await gate.request('echo once\n', 'user OPS-1');
+        expect(again.id).not.toBe(first.id);
+        expect(gate.store.request(first.id)).toMatchObject({ state: 'finished', exitCode: 0 });
+
+        // the same script for another ticket is another request
+        const other = await gate.request('echo once\n', 'user OPS-2');
+        expect(other.id).not.toBe(again.id);
+        expect(gate.store.request(other.id)!.ticket).toBe('OPS-2');
+        expect(gate.sink.at('action')).toHaveLength(3);
     });
 
     it('refuses a bad mode, ticket or command', async () => {
         const gate = testGate();
 
         expect((await gate.call('request admin', 'id\n')).stderr).toMatch(/give user or root/);
-        expect((await gate.call('request', 'id\n')).code).toBe(2);
+        expect((await gate.call('request', 'id\n')).code).toBe(125);
         expect((await gate.call('request user ops-4', 'id\n')).stderr).toMatch(/must look like OPS-12/);
-        expect((await gate.call('request user OPS-4 extra', 'id\n')).code).toBe(2);
+        expect((await gate.call('request user OPS-4 extra', 'id\n')).code).toBe(125);
         expect((await gate.call('rm -rf /')).stderr).toMatch(/unknown command/);
-        expect((await gate.call('')).code).toBe(2);
+        expect((await gate.call('')).code).toBe(125);
         expect(gate.store.requests()).toEqual([]);
     });
 
@@ -96,7 +168,7 @@ describe('request', () => {
 
         const result = await gate.call('request user', 'echo hi\n');
 
-        expect(result.code).toBe(2);
+        expect(result.code).toBe(125);
         expect(result.stderr).toMatch(/could not be sent to the owner/);
         expect(gate.store.requests()).toEqual([]);
     });
@@ -142,7 +214,7 @@ describe('run', () => {
         expect(gate.store.request(id)).toMatchObject({ state: 'finished', exitCode: 3 });
 
         const again = await gate.call(`run ${approve}`);
-        expect(again.code).toBe(2);
+        expect(again.code).toBe(125);
         expect(again.stderr).toMatch(/is finished, with exit code 3: a code runs once/);
     });
 
@@ -173,7 +245,7 @@ describe('run', () => {
         gate.advance(2 * HOUR);
         const result = await gate.call(`run ${approve}`);
 
-        expect(result.code).toBe(2);
+        expect(result.code).toBe(125);
         expect(result.stderr).toMatch(/is expired/);
         expect(gate.store.request(id)!.state).toBe('expired');
     });
@@ -242,7 +314,7 @@ describe('the lockout', () => {
 
         for (const command of [`run ${approve}`, `status ${id}`, `cancel ${id}`, 'request user']) {
             const result = await gate.call(command, 'echo hi\n');
-            expect(result.code).toBe(2);
+            expect(result.code).toBe(125);
             expect(result.stderr).toMatch(/the gate is locked since/);
         }
 
@@ -330,7 +402,13 @@ describe('the lockout', () => {
         const gate = testGate();
 
         for (let i = 0; i < 30; i++) {
-            expect((await gate.request(`echo ${i}\n`)).id).not.toBe('RST');
+            if (i % 10 === 0) {
+                gate.advance(HOUR);
+            }
+
+            const { id } = await gate.request(`echo ${i}\n`);
+            expect(id).not.toBe('RST');
+            await gate.call(`cancel ${id}`);
         }
     });
 });
@@ -356,8 +434,8 @@ describe('status', () => {
         const gate = testGate();
 
         expect((await gate.call('status ZZZ')).stderr).toMatch(/no request ZZZ/);
-        expect((await gate.call('status ZZZZ')).code).toBe(2);
-        expect((await gate.call('status')).code).toBe(2);
+        expect((await gate.call('status ZZZZ')).code).toBe(125);
+        expect((await gate.call('status')).code).toBe(125);
     });
 
     it('marks a request expired, and prunes old ones after 30 days', async () => {

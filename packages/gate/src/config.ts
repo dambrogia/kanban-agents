@@ -9,12 +9,17 @@ const hostConfig = z.strictObject({
     notify: z.array(sinkSchema).min(1),
     /** The secrets the sinks name, such as TELEGRAM_BOT_TOKEN. The SSH session has no environment of its own. */
     env: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string()).default({}),
-    /** For request-repo: where to fetch the repository, its web page for links, and an SSH key deploy can read. */
+    /** For request-repo: where to fetch the repository, its web page for links, and an SSH key the gate's SSH user can read. */
     repo: z.exactOptional(z.strictObject({
         url: z.string().min(1),
         web: z.url(),
         key: z.exactOptional(z.string().min(1)),
     })),
+    /**
+     * Optional: another user that scripts run as, unless root, through sudo -u. Left out, they run as the user the
+     * gate's SSH key logs in as, without sudo.
+     */
+    runAs: z.exactOptional(z.string().regex(/^[a-z_][a-z0-9_-]*$/)),
     /** A request that isn't run within this time expires. */
     expiryHours: z.number().positive().max(24 * 30).default(48),
 }).refine((config) => config.notify.some((sink) => sink.levels.includes('action')), 'one of the notify sinks must take the action level, which codes are sent at');
