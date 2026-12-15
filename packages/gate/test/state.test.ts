@@ -153,7 +153,7 @@ describe('notifications and the state lock', () => {
         })('watching');
         gate.sinks.splice(0, gate.sinks.length, watching);
 
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < 10; i++) {
             await gate.call(`run ${wrongFor(approve)}`);
         }
 
@@ -205,6 +205,7 @@ describe('the host config', () => {
         const config = readHostConfig(write({ host: 'stage', notify: [telegram, { type: 'command', levels: ['info'], run: 'true' }], env: { TELEGRAM_BOT_TOKEN: 'x' } }));
 
         expect(config.expiryHours).toBe(48);
+        expect(config.limits).toEqual({ wrongPerRequest: 10, wrongPerDay: 30, maxPending: 5, codesPerHour: 10 });
         expect(config.runAs).toBeUndefined();
         expect(config.notify.map((sink) => sink.name)).toEqual(['telegram-1', 'command-2']);
         expect(config.env).toEqual({ TELEGRAM_BOT_TOKEN: 'x' });
@@ -218,6 +219,15 @@ describe('the host config', () => {
         expect(() => readHostConfig(write({ host: 'stage', notify: [{ type: 'pager', levels: ['action'] }] }))).toThrow(/invalid/);
         expect(() => readHostConfig(write({ host: 'stage', notify: [telegram], extra: true }))).toThrow(/invalid/);
         expect(() => readHostConfig(write({ host: 'stage', notify: [telegram], repo: { url: 'x', web: 'not a url' } }))).toThrow(/repo/);
+    });
+
+    it('takes limits, filling in the ones left out, and refuses ones out of range', () => {
+        expect(readHostConfig(write({ host: 'stage', notify: [telegram], limits: { wrongPerDay: 300 } })).limits)
+            .toEqual({ wrongPerRequest: 10, wrongPerDay: 300, maxPending: 5, codesPerHour: 10 });
+
+        for (const limits of [{ wrongPerRequest: 101 }, { wrongPerDay: 1001 }, { maxPending: 0 }, { codesPerHour: 1.5 }, { other: 1 }]) {
+            expect(() => readHostConfig(write({ host: 'stage', notify: [telegram], limits })), JSON.stringify(limits)).toThrow(/limits/);
+        }
     });
 
     it('says when the file is missing or isn\'t JSON', () => {

@@ -6,7 +6,7 @@ description: >
 
 # Working a ticket in a run
 
-The dispatcher started you on one status of one ticket. Your prompt says which, and what to do there. This skill covers what every run does the same way. The `kanban-ticket` skill is the reference for the commands.
+The dispatcher started you on one status of one ticket. Your prompt says which, and what to do there. This skill covers what every run does the same way. The `kanban-ticket` skill is the reference for the commands: where the two differ, this one holds in a run.
 
 - **`$KANBAN_TICKET`** is your ticket, such as `DEV-12`. Your token (`KANBAN_TOKEN`) is your own for this run: it changes this ticket and the tickets you create, and the log shows its name for everything you do.
 - **The project's conventions** are in its `CLAUDE.md`, or the README of its workflow: which attachments each status writes, what its owner statuses mean, which board handles work on remote hosts. Follow them where this skill is general.
@@ -18,7 +18,7 @@ kanban ticket view $KANBAN_TICKET          # meta, blockers, log, attachments, a
 kanban ticket status $KANBAN_TICKET        # where it can go, visits, looping, pendingMove
 ```
 
-- **The ticket's files are in your worktree**, in `$KANBAN_TICKET_DIR`. `ticket view` shows `path`, its markdown, and `attachmentsPath`, the folder of its attachments. Read the markdown first, then only the attachments your prompt names.
+- **The ticket's files are in your worktree**, in `$KANBAN_TICKET_DIR`: `ticket.md` and the `attachments` folder, which `ticket view` shows as `path` and `attachmentsPath`. Read the markdown first, then only the attachments your prompt names.
 - **The log** says what happened before you. If the ticket came back to your status, the last move's comment says why.
 
 ## 2. Write your part
@@ -35,13 +35,16 @@ kanban ticket status $KANBAN_TICKET        # where it can go, visits, looping, p
 kanban ticket move $KANBAN_TICKET <status> --comment "<why, in a line or two>"
 ```
 
-- **Choose by the edge descriptions** in `ticket status`, not by their order.
 - **The move is recorded, not applied.** The ticket is held while you run, so `ticket status` shows it as `pendingMove`. The dispatcher applies it after your work is merged, and discards it if the merge fails. Move again only if you change your mind.
 - **Comment on every move**, and always when you send a ticket back or drop it. The comment is all the next agent sees first.
 - **Don't use `--assign` or `--take`.** The dispatcher decides who runs next.
 - **Too early to finish**, such as a number that needs a week of data: don't move. Delay it with `kanban ticket edit $KANBAN_TICKET --delay-minutes <n>`, and comment why.
 - **Can't finish:** don't move. Comment with what's done and what's left. The dispatcher runs the status again later, and after repeated failures blocks the ticket for the owner.
-- **`looping` is true:** the ticket keeps coming back here. Don't send it round again: your prompt or the project's conventions say what to do instead.
+- **`looping` is true:** the ticket keeps coming back here. Don't send it round again. Unless your prompt or the project's conventions say otherwise, block it for the owner, saying what keeps failing, and end without a move:
+
+  ```sh
+  kanban ticket block $KANBAN_TICKET --reason "Owner: looping in review after 4 visits: the tests keep failing on the migration"
+  ```
 
 ## 4. The owner
 
@@ -59,7 +62,7 @@ The owner's time is the scarcest thing here. Ask only if all three are true. Oth
 
 Without an edge to such a status, approval and feedback aren't yours to ask for: decide, or take the edge that rejects the ticket, and say why.
 
-**Write the request as a file** with the name the project uses. The owner reads it on a phone, without context, so it has to stand on its own:
+**Write the request as a file** with the name the project uses, or else `request-<n>.md`, numbered after any already there, such as `request-2.md` after `request-1.md`. The owner reads it on a phone, without context, so it has to stand on its own:
 
 ```markdown
 # DEV-12: approval
@@ -89,7 +92,7 @@ kanban ticket block $KANBAN_TICKET --reason "Owner: an API key as MAIL_API_KEY (
 
 Nothing runs on a remote host, such as stage or prod, without the owner's approval. `kanban-gate` asks for it, and runs what was approved, once.
 
-1. **Request it.** A command or two, up to 5 lines, goes inline. Anything longer is a script committed in the repository, which has to be merged to `main` first: the owner reads it there.
+1. **Request it.** A command or two, up to 5 lines, goes inline. Anything longer is a script committed in the repository, which has to be on `main` first: the owner reads it there. Your work is merged only when the run ends, so commit the script, note in the markdown that it waits to be requested, delay the ticket a minute (`kanban ticket edit $KANBAN_TICKET --delay-minutes 1`) and end the run without a move. Request it in the next run.
 
    ```sh
    kanban-gate stage request -c 'systemctl restart app'
@@ -122,18 +125,7 @@ A code that expired or was used is no good: request again, and block again.
 
 ## 6. Other tickets
 
-**Before filing one, search,** so you don't file a duplicate:
-
-```sh
-kanban search <words>
-kanban ticket new OPS --title "…" --priority 2 --tag project:dev --file - <<'EOF'
-# …
-Filed from DEV-12: why it's needed.
-EOF
-```
-
-- Use the words someone would search for in the title and markdown. Priority 1 is only for something broken.
-- The project's conventions say which board takes what, and which tags it expects.
+**Before filing one, search,** as `kanban-ticket` says. The project's conventions say which board takes what, and which tags it expects. Say in its markdown which ticket filed it and why, such as `Filed from DEV-12: …`.
 
 **To wait on another ticket,** block on it and end the run without a move. The dispatcher runs your status again once it is finished. Then read its log: finished can mean done or dropped.
 

@@ -17,7 +17,7 @@ export function skills() {
 
     command.command('install')
         .description('Copy the skills into the project. Unchanged copies of older versions are updated; edited copies are kept, '
-            + 'unless --force, or you say yes after seeing the diff')
+            + 'unless --force, or you say yes after seeing the diff. A folder kanban did not install is never replaced')
         .argument('[names...]', 'only these skills (default: all)')
         .option('--dir <path>', 'the skills folder', join('.claude', 'skills'))
         .option('--force', 'replace edited copies without asking')
@@ -35,6 +35,10 @@ export function skills() {
 
             if (results.some((result) => result.action === 'edited')) {
                 console.error('Edited copies were kept. Run with --force to replace them, or merge the changes by hand.');
+            }
+
+            for (const result of results.filter((found) => found.action === 'not-ours')) {
+                console.error(`${result.path} wasn't installed by kanban, so it was left alone. Rename or move it to install ${result.name}.`);
             }
         });
 

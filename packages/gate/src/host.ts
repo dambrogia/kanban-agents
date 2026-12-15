@@ -17,13 +17,6 @@ const INLINE_LINE_CHARS = 200;
 const MAX_SPACES = 8;
 /** The last lines of a run's output, kept and sent with its result. */
 const TAIL_LINES = 20;
-/** Wrong codes for one request before it is dead. */
-const WRONG_PER_REQUEST = 3;
-/** Wrong codes across the host within a day before the gate locks. */
-const WRONG_PER_DAY = 10;
-/** So the owner isn't flooded: at most this many requests wait at once, and this many codes are sent an hour. */
-const MAX_PENDING = 5;
-const CODES_PER_HOUR = 10;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 /** A reset code lasts an hour, and another can be asked for an hour after the last. */
@@ -145,7 +138,7 @@ class Host {
         const gate = this.store.gate();
 
         if (gate.lockedAt !== null) {
-            throw new Refusal(`the gate is locked since ${gate.lockedAt}, after ${WRONG_PER_DAY} wrong codes in a day. The owner lifts it with reset`);
+            throw new Refusal(`the gate is locked since ${gate.lockedAt}, after ${this.config.limits.wrongPerDay} wrong codes in a day. The owner lifts it with reset`);
         }
     }
 
@@ -213,12 +206,12 @@ class Host {
             const gate = this.store.gate();
             gate.sent = gate.sent.filter((at) => now.getTime() - Date.parse(at) < HOUR_MS);
 
-            if (requests.filter((found) => found.state === 'pending').length >= MAX_PENDING) {
-                throw new Refusal(`${MAX_PENDING} requests already wait for the owner: wait for them, or cancel some`);
+            if (requests.filter((found) => found.state === 'pending').length >= this.config.limits.maxPending) {
+                throw new Refusal(`${this.config.limits.maxPending} requests already wait for the owner: wait for them, or cancel some`);
             }
 
-            if (gate.sent.length >= CODES_PER_HOUR) {
-                throw new Refusal(`${CODES_PER_HOUR} codes were sent to the owner in the last hour: try again later`);
+            if (gate.sent.length >= this.config.limits.codesPerHour) {
+                throw new Refusal(`${this.config.limits.codesPerHour} codes were sent to the owner in the last hour: try again later`);
             }
 
             // every request on file keeps its ID until it is pruned
@@ -327,7 +320,7 @@ class Host {
 
             if (! secretMatches(found.id, code.secret, found.secretHash)) {
                 throw new Refusal(this.wrongCode(now, found)
-                    ? `wrong code: request ${found.id} is dead after ${WRONG_PER_REQUEST} wrong codes`
+                    ? `wrong code: request ${found.id} is dead after ${this.config.limits.wrongPerRequest} wrong codes`
                     : 'wrong code');
             }
 
@@ -526,9 +519,9 @@ class Host {
         if (request !== undefined) {
             request.wrong += 1;
 
-            if (request.wrong >= WRONG_PER_REQUEST) {
+            if (request.wrong >= this.config.limits.wrongPerRequest) {
                 request.state = 'dead';
-                this.notices.push({ level: 'warn', message: `${this.config.host}: request ${request.id} is dead after ${WRONG_PER_REQUEST} wrong codes, from ${this.options.from}`, ticket: request.ticket });
+                this.notices.push({ level: 'warn', message: `${this.config.host}: request ${request.id} is dead after ${this.config.limits.wrongPerRequest} wrong codes, from ${this.options.from}`, ticket: request.ticket });
             }
 
             this.store.save(request);
@@ -537,11 +530,11 @@ class Host {
         const gate = this.store.gate();
         gate.failures = [...gate.failures.filter((at) => now.getTime() - Date.parse(at) < DAY_MS), now.toISOString()];
 
-        if (gate.failures.length >= WRONG_PER_DAY && gate.lockedAt === null) {
+        if (gate.failures.length >= this.config.limits.wrongPerDay && gate.lockedAt === null) {
             gate.lockedAt = now.toISOString();
             this.notices.push({
                 level: 'critical',
-                message: `${this.config.host}: the gate is locked after ${WRONG_PER_DAY} wrong codes in a day, the last from ${this.options.from}. `
+                message: `${this.config.host}: the gate is locked after ${this.config.limits.wrongPerDay} wrong codes in a day, the last from ${this.options.from}. `
                     + 'Nothing runs until it is reset: reset, then reset with the code sent',
                 ticket: null,
             });
@@ -552,7 +545,7 @@ class Host {
     }
 
     /**
-     * reset sends a code that lifts the lockout, at most once an hour. reset <code> uses it: 3 wrong ones void it.
+     * reset sends a code that lifts the lockout, at most once an hour. reset <code> uses it: limits.wrongPerRequest wrong ones void it.
      * Only while the gate is locked.
      */
     private async reset(args: string[]): Promise<number> {
@@ -607,14 +600,14 @@ class Host {
             }
 
             // a voided code is kept until the next is asked for, so the hour between them still counts
-            if (reset === null || Date.parse(reset.expiresAt) <= now.getTime() || reset.wrong >= WRONG_PER_REQUEST) {
+            if (reset === null || Date.parse(reset.expiresAt) <= now.getTime() || reset.wrong >= this.config.limits.wrongPerRequest) {
                 throw new Refusal('no reset code is valid: ask for one with reset');
             }
 
             if (code === undefined || code.id !== reset.id || ! secretMatches(reset.id, code.secret, reset.secretHash)) {
                 reset.wrong += 1;
                 this.store.saveGate(gate);
-                throw new Refusal(reset.wrong >= WRONG_PER_REQUEST ? 'wrong code: the reset code is void, ask for another an hour after it was sent' : 'wrong code');
+                throw new Refusal(reset.wrong >= this.config.limits.wrongPerRequest ? 'wrong code: the reset code is void, ask for another an hour after it was sent' : 'wrong code');
             }
 
             this.store.saveGate({ ...gate, failures: [], lockedAt: null, reset: null });

@@ -1,11 +1,11 @@
 ---
-name: ticket
+name: kanban-ticket-new
 description: >
-  Files a kanban ticket for the owner from a sentence, such as "/ticket the signup page is slow on mobile". Picks the board, checks for duplicates, writes a searchable title and a short markdown, and creates it. Use for "/ticket <sentence>", or when the owner asks to file, add or log a ticket.
+  Files a kanban ticket for the owner from a sentence, such as "/kanban-ticket-new the signup page is slow on mobile". Picks the board, checks for duplicates, writes a searchable title and a short markdown, and creates it. Use for "/kanban-ticket-new <sentence>", or when the owner asks to file, add or log a ticket.
 argument-hint: <sentence>
 ---
 
-# /ticket <sentence>
+# /kanban-ticket-new <sentence>
 
 Turn the owner's sentence into a ticket, and create it. Don't ask for confirmation, unless the board or a possible duplicate is unclear.
 

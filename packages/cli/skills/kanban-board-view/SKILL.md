@@ -1,15 +1,15 @@
 ---
-name: board-view
+name: kanban-board-view
 description: >
-  Shows one board for the owner: what is in each column, what is running, what waits on the owner, what is blocked or stuck, and what happened lately. Read-only. Use for "/board-view <board>", or when asked what is going on with a board.
+  Shows one board for the owner: what is in each column, what is running, what waits on the owner, what is blocked or stuck, and what happened lately. Read-only. Use for "/kanban-board-view <board>", or when asked what is going on with a board.
 argument-hint: <board>
 ---
 
-# /board-view <board>
+# /kanban-board-view <board>
 
 Show the owner one board at a glance. `<board>` is a board's ID or prefix, such as `dev` or `DEV`. Without one, run `kanban board list` and ask which.
 
-This only looks. Never move, block, edit or comment on a ticket from here. Point the owner to `/hitl-open` for anything that waits on them.
+This only looks. Never move, block, edit or comment on a ticket from here. Point the owner to `/kanban-hitl-open` for anything that waits on them.
 
 ## Gather
 
@@ -73,4 +73,4 @@ Keep it to one screen. Times are relative, such as `2 h ago`.
 - Leave out an empty section other than **Waiting on you** and **Stuck**, which say `none`.
 - Finished tickets are only counted, unless the owner asks for them.
 
-End with one line on what needs the owner, such as `3 tickets wait on you: /hitl-open DEV`, or `Nothing waits on you.`
+End with one line on what needs the owner, such as `3 tickets wait on you: /kanban-hitl-open DEV`, or `Nothing waits on you.`

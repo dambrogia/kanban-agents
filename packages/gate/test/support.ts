@@ -41,7 +41,7 @@ export class TestSink implements Sink {
 const notify: SinkConfig[] = [{ type: 'command', name: 'test', levels: ['action'], run: 'true' }];
 
 export function hostConfig(changes: Partial<HostConfig> = {}): HostConfig {
-    return { host: 'stage', notify, env: {}, runAs: 'deploy', expiryHours: 48, ...changes } as HostConfig;
+    return { host: 'stage', notify, env: {}, runAs: 'deploy', expiryHours: 48, limits: { wrongPerRequest: 10, wrongPerDay: 30, maxPending: 5, codesPerHour: 10 }, ...changes } as HostConfig;
 }
 
 /**

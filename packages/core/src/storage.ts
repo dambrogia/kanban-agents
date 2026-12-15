@@ -47,7 +47,7 @@ export type TokenScope = { ticket: string; run: string; holdAt: string };
 /** A token without its secret, which only exists as a hash. */
 export type TokenRecord = {
     id: string;
-    /** The author of everything done with it, such as human, dispatch-dev or builder (DGA-12 r3). */
+    /** The author of everything done with it, such as human, dispatch-dev or builder. */
     name: string;
     role: Role;
     scope: TokenScope | null;

@@ -39,26 +39,27 @@ kanban board list
 The CLI ships skills for agents and the owner. Install them into a project, from its root:
 
 ```sh
-kanban skills list                  # the skills that ship
-kanban skills install               # all of them, into .claude/skills
-kanban skills install hitl-open     # only these
-kanban skills install --dir <path>  # another skills folder
+kanban skills list                       # the skills that ship
+kanban skills install                    # all of them, into .claude/skills
+kanban skills install kanban-hitl-open   # only these
+kanban skills install --dir <path>       # another skills folder
 ```
 
 Each copy records the version and sha256 it was installed with in its `SKILL.md` frontmatter. Running `install` again:
 - installs skills that aren't there;
 - updates copies that are unchanged, without asking;
-- keeps copies someone edited. On a terminal, it shows the diff to the new version and asks. Otherwise, or if you say no, the copy is kept: merge the changes by hand, or replace it with `--force`.
+- keeps copies someone edited. On a terminal, it shows the diff to the new version and asks. Otherwise, or if you say no, the copy is kept: merge the changes by hand, or replace it with `--force`;
+- never replaces a folder it didn't install, such as the project's own skill of that name, even with `--force`. It reports it as `not-ours`.
 
 | Skill | For |
 |---|---|
 | `kanban-ticket` | Every agent: reading, creating, commenting on, blocking and moving tickets with the CLI |
 | `kanban-dispatch` | Only an agent that hands out work from the queue |
 | `kanban-work` | A run the dispatcher started on a ticket: reading it, writing its part, choosing the move, asking the owner, and running scripts on remote hosts through the gate |
-| `board-view` | The owner: one board at a glance. Read-only |
-| `board-peek` | The owner: every board at once, and what runs next. Read-only |
-| `hitl-open` | The owner: answering what waits on them, such as approvals, blocks and gate codes |
-| `ticket` | The owner: filing a ticket from a sentence |
+| `kanban-board-view` | The owner: one board at a glance. Read-only |
+| `kanban-board-peek` | The owner: every board at once, and what runs next. Read-only |
+| `kanban-hitl-open` | The owner: answering what waits on them, such as approvals, blocks and gate codes |
+| `kanban-ticket-new` | The owner: filing a ticket from a sentence |
 
 The project's own conventions, such as the names of its attachments, belong in its `CLAUDE.md`, where the skills point.
 
@@ -215,13 +216,13 @@ A held ticket is also taken, so if its holder dies, it shows up in `board stale`
 
 **Editing.** `ticket edit` changes only the options it is given: title, priority, assignees, delay and the markdown. `--assign` replaces the assignees, and `--assign=` clears them. Titles have at most 200 characters, a ticket at most 50 tags and 20 assignees, and tag names, values and assignees at most 64 characters each.
 
-**Tags.** A ticket has at most one value per tag name, such as `project:dga`. Names and values may only have letters, digits, dashes and underscores. Tags are changed one at a time, so two agents never undo each other's tags:
+**Tags.** A ticket has at most one value per tag name, such as `project:web-app`. Names and values may only have letters, digits, dashes and underscores. Tags are changed one at a time, so two agents never undo each other's tags:
 
 ```sh
-kanban ticket new OPS --title "Deploy" --priority 1 --tag project:dga,env:prod
+kanban ticket new OPS --title "Deploy" --priority 1 --tag project:web-app,env:prod
 kanban ticket tag add OPS-3 --tag needs --value human      # fails if it has a needs tag already, unless --overwrite
 kanban ticket tag remove OPS-3 --tag needs
-kanban board view OPS --tag project:dga                    # only tickets with all of these tags
+kanban board view OPS --tag project:web-app                    # only tickets with all of these tags
 ```
 
 **Assignees.** Names that the board stores but doesn't interpret. `ticket move` removes them, so name the new ones with `--assign` every time you move a ticket, even if they stay the same.

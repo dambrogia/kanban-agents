@@ -61,7 +61,7 @@ export function runAgent(config: Config, prompt: Prompt, text: string, cwd: stri
     });
 }
 
-/** API error markers only, because the log can repeat the prompt. The same markers biz-auto's runner uses. */
+/** API error markers only, because the log can repeat the prompt. */
 export function classify(log: string): 'usage' | 'auth' | 'other' {
     if (log.includes('Failed to authenticate') && log.includes('api_error')) {
         return 'auth';

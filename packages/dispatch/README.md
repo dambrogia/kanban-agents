@@ -40,7 +40,7 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 {
     "remote": "origin",
     "groups": [
-        { "boards": ["AB", "DGA"], "maxTaken": 2 },
+        { "boards": ["WEB", "API"], "maxTaken": 2 },
         { "boards": ["OPS"], "maxTaken": 1 }
     ],
     "promptsDir": "./workflows",

@@ -7,7 +7,7 @@ description: Read, create, comment on, block and move kanban tickets with the `k
 
 Output is JSON. Add `--help` to any command for its options.
 
-In a run the dispatcher started, read the `kanban-work` skill too: it covers how a run reads its ticket, writes its part, ends with a move, asks the owner and runs something on a remote host.
+In a run the dispatcher started, read the `kanban-work` skill too: it covers how a run reads its ticket, writes its part, ends with a move, asks the owner and runs something on a remote host. Where the two differ, `kanban-work` holds in a run.
 
 Your token (`KANBAN_TOKEN`) says who you are: the log shows its name for everything you do. An agent's token lets you change your own ticket and the tickets you create. You can read and comment on any ticket. `kanban whoami` shows your name and ticket.
 
@@ -20,7 +20,7 @@ kanban ticket view DEV-12 --content   # the markdown
 
 The log says what happened before you. If the ticket came back from a review, the last move has the reason.
 
-**In a run, your ticket's files are in the worktree.** `ticket view` of your own ticket shows `path`, its markdown, and `attachmentsPath`, the folder with its attachments (also `$KANBAN_TICKET_DIR`). Read and edit them as plain files: when the run ends, what you changed, added or deleted there is saved to the ticket. Don't use the commands below on your own ticket during a run, or your change and the file's would both be kept.
+**In a run, your ticket's files are in the worktree,** in `$KANBAN_TICKET_DIR`. `ticket view` of your own ticket shows `path`, its markdown, and `attachmentsPath`, the folder with its attachments. Read and edit them as plain files: when the run ends, what you changed, added or deleted there is saved to the ticket. Don't use the commands below on your own ticket during a run, or your change and the file's would both be kept.
 
 Otherwise, `attachments` lists the ticket's other files, such as a spec or a review. Read the ones your work needs, and add your own:
 

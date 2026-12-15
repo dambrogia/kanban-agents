@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { availableSkills, installSkills } from '#src/skills';
+import { availableSkills, installSkills, SKILLS_DIR } from '#src/skills';
 
 const bin = fileURLToPath(new URL('../dist/bin/console.js', import.meta.url));
 
@@ -111,7 +111,6 @@ describe('installSkills', () => {
         ['a file added', (dir) => fs.writeFileSync(join(dir, 'mine.md'), 'mine\n')],
         ['a file removed', (dir) => fs.rmSync(join(dir, 'reference', 'notes.md'))],
         ['a file changed', (dir) => fs.appendFileSync(join(dir, 'reference', 'notes.md'), 'more\n')],
-        ['its metadata removed', (dir) => fs.writeFileSync(join(dir, 'SKILL.md'), ALPHA)],
     ];
 
     it.each(edits)('keeps an edited copy, with %s, and says so', async (_, edit) => {
@@ -182,6 +181,96 @@ describe('installSkills', () => {
 
         await expect(installSkills({ source: shipped, target: tempDir(), version: '1.0.0' })).rejects.toThrow('must start with frontmatter');
     });
+
+    /** Every file of a folder, by its path in it, with its bytes. */
+    const snapshot = (dir: string) => fs.readdirSync(dir, { recursive: true }).map(String).sort()
+        .map((path) => [path, fs.statSync(join(dir, path)).isFile() ? fs.readFileSync(join(dir, path)).toString('base64') : '']);
+
+    const theirs: [string, Record<string, string>][] = [
+        ['the project\'s own skill, with its own frontmatter', { 'SKILL.md': '---\nname: alpha\ndescription: Ours.\n---\n\n# Ours\n', 'more.md': 'more\n' }],
+        ['a skill without frontmatter', { 'SKILL.md': '# Ours\n' }],
+        ['a copy whose metadata was removed', { 'SKILL.md': ALPHA, 'reference/notes.md': NOTES }],
+        ['a folder without a SKILL.md', { 'readme.txt': 'hi\n' }],
+    ];
+
+    it.each(theirs)('never replaces a folder kanban didn\'t install, %s, even with force or a yes', async (_, files) => {
+        const target = tempDir();
+        writeFiles(join(target, 'alpha'), files);
+        const before = snapshot(join(target, 'alpha'));
+        let asked = false;
+
+        const results = await installSkills({ source: source(), target, version: '1.0.0', force: true, confirm: async () => { asked = true; return true; } });
+
+        expect(results).toEqual([
+            { name: 'alpha', action: 'not-ours', path: join(target, 'alpha') },
+            { name: 'beta', action: 'installed', path: join(target, 'beta') },
+        ]);
+        expect(asked).toBe(false);
+        expect(snapshot(join(target, 'alpha'))).toEqual(before);
+    });
+
+    it('ignores dotfiles, in what ships and in the copy, and dot-folders as skills', async () => {
+        const shipped = source();
+        writeFiles(shipped, { 'alpha/.DS_Store': 'junk', 'alpha/reference/.hidden': 'junk', '.git/SKILL.md': ALPHA, '.draft/SKILL.md': ALPHA });
+        const target = tempDir();
+
+        expect(availableSkills(shipped)).toEqual(['alpha', 'beta']);
+
+        await installSkills({ source: shipped, target, version: '1.0.0' });
+        expect(fs.existsSync(join(target, 'alpha', '.DS_Store'))).toBe(false);
+        expect(fs.existsSync(join(target, 'alpha', 'reference', '.hidden'))).toBe(false);
+        // the same sha256 as without them
+        expect(read(join(target, 'alpha', 'SKILL.md'))).toContain(digest({ 'SKILL.md': ALPHA, 'reference/notes.md': NOTES }));
+
+        fs.writeFileSync(join(target, 'alpha', '.DS_Store'), 'more junk');
+        const results = await installSkills({ source: shipped, target, version: '1.0.0' });
+        expect(results.map((result) => result.action)).toEqual(['current', 'current']);
+    });
+
+    it('sees a copy turned to CRLF line endings as unchanged', async () => {
+        const shipped = source();
+        const target = tempDir();
+        await installSkills({ source: shipped, target, version: '1.0.0' });
+
+        for (const path of ['SKILL.md', join('reference', 'notes.md')]) {
+            const file = join(target, 'alpha', path);
+            fs.writeFileSync(file, read(file).replace(/\n/g, '\r\n'));
+        }
+
+        const results = await installSkills({ source: shipped, target, version: '1.0.0' });
+        expect(results[0]!.action).toMatch(/^(current|updated)$/);
+
+        // and a newer version updates it without asking
+        const newer = await installSkills({ source: shipped, target, version: '1.0.1', confirm: async () => { throw new Error('asked'); } });
+        expect(newer[0]).toEqual({ name: 'alpha', action: 'updated', path: join(target, 'alpha') });
+    });
+
+    it('installs a SKILL.md that ships with CRLF line endings', async () => {
+        const target = tempDir();
+        const results = await installSkills({ source: source(ALPHA.replace(/\n/g, '\r\n')), target, version: '1.0.0' });
+
+        expect(results[0]!.action).toBe('installed');
+        expect(read(join(target, 'alpha', 'SKILL.md'))).toMatch(/\nmetadata:\n {2}kanban-agents-version: "1.0.0"\n {2}kanban-agents-sha256: "[0-9a-f]{64}"\n---\n/);
+        expect((await installSkills({ source: source(ALPHA.replace(/\n/g, '\r\n')), target, version: '1.0.0' }))[0]!.action).toBe('current');
+    });
+
+    it('records under a metadata key the skill already has, keeping its own entries', async () => {
+        const own = '---\nname: alpha\ndescription: The first skill.\nmetadata:\n  author: someone\n  tags: [a, b]\nlicense: MIT\n---\n\n# Alpha\n';
+        const shipped = source(own);
+        const target = tempDir();
+        await installSkills({ source: shipped, target, version: '1.0.0' });
+        const file = join(target, 'alpha', 'SKILL.md');
+        const installed = read(file);
+
+        expect(installed.match(/^metadata:/gm)).toHaveLength(1);
+        expect(installed).toMatch(/^---\nname: alpha\ndescription: The first skill\.\nmetadata:\n {2}kanban-agents-version: "1\.0\.0"\n {2}kanban-agents-sha256: "[0-9a-f]{64}"\n {2}author: someone\n {2}tags: \[a, b\]\nlicense: MIT\n---\n\n# Alpha\n$/);
+
+        expect((await installSkills({ source: shipped, target, version: '1.0.0' }))[0]!.action).toBe('current');
+        expect((await installSkills({ source: shipped, target, version: '1.0.1' }))[0]!.action).toBe('updated');
+
+        fs.writeFileSync(file, read(file).replace('author: someone', 'author: someone else'));
+        expect((await installSkills({ source: shipped, target, version: '1.0.1' }))[0]!.action).toBe('edited');
+    });
 });
 
 /** The built CLI, with only HOME and PATH, so no server or client.json is involved. Not a TTY: stdin is empty. */
@@ -232,6 +321,29 @@ describe('kanban skills', () => {
         const forced = kanban(project, 'skills', 'install', name!, '--dir', dir, '--force');
         expect(JSON.parse(forced.stdout)).toEqual([{ name, action: 'replaced', path: join(dir, name!) }]);
         expect(read(join(dir, name!, 'SKILL.md'))).not.toContain('My own rule.');
+    });
+
+    it('leaves a folder it didn\'t install alone, even with --force, and says so', () => {
+        const project = tempDir();
+        const dir = join(project, 'skills');
+        const [name] = shipped;
+        fs.mkdirSync(join(dir, name!), { recursive: true });
+        fs.writeFileSync(join(dir, name!, 'SKILL.md'), '---\nname: ours\ndescription: Ours.\n---\n');
+
+        const result = kanban(project, 'skills', 'install', name!, '--dir', dir, '--force');
+
+        expect(result.code).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual([{ name, action: 'not-ours', path: join(dir, name!) }]);
+        expect(result.stderr).toContain(join(dir, name!));
+        expect(result.stderr).toContain('left alone');
+        expect(read(join(dir, name!, 'SKILL.md'))).toBe('---\nname: ours\ndescription: Ours.\n---\n');
+    });
+
+    it('ships skills named kanban-…, each in a folder of its name', () => {
+        for (const name of shipped) {
+            expect(name).toMatch(/^kanban-/);
+            expect(/^name: (.+)$/m.exec(read(join(SKILLS_DIR, name, 'SKILL.md')))?.[1]).toBe(name);
+        }
     });
 
     it('fails on an unknown skill', () => {

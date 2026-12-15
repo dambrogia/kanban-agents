@@ -1,13 +1,13 @@
 ---
-name: board-peek
+name: kanban-board-peek
 description: >
-  A quick look across every board for the owner: what waits on them, what the agents are running, what they pick up next, and anything stuck. Read-only. Use for "/board-peek [-n N]", or when asked what is going on overall.
+  A quick look across every board for the owner: what waits on them, what the agents are running, what they pick up next, and anything stuck. Read-only. Use for "/kanban-board-peek [-n N]", or when asked what is going on overall.
 argument-hint: "[-n N]"
 ---
 
-# /board-peek [-n N]
+# /kanban-board-peek [-n N]
 
-A glance at every board at once. `-n N` is how many of the next tickets to show for each queue. The default is 5. For one board in depth, there is `/board-view <board>`.
+A glance at every board at once. `-n N` is how many of the next tickets to show for each queue. The default is 5. For one board in depth, there is `/kanban-board-view <board>`.
 
 This only looks. Never move, block, edit or comment on a ticket from here.
 
@@ -21,7 +21,7 @@ For each board with unfinished tickets, run `kanban board view <board> --rows 10
 
 **The queues:** if the project's `CLAUDE.md` names the dispatchers' groups of boards, each group is one queue, with its `maxTaken`: run `kanban board peek <its boards…> -n N` for each. Otherwise, peek each board on its own.
 
-Sort tickets as `/board-view` does:
+Sort tickets as `/kanban-board-view` does:
 - **Waiting on you:** a status with `queued: false`, or blocked by a reason without a ticket. A reason like `Owner: approve CM3 on stage` is a gate approval.
 - **Running:** `takenAt` or `hold` set.
 - **Stuck:** `looping`, or stale per `health`.
@@ -60,4 +60,4 @@ One screen:
 - Quote any `health` problem under **Stuck**, with its board.
 - Leave out an empty section, except **Waiting on you**, which says `none`.
 
-End with one line: `/hitl-open` if anything waits on the owner, or `/board-view <board>` for the board that needs a look.
+End with one line: `/kanban-hitl-open` if anything waits on the owner, or `/kanban-board-view <board>` for the board that needs a look.

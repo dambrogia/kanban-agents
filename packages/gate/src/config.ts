@@ -22,6 +22,20 @@ const hostConfig = z.strictObject({
     runAs: z.exactOptional(z.string().regex(/^[a-z_][a-z0-9_-]*$/)),
     /** A request that isn't run within this time expires. */
     expiryHours: z.number().positive().max(24 * 30).default(48),
+    /**
+     * How much the gate takes before it refuses: more agents or projects on one host need more. Capped, as each wrong
+     * code is a guess at a 4-character secret.
+     */
+    limits: z.strictObject({
+        /** Wrong codes for one request, or one reset code, before it is dead. */
+        wrongPerRequest: z.int().min(1).max(100).default(10),
+        /** Wrong codes across the host within a day before the gate locks. */
+        wrongPerDay: z.int().min(1).max(1000).default(30),
+        /** Requests waiting for the owner at once. */
+        maxPending: z.int().min(1).max(100).default(5),
+        /** New codes sent to the owner in an hour. */
+        codesPerHour: z.int().min(1).max(100).default(10),
+    }).prefault({}),
 }).refine((config) => config.notify.some((sink) => sink.levels.includes('action')), 'one of the notify sinks must take the action level, which codes are sent at');
 
 export type HostConfig = Omit<z.infer<typeof hostConfig>, 'notify'> & { notify: SinkConfig[] };

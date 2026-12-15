@@ -261,17 +261,22 @@ describe('run', () => {
         expect((await gate.call('cancel ZZZ')).stderr).toMatch(/no request ZZZ/);
     });
 
-    it('kills a request after 3 wrong codes, and says so', async () => {
+    it('kills a request after 10 wrong codes, not 9, and says so', async () => {
         const gate = testGate();
         const { id, approve } = await gate.request();
         const wrong = wrongFor(approve);
 
-        expect((await gate.call(`run ${wrong}`)).stderr).toMatch(/REFUSED: wrong code$/m);
-        expect((await gate.call(`run ${wrong}`)).stderr).toMatch(/REFUSED: wrong code$/m);
-        expect((await gate.call(`run ${wrong}`)).stderr).toMatch(/is dead after 3 wrong codes/);
+        for (let i = 0; i < 9; i++) {
+            expect((await gate.call(`run ${wrong}`)).stderr).toMatch(/REFUSED: wrong code$/m);
+        }
 
-        expect(gate.store.request(id)).toMatchObject({ state: 'dead', wrong: 3 });
-        expect(gate.sink.at('warn')[0]).toContain(`request ${id} is dead after 3 wrong codes, from 10.0.0.9`);
+        expect(gate.store.request(id)).toMatchObject({ state: 'pending', wrong: 9 });
+        expect(gate.sink.at('warn')).toHaveLength(0);
+
+        expect((await gate.call(`run ${wrong}`)).stderr).toMatch(/is dead after 10 wrong codes/);
+
+        expect(gate.store.request(id)).toMatchObject({ state: 'dead', wrong: 10 });
+        expect(gate.sink.at('warn')[0]).toContain(`request ${id} is dead after 10 wrong codes, from 10.0.0.9`);
         // even the right code is refused now
         expect((await gate.call(`run ${approve}`)).stderr).toMatch(/is dead/);
     });
@@ -303,14 +308,18 @@ describe('the lockout', () => {
         }
     };
 
-    it('locks the gate after 10 wrong codes in a day, and refuses everything but reset', async () => {
+    it('locks the gate after 30 wrong codes in a day, not 29, and refuses everything but reset', async () => {
         const gate = testGate();
         const { id, approve } = await gate.request();
 
-        await wrongCodes(gate, 10);
+        await wrongCodes(gate, 29);
+        expect(gate.store.gate().lockedAt).toBeNull();
+        expect(gate.sink.at('critical')).toHaveLength(0);
+
+        await wrongCodes(gate, 1);
 
         expect(gate.store.gate().lockedAt).toBe('2026-06-15T12:00:00.000Z');
-        expect(gate.sink.at('critical')[0]).toContain('the gate is locked after 10 wrong codes in a day');
+        expect(gate.sink.at('critical')[0]).toContain('the gate is locked after 30 wrong codes in a day');
 
         for (const command of [`run ${approve}`, `status ${id}`, `cancel ${id}`, 'request user']) {
             const result = await gate.call(command, 'echo hi\n');
@@ -326,7 +335,7 @@ describe('the lockout', () => {
     it('forgets wrong codes after a day', async () => {
         const gate = testGate();
 
-        await wrongCodes(gate, 9);
+        await wrongCodes(gate, 29);
         gate.advance(24 * HOUR);
         await wrongCodes(gate, 1);
 
@@ -336,7 +345,7 @@ describe('the lockout', () => {
 
     it('unlocks with a reset code, sent at most once an hour', async () => {
         const gate = testGate();
-        await wrongCodes(gate, 10);
+        await wrongCodes(gate, 30);
 
         const asked = await gate.call('reset');
         expect(asked).toMatchObject({ code: 0, stdout: 'sent\n' });
@@ -355,15 +364,19 @@ describe('the lockout', () => {
         expect((await gate.request('echo back\n')).code).toBe(0);
     });
 
-    it('voids a reset code after 3 wrong ones, and lets another be asked for after an hour', async () => {
+    it('voids a reset code after 10 wrong ones, and lets another be asked for after an hour', async () => {
         const gate = testGate();
-        await wrongCodes(gate, 10);
+        await wrongCodes(gate, 30);
         await gate.call('reset');
         const code = /(RST-[0-9A-Z]{4})/.exec(gate.sink.at('action').at(-1)!)![1]!;
         const wrong = wrongFor(code);
 
-        expect((await gate.call(`reset ${wrong}`)).stderr).toMatch(/REFUSED: wrong code$/m);
         expect((await gate.call('reset ABC-0000')).stderr).toMatch(/REFUSED: wrong code$/m);
+
+        for (let i = 0; i < 8; i++) {
+            expect((await gate.call(`reset ${wrong}`)).stderr).toMatch(/REFUSED: wrong code$/m);
+        }
+
         expect((await gate.call(`reset ${wrong}`)).stderr).toMatch(/the reset code is void/);
         expect((await gate.call(`reset ${code}`)).stderr).toMatch(/no reset code is valid/);
         expect(gate.store.gate().lockedAt).not.toBeNull();
@@ -382,7 +395,7 @@ describe('the lockout', () => {
         expect((await gate.call('reset')).stderr).toMatch(/the gate isn't locked/);
         expect((await gate.call('reset RST-0000')).stderr).toMatch(/the gate isn't locked/);
 
-        await wrongCodes(gate, 10);
+        await wrongCodes(gate, 30);
         await gate.call('reset');
         const code = /(RST-[0-9A-Z]{4})/.exec(gate.sink.at('action').at(-1)!)![1]!;
         gate.advance(HOUR);
@@ -392,10 +405,31 @@ describe('the lockout', () => {
 
     it('refuses to reset when the code can\'t be sent', async () => {
         const gate = testGate();
-        await wrongCodes(gate, 10);
+        await wrongCodes(gate, 30);
         gate.sink.fail = true;
 
         expect((await gate.call('reset')).stderr).toMatch(/could not be sent/);
+    });
+
+    it('takes its limits from the config', async () => {
+        const gate = testGate({ limits: { wrongPerRequest: 2, wrongPerDay: 4, maxPending: 1, codesPerHour: 2 } });
+        const { id, approve } = await gate.request('echo one\n');
+
+        // one request may wait at once
+        expect((await gate.call('request user', 'echo two\n')).stderr).toMatch(/1 requests already wait/);
+
+        await gate.call(`run ${wrongFor(approve)}`);
+        expect((await gate.call(`run ${wrongFor(approve)}`)).stderr).toMatch(/is dead after 2 wrong codes/);
+        expect(gate.store.request(id)).toMatchObject({ state: 'dead', wrong: 2 });
+
+        // two codes were sent this hour
+        const third = await gate.request('echo three\n');
+        expect(third.code).toBe(0);
+        await gate.call(`cancel ${third.id}`);
+        expect((await gate.call('request user', 'echo four\n')).stderr).toMatch(/2 codes were sent to the owner in the last hour/);
+
+        await wrongCodes(gate, 2);
+        expect(gate.sink.at('critical')[0]).toContain('the gate is locked after 4 wrong codes in a day');
     });
 
     it('never names a request RST', async () => {

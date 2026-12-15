@@ -30,6 +30,7 @@ Not approving is doing nothing: the request expires, or the owner cancels it.
 
 - **`CM3`** names the request, and isn't secret. It is the first 3 characters of the base32 sha256 of the host, the mode, the ticket and the content. If a request on file already has those, the next 3 are used, and so on: an ID isn't reused while its record is kept. Asking again for the same request while it is pending gives the same ID, and sends no new code.
 - **`M9SK`** is 4 random characters. It is the only secret, and the host keeps only its hash.
+- **Who can use it:** anyone with the gate's key who has the code. Once the owner posts it on a ticket, any agent could run it, but only the script it was approved for, whose fingerprint is checked when it runs, and only once.
 - **Typing a code:** case doesn't matter, and spaces and the dash are optional. O is read as 0, and I and L as 1.
 
 ## Limits
@@ -37,10 +38,10 @@ Not approving is doing nothing: the request expires, or the owner cancels it.
 - **Scripts sent inline** (`-c` or `-`) are a command or two, shown whole in the message: at most 5 lines of 200 printable ASCII characters, with no empty lines and no more than 8 spaces in a row, so nothing can hide below or beside what shows. Anything longer goes in the repository.
 - **Repository scripts** must be a plain file (not a link) at a commit on `main`, which `request-repo` always fetches first. The message links to them rather than pasting them: the script's page on the repository's site, and what changed since its last run on that host (or that it is the first run, or the same commit), with its line count and the start of its sha256. The whole repository is unpacked at that commit, so the files next to the script are there, ignoring the repository's own export attributes, so the files are as committed.
 - **Expiry:** a request that isn't run within `expiryHours` (48 by default) expires.
-- **Wrong codes:**
-  - 3 wrong codes for one request kill it.
-  - 10 wrong codes on a host within a day lock the gate. Nothing runs until it is reset: `reset` sends an `RST-…` code, at most once an hour, valid for an hour. `reset <code>` uses it, and 3 wrong ones void it.
-- **Requests:** at most 5 wait for the owner at once, and at most 10 new codes are sent an hour on a host. Beyond that, a request is refused without sending anything.
+- **Wrong codes,** by default, set in `limits`:
+  - 10 wrong codes for one request kill it.
+  - 30 wrong codes on a host within a day lock the gate. Nothing runs until it is reset: `reset` sends an `RST-…` code, at most once an hour, valid for an hour. `reset <code>` uses it, and as many wrong ones as kill a request void it.
+- **Requests,** by default, set in `limits`: at most 5 wait for the owner at once, and at most 10 new codes are sent an hour on a host. Beyond that, a request is refused without sending anything.
 - **One run at a time on a host.** A run waits up to 15 minutes for the one before it.
 - **A dropped SSH connection doesn't stop a run.** It finishes, and its exit code and last 20 lines are recorded, shown by `status`, and sent to the owner. A run whose process died is marked finished, with an error.
 - **Records:** finished, expired, cancelled and dead requests are kept 30 days.
@@ -107,7 +108,8 @@ How a host is set up is up to whoever runs it. The gate needs:
       ],
       "env": { "TELEGRAM_BOT_TOKEN": "…", "TELEGRAM_CHAT_ID": "…" },
       "repo": { "url": "git@github.com:owner/product.git", "web": "https://github.com/owner/product", "key": "/home/deploy/.ssh/product-read" },
-      "expiryHours": 48
+      "expiryHours": 48,
+      "limits": { "wrongPerRequest": 10, "wrongPerDay": 30, "maxPending": 5, "codesPerHour": 10 }
   }
   ```
 
@@ -123,6 +125,7 @@ The config file:
   - a lockout at `critical`.
 - **The sinks' secrets** go in `env`, because an SSH session has no environment of its own.
 - **`repo`** is needed only for `request-repo`. `key` is an SSH key the user can read, and can be left out when none is needed.
+- **`limits`**, optional, each with the default shown. Raise them for a host that many agents or projects use. Each wrong code is a guess at the 4-character secret, so `wrongPerRequest` is at most 100 and `wrongPerDay` at most 1,000.
 - **`runAs`**, optional, is another user that scripts without `--root` run as, through `sudo -n -u <user>`. Left out, they run as the user the key logs in as, without sudo.
 
 **What an approval grants.** An approved `--root` request runs as root, and can do anything. Any other approved request can do whatever its user can. If that is the user that owns the gate's config and state, as it is without `runAs`, an approved script could also change the gate, such as its pending requests. Read each message, and the script it links to, with that in mind.

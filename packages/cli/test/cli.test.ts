@@ -149,17 +149,17 @@ describe('cli', { timeout: 30_000 }, () => {
 
     it('adds and removes tags one at a time', async () => {
         const { run, json } = await setup();
-        json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--tag', 'project:dga', '--tag=env:prod');
+        json('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--tag', 'project:web-app', '--tag=env:prod');
 
         expect(json('ticket', 'tag', 'add', 'DEV-1', '--tag', 'needs', '--value', 'human').tags)
-            .toEqual({ project: 'dga', env: 'prod', needs: 'human' });
+            .toEqual({ project: 'web-app', env: 'prod', needs: 'human' });
 
-        const again = run(['ticket', 'tag', 'add', 'DEV-1', '--tag', 'project', '--value', 'gs']);
+        const again = run(['ticket', 'tag', 'add', 'DEV-1', '--tag', 'project', '--value', 'web-api']);
         expect(again.code).toBe(5);
-        expect(again.err).toContain('already has the tag project:dga');
-        expect(json('ticket', 'tag', 'add', 'DEV-1', '--tag', 'project', '--value', 'gs', '--overwrite').tags.project).toBe('gs');
+        expect(again.err).toContain('already has the tag project:web-app');
+        expect(json('ticket', 'tag', 'add', 'DEV-1', '--tag', 'project', '--value', 'web-api', '--overwrite').tags.project).toBe('web-api');
 
-        expect(json('ticket', 'tag', 'remove', 'DEV-1', '--tag', 'env').tags).toEqual({ project: 'gs', needs: 'human' });
+        expect(json('ticket', 'tag', 'remove', 'DEV-1', '--tag', 'env').tags).toEqual({ project: 'web-api', needs: 'human' });
         expect(run(['ticket', 'tag', 'remove', 'DEV-1', '--tag', 'env']).code).toBe(3);
         expect(run(['ticket', 'tag', 'remove', 'DEV-1', '--tag', 'constructor']).code).toBe(3);
 
@@ -211,17 +211,17 @@ describe('cli', { timeout: 30_000 }, () => {
 
     it('shows only the tickets with all of the given tags', async () => {
         const { api, json } = await setup();
-        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, tags: { project: 'dga', env: 'prod' } });
-        await api.createTicket({ board: 'DEV', title: 'b', priority: 1, tags: { project: 'dga' } });
-        await api.createTicket({ board: 'DEV', title: 'c', priority: 1, tags: { project: 'gs' } });
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, tags: { project: 'web-app', env: 'prod' } });
+        await api.createTicket({ board: 'DEV', title: 'b', priority: 1, tags: { project: 'web-app' } });
+        await api.createTicket({ board: 'DEV', title: 'c', priority: 1, tags: { project: 'web-api' } });
 
         const ids = (...tags: string[]) => json('board', 'view', 'DEV', ...tags)
             .flatMap((column: { tickets: { id: string }[] }) => column.tickets.map((ticket) => ticket.id));
 
-        expect(ids('--tag', 'project:dga')).toEqual(['DEV-1', 'DEV-2']);
-        expect(ids('--tag', 'project:dga,env:prod')).toEqual(['DEV-1']);
-        expect(ids('--tag', 'project:dga', '--tag', 'env:dev')).toEqual([]);
-        expect(json('board', 'view', 'DEV', '--tag', 'project:gs')[0].total).toBe(1);
+        expect(ids('--tag', 'project:web-app')).toEqual(['DEV-1', 'DEV-2']);
+        expect(ids('--tag', 'project:web-app,env:prod')).toEqual(['DEV-1']);
+        expect(ids('--tag', 'project:web-app', '--tag', 'env:dev')).toEqual([]);
+        expect(json('board', 'view', 'DEV', '--tag', 'project:web-api')[0].total).toBe(1);
         expect(ids()).toHaveLength(3);
     });
 
