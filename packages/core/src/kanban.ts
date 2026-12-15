@@ -102,8 +102,18 @@ const ATTACHMENT_NAME = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za
 const MAX_NAME_PART = 255;
 const MAX_NAME = 1024;
 
-/** Who calls, from their token. */
-export type Actor = { tokenId: string; name: string; role: Role; scope: TokenScope | null };
+/** Who calls, from their token. boards limits a dispatcher to those boards: null or left out, every board. */
+export type Actor = { tokenId: string; name: string; role: Role; scope: TokenScope | null; boards?: string[] | null | undefined };
+
+/**
+ * Fails unless the caller may change tickets on this board: a dispatcher limited to some boards only changes
+ * tickets on those. Reading is open to every board.
+ */
+export function checkBoard(actor: Pick<Actor, 'name' | 'role' | 'boards'> | undefined, board: string, what: string): void {
+    if (actor?.role === 'dispatcher' && actor.boards !== null && actor.boards !== undefined && ! actor.boards.includes(board)) {
+        throw new ForbiddenError(`${actor.name} works on ${actor.boards.join(', ') || 'no boards'}, so it can't ${what} on ${board}`);
+    }
+}
 
 export type KanbanOptions = {
     /**
@@ -190,6 +200,7 @@ export class Kanban {
         };
         // checked before a number is used up
         validateTicket(draft);
+        checkBoard(this.actor, board.id, 'create tickets');
 
         return this.write(async (tx, snapshot) => {
             const ticket = validateTicket({ ...draft, id: `${board.prefix}-${await tx.nextNumber(board.prefix)}` });
@@ -376,6 +387,7 @@ export class Kanban {
         return this.write(async (tx, snapshot) => {
             const ticket = await this.find(tx, snapshot, id);
             notArchived(ticket);
+            checkBoard(this.actor, ticket.board, `comment on ${ticket.id}`);
 
             return this.view(snapshot, await this.save(tx, snapshot, ticket, { log: { type: 'comment', author, comment } }));
         });
@@ -459,6 +471,7 @@ export class Kanban {
     async pop(boardIds: string[], { statuses, maxTaken, author = this.actor?.name }: PopOptions = {}): Promise<TicketView | undefined> {
         const boards = uniqueBoards(boardIds.map((id) => this.board(id)));
         this.allow('pop tickets', ['dispatcher']);
+        boards.forEach((board) => checkBoard(this.actor, board.id, 'pop tickets'));
 
         return this.write(async (tx, snapshot) => {
             const queue = snapshot.queueOf(boards, statuses);
@@ -739,8 +752,8 @@ export class Kanban {
     }
 
     /**
-     * Fails unless the caller may change this ticket. The owner may change any. A dispatcher, if allowed, any,
-     * except that only the one holding a ticket ends or extends its run. An agent, if allowed, only the ticket of
+     * Fails unless the caller may change this ticket. The owner may change any. A dispatcher, if allowed, any on
+     * its boards, except that only the one holding a ticket ends or extends its run. An agent, if allowed, only the ticket of
      * its own run while that run holds it, and the tickets its token created while nobody holds them.
      */
     private authorize(ticket: TicketMeta, allowed: Allowed, { holder = false }: { holder?: boolean | undefined }): void {
@@ -751,6 +764,7 @@ export class Kanban {
         }
 
         this.allow(`change ${ticket.id} this way`, allowed);
+        checkBoard(actor, ticket.board, `change ${ticket.id}`);
 
         if (actor.role === 'dispatcher' && holder && ticket.hold?.token !== undefined && ticket.hold.token !== actor.tokenId) {
             throw new ForbiddenError(`${ticket.id} is held by another dispatcher's run (${ticket.hold.by})`);
@@ -976,7 +990,8 @@ function withoutUndefined<T extends object>(value: T): T {
     return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
 }
 
-function checkAttachmentName(name: string): void {
+/** Throws an InvalidError unless the name can be an attachment's. */
+export function checkAttachmentName(name: string): void {
     if (! ATTACHMENT_NAME.test(name)) {
         throw new InvalidError(`"${name}" must be letters, digits, dots, dashes and underscores, with / between folders`);
     }

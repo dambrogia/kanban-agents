@@ -3,7 +3,7 @@ import type { Role, Storage, TokenRecord, TokenScope } from '@kanban-agents/core
 import { UnauthorizedError } from './errors.js';
 
 /** Who is calling, from their token. */
-export type Caller = { id: string; name: string; role: Role; scope: TokenScope | null };
+export type Caller = { id: string; name: string; role: Role; scope: TokenScope | null; boards: string[] | null };
 
 const PREFIX = 'kanban_';
 
@@ -14,8 +14,8 @@ export function hashSecret(token: string): string {
 /** Creates a token and returns it with its secret, which is shown once and only kept as a hash. */
 export async function createToken(
     storage: Storage,
-    { name, role, scope = null, createdBy = null, minutes }: {
-        name: string; role: Role; scope?: TokenScope | null; createdBy?: string | null; minutes?: number | undefined;
+    { name, role, scope = null, boards = null, createdBy = null, minutes }: {
+        name: string; role: Role; scope?: TokenScope | null; boards?: string[] | null; createdBy?: string | null; minutes?: number | undefined;
     },
 ): Promise<TokenRecord & { token: string }> {
     const token = `${PREFIX}${randomBytes(32).toString('base64url')}`;
@@ -25,6 +25,7 @@ export async function createToken(
         name,
         role,
         scope,
+        boards,
         createdBy,
         createdAt: new Date(now).toISOString(),
         expiresAt: minutes === undefined ? null : new Date(now + minutes * 60_000).toISOString(),
@@ -55,5 +56,5 @@ export async function authenticate(storage: Storage, header: string | undefined)
         throw new UnauthorizedError(`The token expired at ${found.expiresAt}`);
     }
 
-    return { id: found.id, name: found.name, role: found.role, scope: found.scope };
+    return { id: found.id, name: found.name, role: found.role, scope: found.scope, boards: found.boards };
 }

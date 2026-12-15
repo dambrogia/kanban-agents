@@ -147,7 +147,7 @@ describe('kanban-server', () => {
         });
 
         const whoami = await fetch(`${running.url}/whoami`, { headers: { Authorization: `Bearer ${printed.token}` } });
-        expect(await whoami.json()).toEqual({ name: 'owner', role: 'human', scope: null });
+        expect(await whoami.json()).toEqual({ name: 'owner', role: 'human', scope: null, boards: null });
     });
 
     it('refuses a token for an agent, a bad name or days, and needs a database', { timeout: 30_000 }, () => {

@@ -1,6 +1,7 @@
 import { z } from '@hono/zod-openapi';
-import { ArchivedSchema, ConfigVersionSchema, NewTokenSchema, OutboxEntrySchema, TokenSchema } from '@kanban-agents/api';
-import { Board, ConfigError, NotFoundError, validateConfig } from '@kanban-agents/core';
+import { ArchivedSchema, ConfigVersionSchema, ImportedSchema, NewTokenSchema, OutboxEntrySchema, TokenSchema } from '@kanban-agents/api';
+import { Board, ConfigError, InvalidError, NotFoundError, validateConfig } from '@kanban-agents/core';
+import { exportArchive, importArchive } from '../archive.js';
 import { createToken } from '../auth.js';
 import { route, type App, type Context } from '../app.js';
 
@@ -61,14 +62,26 @@ export function registerAdmin(app: App, context: Context): void {
 
     app.openapi(route({
         method: 'post', path: '/admin/tokens', roles, status: 201,
-        summary: 'Create a token for the owner or a dispatcher. The secret is only in this response. Agent tokens come from /dispatch/agent-tokens',
-        request: body(z.object({ name: z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes'), role: z.enum(['human', 'dispatcher']), days: z.int().positive().max(3650).optional() })),
+        summary: 'Create a token for the owner or a dispatcher. The secret is only in this response. Agent tokens come from /dispatch/agent-tokens. '
+            + 'boards limits a dispatcher to changing tickets on those boards: every board when left out',
+        request: body(z.object({
+            name: z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes'),
+            role: z.enum(['human', 'dispatcher']),
+            days: z.int().positive().max(3650).optional(),
+            boards: z.array(z.string().min(1).max(64)).min(1).max(100).optional(),
+        })),
         response: NewTokenSchema,
     }), async (c) => {
         const caller = c.get('caller');
-        const { name, role, days } = c.req.valid('json');
+        const { name, role, days, boards } = c.req.valid('json');
 
-        return c.json(await createToken(context.storage, { name, role, createdBy: caller.name, minutes: days === undefined ? undefined : days * 24 * 60 }), 201);
+        if (boards !== undefined && role !== 'dispatcher') {
+            throw new InvalidError('Only a dispatcher token can be limited to boards');
+        }
+
+        return c.json(await createToken(context.storage, {
+            name, role, boards: boards === undefined ? null : await boardIds(context, boards), createdBy: caller.name, minutes: days === undefined ? undefined : days * 24 * 60,
+        }), 201);
     });
 
     app.openapi(route({
@@ -97,4 +110,54 @@ export function registerAdmin(app: App, context: Context): void {
 
         return c.json(archived.map(({ id, updatedAt, archivedAt }) => ({ id, updatedAt, archivedAt })), 200);
     });
+
+    app.openapi(route({
+        method: 'get', path: '/admin/export', roles,
+        summary: 'The whole server as a tar, as one consistent state: board configs, counters, the owner\'s and dispatchers\' tokens, '
+            + 'every ticket with its markdown, attachments and log. Ends with manifest.json: an export without one was cut off',
+        response: z.string().openapi({ format: 'binary' }), responseType: 'application/x-tar',
+    }), async (c) => {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+
+        // not JSON, which the route's typing expects
+        return c.body(exportArchive(context.storage, c.get('caller').name), 200, {
+            'Content-Type': 'application/x-tar',
+            'Content-Disposition': `attachment; filename="kanban-${stamp}.tar"`,
+        }) as never;
+    });
+
+    app.openapi(route({
+        method: 'post', path: '/admin/import', roles,
+        summary: 'Restore an export into an empty server, in one transaction: all of it, or nothing. Every file is checked against the manifest. '
+            + 'Runs that held tickets are dropped, so dispatchers pick them up again',
+        request: { body: { content: { 'application/x-tar': { schema: z.string().openapi({ format: 'binary' }) } }, required: true } },
+        response: ImportedSchema,
+    }), async (c) => {
+        const body = c.req.raw.body;
+
+        if (body === null) {
+            throw new InvalidError('Send the export as the request body');
+        }
+
+        return c.json(await importArchive(context.storage, body), 200);
+    });
+}
+
+/** The boards' IDs, found by ID or prefix in the config that is applied. Taken as they are before there is one. */
+async function boardIds(context: Context, boards: string[]): Promise<string[]> {
+    const applied = await context.storage.transaction((tx) => tx.configs.current(), { readonly: true });
+
+    if (applied === undefined) {
+        return [...new Set(boards)];
+    }
+
+    const config = validateConfig(applied.config);
+
+    return [...new Set(boards.map((board) => {
+        try {
+            return Board.find(config, board).id;
+        } catch {
+            throw new InvalidError(`Board ${board} is not in the config. There are: ${Board.all(config).map((found) => found.id).join(', ')}`);
+        }
+    }))];
 }

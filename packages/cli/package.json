@@ -37,6 +37,7 @@
     },
     "dependencies": {
         "@commander-js/extra-typings": "^15.1.0",
+        "@kanban-agents/backup": "*",
         "@kanban-agents/client": "*",
         "commander": "^15.1.0"
     },

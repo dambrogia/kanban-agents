@@ -15,6 +15,11 @@ import type { Ticket, TicketMeta } from './ticket.js';
  */
 export interface Storage {
     transaction<T>(work: (tx: Tx) => Promise<T>, options?: { readonly?: boolean }): Promise<T>;
+    /**
+     * A read-only transaction for a long read, such as an export, that doesn't hold up the transactions of this
+     * process while it runs. It sees one consistent state throughout.
+     */
+    longRead<T>(work: (tx: Tx) => Promise<T>): Promise<T>;
     close(): Promise<void>;
 }
 
@@ -51,6 +56,8 @@ export type TokenRecord = {
     name: string;
     role: Role;
     scope: TokenScope | null;
+    /** The boards a dispatcher may work on. Null: every board. */
+    boards: string[] | null;
     createdBy: string | null;
     createdAt: string;
     expiresAt: string | null;
@@ -141,8 +148,37 @@ export interface ConfigStore {
     add(config: unknown, appliedBy: string, appliedAt: string): Promise<ConfigVersion>;
 }
 
+/** A token as it is stored, with the hash of its secret: only for an export and its import. */
+export type StoredToken = TokenRecord & { secretHash: string };
+
+/** A log record as it is stored, with its ticket and board. */
+export type StoredLog = { ticket: string; board: string; entry: LogEntry; activity: Activity | null };
+
+/** What an export reads and an import writes, besides tickets and their attachments. */
+export interface ExportStore {
+    /** No ticket, board counter or config: what an import needs. */
+    empty(): Promise<boolean>;
+    /** Every config that was applied, oldest first. */
+    configs(): Promise<ConfigVersion[]>;
+    /** Adds a config with its version, as it was. */
+    putConfig(config: ConfigVersion): Promise<void>;
+    /** The last ticket number of each prefix. */
+    counters(): Promise<Record<string, number>>;
+    putCounter(prefix: string, last: number): Promise<void>;
+    /** Every token, oldest first. */
+    tokens(): Promise<StoredToken[]>;
+    /** Every ticket, archived ones too. */
+    ticketIds(): Promise<string[]>;
+    /** Every ticket's log, in the order it was written: at most limit records after seq. */
+    log(after: number, limit: number): Promise<(StoredLog & { seq: number })[]>;
+    /** Appends these records, in this order. */
+    putLog(log: StoredLog[]): Promise<void>;
+}
+
 export interface Tx {
     tokens: TokenStore;
+    /** What an export reads and an import writes. */
+    exports: ExportStore;
     configs: ConfigStore;
     /** Written in the same transaction as the change it is about, so a notification never goes out for a change that failed. */
     outbox: OutboxStore;

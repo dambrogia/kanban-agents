@@ -26,7 +26,7 @@ describe('the client', () => {
     it('reads boards and their state', async () => {
         await human.createTicket({ board: 'DEV', title: 'Fix login', priority: 1, status: 'ready', tags: { area: 'ui' } });
 
-        expect(await human.whoami()).toEqual({ name: 'human', role: 'human', scope: null });
+        expect(await human.whoami()).toEqual({ name: 'human', role: 'human', scope: null, boards: null });
         expect((await human.boards()).map((board) => board.prefix)).toEqual(['DEV']);
         expect(await human.board('DEV')).toMatchObject({ id: 'development', wipLimit: 3 });
         expect((await human.statuses('DEV', 'todo')).map((status) => status.id)).toEqual(['backlog', 'ready']);

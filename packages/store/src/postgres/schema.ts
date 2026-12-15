@@ -92,6 +92,8 @@ export const tokens = pgTable('tokens', {
     role: text('role').$type<Role>().notNull(),
     secretHash: text('secret_hash').notNull().unique(),
     scope: json('scope').$type<TokenScope>(),
+    /** A dispatcher's boards. Null: every board. */
+    boards: json('boards').$type<string[]>(),
     createdBy: text('created_by'),
     createdAt: text('created_at').notNull(),
     expiresAt: text('expires_at'),

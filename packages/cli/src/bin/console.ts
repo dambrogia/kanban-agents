@@ -21,5 +21,6 @@ try {
     await program.parseAsync();
 } catch (error) {
     console.error(`error: ${error instanceof Error ? error.message : error}`);
-    process.exitCode = error instanceof ApiError ? error.code : 1;
+    // a backup config that is wrong or missing is a config error, as the server's is
+    process.exitCode = error instanceof ApiError ? error.code : error instanceof Error && error.name === 'BackupConfigError' ? 4 : 1;
 }

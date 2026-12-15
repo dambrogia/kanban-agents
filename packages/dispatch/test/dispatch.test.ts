@@ -469,6 +469,18 @@ describe('the tick', () => {
         expect((await run(p)).started).toEqual(['DEV-1', 'OPS-1']);
     });
 
+    it('skips a group with boards its token may not take tickets on, says so, and runs the others', async () => {
+        const p = await product({ groups: [{ boards: ['DEV'], maxTaken: 1 }, { boards: ['OPS'], maxTaken: 1 }], conflicts: { board: 'DEV', status: 'ready' } });
+        process.env.KANBAN_TOKEN = p.cli('token', 'create', 'dispatch-dev', '--role', 'dispatcher', '--boards', 'DEV').token;
+        for (const board of ['DEV', 'OPS']) {
+            p.cli('ticket', 'new', board, '--title', 'a', '--priority', '1', '--status', 'ready');
+        }
+
+        expect((await run(p)).started).toEqual(['DEV-1']);
+        expect(p.cli('ticket', 'view', 'OPS-1').takenAt).toBeNull();
+        expect(await notified(p)).toContainEqual(expect.stringMatching(/^error \[dispatch-dev\] dispatch-dev may not take tickets on OPS, so the group of OPS is skipped/));
+    });
+
     it('recovers a run whose supervisor died', async () => {
         const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');

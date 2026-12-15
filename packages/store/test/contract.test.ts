@@ -174,16 +174,22 @@ describe.each(backends)('%s storage', () => {
     it('keeps tokens by the hash of their secret, and revokes them one by one or per ticket', async () => {
         const store = await storage();
         const token = (id: string, changes: Partial<TokenRecord> = {}): TokenRecord => ({
-            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: AT }, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null, ...changes,
+            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: AT }, boards: null, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null, ...changes,
         });
         await store.transaction(async (tx) => {
             await tx.tokens.insert(token('human', { role: 'human', scope: null, createdBy: null }), 'hash-h');
+            await tx.tokens.insert(token('d1', { role: 'dispatcher', scope: null, boards: ['WEB', 'API'], createdBy: 'human' }), 'hash-d');
             await tx.tokens.insert(token('a1'), 'hash-1');
             await tx.tokens.insert(token('a2', { scope: { ticket: 'DEV-2', run: 'r2', holdAt: AT } }), 'hash-2');
         });
 
         expect(await store.transaction((tx) => tx.tokens.bySecret('hash-h'))).toEqual(token('human', { role: 'human', scope: null, createdBy: null }));
         expect(await store.transaction((tx) => tx.tokens.bySecret('nope'))).toBeUndefined();
+        // a dispatcher's boards, in their order
+        expect(await store.transaction((tx) => tx.tokens.bySecret('hash-d'))).toEqual(token('d1', { role: 'dispatcher', scope: null, boards: ['WEB', 'API'], createdBy: 'human' }));
+        expect((await store.transaction((tx) => tx.tokens.byId('d1')))?.boards).toEqual(['WEB', 'API']);
+        expect((await store.transaction((tx) => tx.tokens.list())).find((found) => found.id === 'd1')?.boards).toEqual(['WEB', 'API']);
+        await store.transaction((tx) => tx.tokens.revoke('d1', AT));
         expect((await store.transaction((tx) => tx.tokens.byId('a1')))?.name).toBe('a1');
         await store.transaction((tx) => tx.tokens.seen('human', '2026-06-15T12:05:00.000Z'));
         expect((await store.transaction((tx) => tx.tokens.byId('human')))?.lastSeenAt).toBe('2026-06-15T12:05:00.000Z');
@@ -192,12 +198,12 @@ describe.each(backends)('%s storage', () => {
         expect(await store.transaction((tx) => tx.tokens.revoke('a2', AT))).toBe(true);
         expect(await store.transaction((tx) => tx.tokens.revoke('a2', AT))).toBe(false);
         expect((await store.transaction((tx) => tx.tokens.list())).map((found) => [found.id, found.revokedAt])).toEqual([
-            ['a1', AT], ['a2', AT], ['human', null],
+            ['a1', AT], ['a2', AT], ['d1', AT], ['human', null],
         ]);
         // only revoked or expired agent tokens, and only those older than the cutoff
         expect(await store.transaction((tx) => tx.tokens.prune('2026-06-15T11:00:00.000Z'))).toBe(0);
         expect(await store.transaction((tx) => tx.tokens.prune('2026-06-16T00:00:00.000Z'))).toBe(2);
-        expect((await store.transaction((tx) => tx.tokens.list())).map((found) => found.id)).toEqual(['human']);
+        expect((await store.transaction((tx) => tx.tokens.list())).map((found) => found.id)).toEqual(['d1', 'human']);
     });
 
     it('keeps every applied config, and knows the current one', async () => {
@@ -288,7 +294,7 @@ describe.each(backends)('%s storage', () => {
                 await tx.putAttachment('DEV-1', name, new Uint8Array([1]), AT);
             }
             for (const id of ['b', 'B', '_', 'a']) {
-                await tx.tokens.insert({ id, name: id, role: 'human', scope: null, createdBy: null, createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null }, `hash-${id}`);
+                await tx.tokens.insert({ id, name: id, role: 'human', scope: null, boards: null, createdBy: null, createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null }, `hash-${id}`);
             }
         });
 

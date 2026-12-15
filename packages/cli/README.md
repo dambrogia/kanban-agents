@@ -31,7 +31,7 @@ kanban board list
 | Role | May |
 |---|---|
 | `human` | Everything: apply the config, create tokens, move tickets out of statuses where people decide, lift blockers that are reasons |
-| `dispatcher` | Read, take tickets from the queue and run work on them (`kanban dispatch …`), create tickets and comment |
+| `dispatcher` | Read, take tickets from the queue and run work on them (`kanban dispatch …`), create tickets and comment. Created with `--boards WEB,API`, only on those boards |
 | `agent` | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created. Its token comes from the dispatcher for one run |
 
 ## Skills
@@ -152,6 +152,8 @@ Run `kanban --help` for the groups, `kanban <group> --help` for their commands, 
 | `config` | `apply` and `show` the board config. For the owner |
 | `token` | `create`, `list` and `revoke` tokens. For the owner |
 | `whoami` | The name, role and scope of your token |
+| `export`, `import` | Save the whole server into a folder, and restore one into an empty server. For the owner. See [Backups](#backups) |
+| `backup` | `export`, `list` and `import` backups in S3 or Cloudflare R2. For the owner. See [Backups](#backups) |
 | `skills` | `list` the skills that ship, and `install` them into a project. Needs no server. See [Skills](#skills) |
 
 Output is JSON, except for `board view --table`, `board blocked --table` and `ticket view --content`. Errors go to stderr.
@@ -169,7 +171,7 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 | 1 | General, including wrong options, input that breaks a rule, and a server that can't be reached |
 | 2 | Move not allowed: no edge, blocked, or the board is at its WIP limit |
 | 3 | Board, column, status or ticket not found |
-| 4 | Invalid or missing config: the board config, no config applied yet, or no `KANBAN_URL`/token |
+| 4 | Invalid or missing config: the board config, no config applied yet, no `KANBAN_URL`/token, or no backup bucket |
 | 5 | Someone else changed the ticket first |
 | 6 | `board health` found a problem |
 | 7 | Not allowed for your token: wrong role, another agent's ticket, or a token that is unknown, revoked or expired |
@@ -273,6 +275,28 @@ Names are letters, digits, dots, dashes and underscores, with `/` between folder
 Run `board health` from cron and not from the dispatcher: if the dispatcher is what died, it can't report that. Make `--minutes` longer than the time between two runs of the dispatcher.
 
 Cron reads `~/.config/kanban/client.json` of the user it runs as. `archive` needs the owner's token. Cron has a short `PATH`, so you may need the full path to `kanban` and `node`. `board stale` only reports, so let the dispatcher run it: it decides what to do with each ticket.
+
+## Backups
+
+```sh
+kanban export ./kanban-2026-12-15        # the whole server into a new folder
+kanban import ./kanban-2026-12-15        # into an empty server: all of it, or nothing
+```
+
+An export is one consistent state of the server, taken while it keeps working: every board config, the board counters, the owner's and dispatchers' tokens, and every ticket, archived ones too, with its markdown, attachments and log. Agent tokens, notifications waiting to be sent and runs in progress are left out: a ticket a run held comes back free, so a dispatcher picks it up again.
+
+The folder holds plain files, with `manifest.json` listing the size and sha256 of each. `export` only puts the folder in place once every file matches. `import` checks the folder before sending anything, and the server checks it again as it restores. It only goes into a server without tickets or a config, such as a fresh one with only a bootstrap token, and its ticket numbers go on where the export's left off. It works across stores, so it can also move a server from sqlite to postgres.
+
+`kanban backup` keeps exports in an S3 bucket, or one on Cloudflare R2, through [`@kanban-agents/backup`](../backup/README.md):
+
+```sh
+kanban backup export --prefix hourly     # uploads hourly/kanban-<time>.tar.gz
+kanban backup list --prefix hourly       # newest first
+kanban backup import --prefix hourly     # the latest, into an empty server
+kanban backup import hourly/kanban-2026-12-15T09-00-00Z.tar.gz
+```
+
+The bucket is in `~/.config/kanban/backup.json`, `--config <file>` or `KANBAN_BACKUP_CONFIG`, and the credentials come from the AWS environment or a profile. The backup package's README has the config, R2 and S3 setup, and schedules.
 
 ## Development
 

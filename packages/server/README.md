@@ -27,9 +27,10 @@ Then apply a board config with the owner's token: `kanban config apply kanban.co
 | Role | Gets its token from | May |
 |---|---|---|
 | `human` | `kanban-server token create`, or another owner with `kanban token create` | Everything |
-| `dispatcher` | The owner, with `kanban token create <name> --role dispatcher` | Read, the `/dispatch` routes, create tickets, comment |
+| `dispatcher` | The owner, with `kanban token create <name> --role dispatcher [--boards WEB,API]` | Read, the `/dispatch` routes, create tickets, comment. With boards, only on those boards |
 | `agent` | Its dispatcher, for one run on a held ticket | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created |
 
+- **A dispatcher's boards:** a dispatcher token created with `boards` changes tickets only on those boards: it pops, holds, runs, delays, blocks, comments on and creates tickets there, and gets agent tokens and sends notifications only for their tickets. It still reads every board. A pop that names another board is refused whole (403, exit 7). Boards are given by ID or prefix and kept as IDs. Without `boards`, a dispatcher works on every board.
 - **Secrets:** only the sha256 of a secret is stored. The secret is shown once, when the token is created.
 - **Authors:** the log shows the token's name for everything done with it, such as `human`, `dispatch-dev`, or `builder (DEV-12 3f9a)` for an agent.
 - **The owner's statuses:** only `human` moves a ticket out of a status with `queued: false`, and lifts blockers that are reasons.
@@ -112,10 +113,47 @@ Every error is JSON, `{ "error", "message", "code" }`, where `code` is the exit 
 
 `KANBAN_DB_URL` picks the store (see [`packages/store`](../store/README.md)):
 
-- **sqlite:** one file, in WAL mode, for one server. Back it up with `sqlite3 kanban.db ".backup <file>"`, which is safe while the server runs. Copying the file isn't.
-- **postgres:** for several servers, or more writers than sqlite's single writer handles comfortably. The database user needs to create tables in its schema. No extensions are needed. Back it up with `pg_dump`.
+- **sqlite:** one file, in WAL mode, for one server. Copying the file while the server runs isn't safe.
+- **postgres:** for several servers, or more writers than sqlite's single writer handles comfortably. The database user needs to create tables in its schema. No extensions are needed.
+
+**Backups:** `kanban export` and `kanban import` work on either store, and move a server between them (see [Export and import](#export-and-import)). `kanban backup` uploads exports to S3 or Cloudflare R2 on a schedule: see [`packages/backup`](../backup/README.md). `sqlite3 kanban.db ".backup <file>"` and `pg_dump` work too, for one store.
 
 `serve` checks the database before it listens: one that can't be reached, or a wrong password, ends the process with exit code 1, so its supervisor can restart it. If the connection is lost later, requests fail until it is back, then work again.
+
+## Export and import
+
+`GET /admin/export` returns the whole server as a tar, and `POST /admin/import` restores one into an empty server. Both are for the owner. `kanban export <dir>` and `kanban import <dir>` call them, and `kanban backup` sends exports to S3 or R2. An export works on either store, so it also moves a server from sqlite to postgres, or back.
+
+**What's in it:**
+- every board config that was applied, with its version;
+- each prefix's ticket counter, so restored boards don't give a number again;
+- the owner's and dispatchers' tokens, with their boards and the sha256 of their secrets, so they keep working after a restore;
+- every ticket, archived ones too, with its markdown, attachments and log.
+
+**What isn't:** agent tokens, which only last one run; the notification outbox; the workers lease.
+
+**Consistency:** an export reads one state in a single read-only transaction, while the server goes on working. On sqlite, it reads on a connection of its own, so it holds up no other request.
+
+**The format:** a POSIX tar of plain files, in this order:
+
+| File | |
+|---|---|
+| `configs.json` | The configs, oldest first |
+| `counters.json` | The last ticket number of each prefix |
+| `tokens.json` | The tokens, with `secretHash` |
+| `tickets/<ID>/ticket.json`, `ticket.md`, `attachments/<name>` | Each ticket, by prefix and number: its fields with a list of its attachments, its markdown, then its attachments |
+| `log/<n>.jsonl` | Every log record, in the order it was written, 5,000 to a file |
+| `manifest.json` | Last: the format's version, when and by whom it was exported, the counts, and the size and sha256 of every file before it |
+
+An export without its manifest was cut off.
+
+**An import:**
+- only goes into an empty server: no ticket, counter or config. Otherwise it's refused with 409 (code 5);
+- runs in one transaction, as the tar arrives: all of it goes in, or nothing does;
+- checks every file against the manifest, the order of the files, each ticket's fields, each attachment's sha256, and that no ticket is past its counter. Anything off is refused with 400 (code 1);
+- drops the run of a ticket that was held: no hold, pending move or `takenAt`, so a dispatcher picks it up again. A ticket a person took without a hold stays taken.
+
+**Keep exports private.** They hold every ticket, and the token hashes let anyone who restores one use the same tokens.
 
 ## Development
 

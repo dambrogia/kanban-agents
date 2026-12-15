@@ -36,6 +36,13 @@
       "when": 1797307800232,
       "tag": "0004_leases",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797365621050,
+      "tag": "0005_token_boards",
+      "breakpoints": true
     }
   ]
 }

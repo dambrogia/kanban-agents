@@ -10,6 +10,7 @@
         "packages/notify",
         "packages/server",
         "packages/client",
+        "packages/backup",
         "packages/cli",
         "packages/dispatch",
         "packages/gate"

@@ -61,6 +61,9 @@ const routes: Record<string, { roles: Role[]; call: (context: { otherAgentToken:
     'POST /admin/tokens': { roles: OWNER, call: () => ({ path: '/admin/tokens', body: { name: 'dispatch-ops', role: 'dispatcher' } }) },
     'DELETE /admin/tokens/{tokenId}': { roles: OWNER, call: ({ humanTokenId }) => ({ path: `/admin/tokens/${humanTokenId}` }) },
     'POST /admin/archive': { roles: OWNER, call: () => ({ path: '/admin/archive', body: { days: 30 } }) },
+    'GET /admin/export': { roles: OWNER, call: () => ({ path: '/admin/export' }) },
+    // the server has tickets, so the owner's import is refused as a conflict, after the role check
+    'POST /admin/import': { roles: OWNER, call: () => ({ path: '/admin/import', bytes: new Uint8Array(1024) }) },
 };
 
 /** DEV-1 popped and held by the dispatcher with an agent token, DEV-2 waiting, and a spare token of each kind to revoke. */
@@ -189,7 +192,7 @@ describe('agent tokens', () => {
 
         expect(await call(tokens.dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-2', run: 'r1', name: 'builder', minutes: 5 }))
             .toMatchObject({ status: 409, body: { error: 'ConflictError', code: 5 } });
-        expect((await call(tokens.agent, 'GET', '/whoami')).body).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: expect.any(String) } });
+        expect((await call(tokens.agent, 'GET', '/whoami')).body).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: expect.any(String) }, boards: null });
     });
 
     it.each(['commit', 'abort'])('are revoked by %s', async (end) => {
@@ -336,5 +339,78 @@ describe('another dispatcher', () => {
         expect(await call(other, 'DELETE', `/dispatch/agent-tokens/${otherAgentToken}`)).toMatchObject({ status: 403, body: { code: 7 } });
         expect((await call(tokens.human, 'POST', '/dispatch/tickets/DEV-1/heartbeat', {})).status).toBe(200);
         expect((await call(tokens.human, 'POST', '/dispatch/tickets/DEV-1/commit', {})).status).toBe(200);
+    });
+});
+
+describe('a dispatcher limited to boards', () => {
+    /** DEV as in world, and an OPS board with OPS-1 ready, for a dispatcher limited to DEV. */
+    async function scoped() {
+        const context = await world((config) => {
+            config.boards.operations = { ...structuredClone(config.boards.development), prefix: 'OPS', label: 'Operations' };
+        });
+        const { call, tokens } = context;
+        expect((await call(tokens.human, 'POST', '/tickets', { board: 'operations', title: 'Restart', priority: 1, status: 'ready' })).status).toBe(201);
+        const created = await call(tokens.human, 'POST', '/admin/tokens', { name: 'dispatch-dev', role: 'dispatcher', boards: ['DEV'] });
+
+        return { ...context, created, devOnly: created.body.token as string };
+    }
+
+    it('is created with the boards by ID, found by ID or prefix, and shows them', async () => {
+        const { call, tokens, created, devOnly } = await scoped();
+
+        expect(created).toMatchObject({ status: 201, body: { role: 'dispatcher', boards: ['development'] } });
+        expect((await call(devOnly, 'GET', '/whoami')).body).toEqual({ name: 'dispatch-dev', role: 'dispatcher', scope: null, boards: ['development'] });
+        expect((await call(tokens.human, 'GET', '/admin/tokens')).body.find((found: { name: string }) => found.name === 'dispatch-dev').boards).toEqual(['development']);
+        // a token without boards works on every board, as before
+        expect((await call(tokens.dispatcher, 'GET', '/whoami')).body.boards).toBeNull();
+    });
+
+    it('refuses boards that are not in the config, and boards for the owner', async () => {
+        const { call, tokens } = await scoped();
+
+        expect(await call(tokens.human, 'POST', '/admin/tokens', { name: 'dispatch-x', role: 'dispatcher', boards: ['NOPE'] }))
+            .toMatchObject({ status: 400, body: { message: expect.stringMatching(/Board NOPE is not in the config. There are: development, operations/) } });
+        expect((await call(tokens.human, 'POST', '/admin/tokens', { name: 'owner-x', role: 'human', boards: ['DEV'] })).status).toBe(400);
+        expect((await call(tokens.human, 'POST', '/admin/tokens', { name: 'dispatch-x', role: 'dispatcher', boards: [] })).status).toBe(400);
+    });
+
+    it('pops, holds and runs tickets on its boards only, and still reads every board', async () => {
+        const { call, devOnly } = await scoped();
+
+        expect(await call(devOnly, 'POST', '/dispatch/pop', { boards: ['OPS'] }))
+            .toMatchObject({ status: 403, body: { code: 7, message: expect.stringMatching(/dispatch-dev works on development, so it can't pop tickets on operations/) } });
+        // a queue that names another board is refused whole, rather than quietly skipping it
+        expect((await call(devOnly, 'POST', '/dispatch/pop', { boards: ['DEV', 'OPS'] })).status).toBe(403);
+        expect((await call(devOnly, 'POST', '/dispatch/pop', { boards: ['DEV'] })).body.id).toBe('DEV-2');
+
+        for (const [path, body] of [
+            ['/dispatch/tickets/OPS-1/hold', { by: 'run-9' }],
+            ['/dispatch/tickets/OPS-1/delay', { minutes: 5 }],
+            ['/dispatch/tickets/OPS-1/assign', { assignees: ['builder'] }],
+            ['/dispatch/tickets/OPS-1/release', {}],
+            ['/dispatch/tickets/OPS-1/block', { reason: 'Owner: a key' }],
+            ['/dispatch/agent-tokens', { ticket: 'OPS-1', run: 'r9', name: 'builder', minutes: 5 }],
+            ['/dispatch/events', { level: 'info', message: 'about OPS', ticket: 'OPS-1' }],
+            ['/tickets', { board: 'operations', title: 'Conflict', priority: 1 }],
+            ['/tickets/OPS-1/comments', { comment: 'note' }],
+        ] as const) {
+            expect(await call(devOnly, 'POST', path, body), path).toMatchObject({ status: 403, body: { code: 7 } });
+        }
+
+        expect((await call(devOnly, 'POST', '/tickets', { board: 'DEV', title: 'Conflict', priority: 1 })).status).toBe(201);
+        expect((await call(devOnly, 'POST', '/tickets/DEV-2/comments', { comment: 'note' })).status).toBe(200);
+        expect((await call(devOnly, 'POST', '/dispatch/events', { level: 'info', message: 'not about a ticket' })).status).toBe(200);
+        expect((await call(devOnly, 'GET', '/tickets/OPS-1')).status).toBe(200);
+        expect((await call(devOnly, 'GET', '/peek?boards=OPS')).status).toBe(200);
+    });
+
+    it('gets agent tokens only for tickets on its boards, even one held without a token', async () => {
+        const { call, tokens, devOnly } = await scoped();
+        // the owner holds OPS-1, so the hold names no dispatcher's token
+        await call(tokens.human, 'POST', '/dispatch/pop', { boards: ['OPS'] });
+        expect((await call(tokens.human, 'POST', '/dispatch/tickets/OPS-1/hold', { by: 'owner-run' })).status).toBe(200);
+
+        expect(await call(devOnly, 'POST', '/dispatch/agent-tokens', { ticket: 'OPS-1', run: 'r9', name: 'builder', minutes: 5 }))
+            .toMatchObject({ status: 403, body: { code: 7 } });
     });
 });

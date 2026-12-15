@@ -51,6 +51,7 @@ describe('bad requests', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         const broken: Storage = {
             transaction: async () => { throw new Error('SQLITE_CORRUPT: database disk image is malformed at /var/lib/kanban'); },
+            longRead: async () => { throw new Error('SQLITE_CORRUPT: database disk image is malformed at /var/lib/kanban'); },
             close: async () => {},
         };
         const response = await createApp(broken).app.request('/boards', { headers: { Authorization: 'Bearer kanban_x' } });

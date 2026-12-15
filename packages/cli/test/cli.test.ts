@@ -414,9 +414,9 @@ describe('cli', { timeout: 30_000 }, () => {
         const agent = agentFor(context, 'DEV-1');
         expect(agent).toMatchObject({ name: 'builder (DEV-1 r1)', token: expect.any(String) });
 
-        expect(context.json('whoami')).toEqual({ name: 'human', role: 'human', scope: null });
-        expect(context.dispatcher('whoami')).toEqual({ name: 'dispatch-test', role: 'dispatcher', scope: null });
-        expect(context.jsonAs(agent.token)('whoami')).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: expect.any(String) } });
+        expect(context.json('whoami')).toEqual({ name: 'human', role: 'human', scope: null, boards: null });
+        expect(context.dispatcher('whoami')).toEqual({ name: 'dispatch-test', role: 'dispatcher', scope: null, boards: null });
+        expect(context.jsonAs(agent.token)('whoami')).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: expect.any(String) }, boards: null });
 
         // the dispatcher doesn't move tickets, the agent only its own
         const dispatcherMove = run(['ticket', 'move', 'DEV-2', 'in-progress'], { token: server.dispatcher });
@@ -449,6 +449,16 @@ describe('cli', { timeout: 30_000 }, () => {
         expect(revoked.err).toContain('revoked');
         expect(run(['token', 'revoke', created.id]).code).toBe(3);
         expect(run(['token', 'create', 'x', '--role', 'agent']).code).toBe(1);
+    });
+
+    it('creates a dispatcher token limited to boards, which pops only from them', async () => {
+        const { json, run } = await setup();
+        const created = json('token', 'create', 'dispatch-dev', '--role', 'dispatcher', '--boards', 'DEV');
+        expect(created).toMatchObject({ role: 'dispatcher', boards: ['development'] });
+        expect(JSON.parse(run(['whoami'], { token: created.token }).out).boards).toEqual(['development']);
+
+        expect(run(['token', 'create', 'x', '--role', 'dispatcher', '--boards', 'NOPE']).code).toBe(1);
+        expect(run(['token', 'create', 'x', '--role', 'human', '--boards', 'DEV']).code).toBe(1);
     });
 
     it('takes the server from client.json when the environment does not name it', async () => {

@@ -14,7 +14,7 @@ npm i -D <cli tarball URL> <dispatch tarball URL>
 
 npm can't install a package from a folder inside a git repo, so until the packages are on npm, each kanban-agents release has `npm pack` tarballs of them attached.
 
-The dispatcher talks to the kanban server through `@kanban-agents/client`, with a token of the `dispatcher` role, which the owner creates with `kanban token create dispatch-dev --role dispatcher`. Agents and hooks use the `kanban` CLI. Give the token to the user the dispatcher runs as, in `~/.config/kanban/client.json` (mode 600):
+The dispatcher talks to the kanban server through `@kanban-agents/client`, with a token of the `dispatcher` role, which the owner creates with `kanban token create dispatch-dev --role dispatcher --boards WEB,API,OPS`. Give each dispatcher its own token, limited to the boards of its `groups`: it then can't take, run or change tickets on any other board. A group with a board the token doesn't cover is skipped, with an `error` notification, and the other groups go on. Agents and hooks use the `kanban` CLI. Give the token to the user the dispatcher runs as, in `~/.config/kanban/client.json` (mode 600):
 
 ```json
 { "url": "http://127.0.0.1:7420", "token": "kanban_…" }

@@ -37,6 +37,22 @@ export class Kanban {
         return this.name;
     }
 
+    /**
+     * The boards of these that this token may not change tickets on, by ID or prefix as given. None when the token
+     * isn't limited to boards.
+     */
+    async outOfScope(boards: string[]): Promise<string[]> {
+        const allowed = (await this.call(() => this.client.whoami())).boards;
+
+        if (allowed === null) {
+            return [];
+        }
+
+        const known = await this.call(() => this.client.boards());
+        const id = (board: string) => known.find((found) => found.id === board || found.prefix === board)?.id ?? board;
+        return boards.filter((board) => ! allowed.includes(id(board)));
+    }
+
     pop(boards: string[], maxTaken: number): Promise<TicketSummary | null> {
         return this.call(() => this.client.dispatch.pop({ boards, maxTaken }));
     }

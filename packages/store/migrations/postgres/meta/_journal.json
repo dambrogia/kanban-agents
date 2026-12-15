@@ -8,6 +8,13 @@
       "when": 1797311904342,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797365621455,
+      "tag": "0001_token_boards",
+      "breakpoints": true
     }
   ]
 }

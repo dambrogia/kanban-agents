@@ -3,12 +3,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type {
     ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
-    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+    ErrorBody, HealthInfo, ImportedInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
 } from '@kanban-agents/api';
 
 export type {
     ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
-    ErrorBody, HealthInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+    ErrorBody, HealthInfo, ImportedInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
 };
 
 export type TicketCreate = {
@@ -95,8 +95,8 @@ export function clientSettings(env: NodeJS.ProcessEnv = process.env): ClientSett
 }
 
 type Query = Record<string, string | number | boolean | undefined>;
-type Request = { query?: Query; json?: unknown; bytes?: Uint8Array; ifVersion?: number | undefined };
-type As = 'json' | 'text' | 'bytes' | 'versioned-text' | 'versioned-bytes';
+type Request = { query?: Query; json?: unknown; bytes?: Uint8Array; stream?: ReadableStream<Uint8Array>; ifVersion?: number | undefined };
+type As = 'json' | 'text' | 'bytes' | 'versioned-text' | 'versioned-bytes' | 'stream';
 /** For If-Match: fail with 409 unless the ticket is still at this version. */
 type Versioned = { ifVersion?: number | undefined };
 
@@ -186,11 +186,15 @@ export class KanbanClient {
         applyConfig: (config: unknown) => this.send<ConfigVersionInfo>('POST', '/admin/config', { json: config }),
         tokens: () => this.get<TokenInfo[]>('/admin/tokens'),
         outbox: (limit?: number) => this.get<OutboxEntryInfo[]>('/admin/outbox', { limit }),
-        createToken: (body: { name: string; role: 'human' | 'dispatcher'; days?: number | undefined }) =>
+        createToken: (body: { name: string; role: 'human' | 'dispatcher'; days?: number | undefined; boards?: string[] | undefined }) =>
             this.send<NewTokenInfo>('POST', '/admin/tokens', { json: body }),
         revokeToken: (tokenId: string) => this.send<{ revoked: boolean }>('DELETE', path`/admin/tokens/${tokenId}`),
         archive: (body: { boards?: string[] | undefined; days: number }) =>
             this.send<ArchivedInfo[]>('POST', '/admin/archive', { json: body }),
+        /** The whole server as a tar, as it is read. Without the client's timeout, as an export can take long. */
+        export: () => this.send<ReadableStream<Uint8Array>>('GET', '/admin/export', {}, 'stream'),
+        /** Restores an export, as a tar, into an empty server. Without the client's timeout, as an import can take long. */
+        import: (tar: ReadableStream<Uint8Array>) => this.send<ImportedInfo>('POST', '/admin/import', { stream: tar }),
     };
 
     private action(id: string, name: string, json: object = {}) {
@@ -202,7 +206,7 @@ export class KanbanClient {
     }
 
     /** The response, or an ApiError with the server's error, or code 1 if the server can't be reached. */
-    private async send<T>(method: string, url: string, { query, json, bytes, ifVersion }: Request = {}, as: As = 'json'): Promise<T> {
+    private async send<T>(method: string, url: string, { query, json, bytes, stream, ifVersion }: Request = {}, as: As = 'json'): Promise<T> {
         const search = new URLSearchParams();
 
         for (const [name, value] of Object.entries(query ?? {})) {
@@ -225,14 +229,27 @@ export class KanbanClient {
         } else if (bytes !== undefined) {
             headers['Content-Type'] = 'application/octet-stream';
             body = bytes as RequestInit['body'];
+        } else if (stream !== undefined) {
+            headers['Content-Type'] = 'application/x-tar';
+            body = stream as RequestInit['body'];
         }
+
+        // a stream may take as long as it is large
+        const timed = stream === undefined && as !== 'stream';
 
         const target = `${this.base}${url}${search.size > 0 ? `?${search}` : ''}`;
         let response: Response;
 
         try {
-            const signal = AbortSignal.timeout(this.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-            response = await fetch(target, { method, headers, signal, ...(body === undefined ? {} : { body }) });
+            const signal = timed ? AbortSignal.timeout(this.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS) : undefined;
+            response = await fetch(target, {
+                method,
+                headers,
+                ...(signal === undefined ? {} : { signal }),
+                ...(body === undefined ? {} : { body }),
+                // needed to send a stream
+                ...(stream === undefined ? {} : { duplex: 'half' }),
+            } as RequestInit);
         } catch (error) {
             const reason = error instanceof Error && error.name === 'TimeoutError'
                 ? `no answer within ${this.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS} ms`
@@ -259,6 +276,10 @@ export class KanbanClient {
 
         const version = Number(response.headers.get('ETag')?.replace(/"/g, ''));
 
+        if (as === 'stream') {
+            return response.body as T;
+        }
+
         if (as === 'text') {
             return await response.text() as T;
         }
@@ -278,3 +299,8 @@ export class KanbanClient {
         return await response.json() as T;
     }
 }
+
+export {
+    ARCHIVE_FORMAT, ArchiveError, checkArchivePath, MANIFEST, readTar, sha256, writeTar,
+    type ArchiveEntry, type ArchiveFile, type ArchiveManifest,
+} from '@kanban-agents/api';

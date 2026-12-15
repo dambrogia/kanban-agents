@@ -50,6 +50,15 @@ export async function tick(config: Config, { wait = false } = {}): Promise<TickR
             await cleanUpConflicts(config, kanban);
 
             for (const group of config.groups) {
+                const outside = await kanban.outOfScope(group.boards);
+
+                // the server would refuse the pop: say why, and go on with the other groups
+                if (outside.length > 0) {
+                    await notify(config, 'error', `${name} may not take tickets on ${outside.join(', ')}, so the group of ${group.boards.join(', ')} is skipped. `
+                        + 'Create its token with --boards for every board of its groups');
+                    continue;
+                }
+
                 for (let ticket = await kanban.pop(group.boards, group.maxTaken); ticket !== null; ticket = await kanban.pop(group.boards, group.maxTaken)) {
                     const record = readRecord(config, ticket.id);
                     const runId = randomUUID().slice(0, 8);

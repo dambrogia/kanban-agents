@@ -18,8 +18,8 @@ const optionalCount = () => z.coerce.number().int().positive().optional();
 /** Routes every role may call. They only read. */
 export function registerRead(app: App, context: Context): void {
     app.openapi(route({ method: 'get', path: '/whoami', roles, summary: 'The caller of this token', response: CallerSchema }), (c) => {
-        const { name, role, scope } = c.get('caller');
-        return c.json({ name, role, scope }, 200);
+        const { name, role, scope, boards } = c.get('caller');
+        return c.json({ name, role, scope, boards }, 200);
     });
 
     app.openapi(route({

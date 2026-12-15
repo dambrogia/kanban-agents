@@ -1,0 +1,39 @@
+{
+    "name": "@kanban-agents/backup",
+    "description": "Backups of a kanban server to S3 or Cloudflare R2: its export, gzipped, and restoring one into an empty server",
+    "version": "0.0.1",
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "engines": {
+        "node": ">=22.12"
+    },
+    "scripts": {
+        "build": "tsc",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "test": "npm run build && vitest run"
+    },
+    "dependencies": {
+        "@aws-sdk/client-s3": "3.1180.0",
+        "@aws-sdk/lib-storage": "3.1180.0",
+        "@kanban-agents/client": "*"
+    },
+    "devDependencies": {
+        "@kanban-agents/server": "*",
+        "@types/node": "^24.19.5",
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.2"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/dambrogia/kanban-agents.git",
+        "directory": "packages/backup"
+    }
+}

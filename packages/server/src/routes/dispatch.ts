@@ -1,6 +1,6 @@
 import { z } from '@hono/zod-openapi';
 import { NewTokenSchema, TicketSummarySchema } from '@kanban-agents/api';
-import { ConflictError, ForbiddenError, LEVELS, NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
+import { checkBoard, ConflictError, ForbiddenError, LEVELS, NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
 import { RateLimitedError } from '../errors.js';
 import { messageKey } from '../workers.js';
 import { createToken } from '../auth.js';
@@ -85,8 +85,9 @@ export function registerDispatch(app: App, context: Context): void {
         const caller = c.get('caller');
 
         if (id !== undefined) {
-            // a real ticket, so a notification can't point at one that isn't there
-            await (await context.current()).ticket(id);
+            // a real ticket, so a notification can't point at one that isn't there, on this dispatcher's boards
+            const { ticket } = await (await context.current()).ticket(id);
+            checkBoard(caller, ticket.board, `send notifications about ${id}`);
         }
 
         const at = new Date().toISOString();
@@ -118,6 +119,7 @@ export function registerDispatch(app: App, context: Context): void {
         const caller = c.get('caller');
         const { ticket: id, run, name, minutes } = c.req.valid('json');
         const { ticket: held } = await (await context.current()).ticket(id);
+        checkBoard(caller, held.board, `get agent tokens for ${id}`);
 
         if (held.hold === null) {
             throw new ConflictError(`${id} is not held, so it has no run to give a token to`);

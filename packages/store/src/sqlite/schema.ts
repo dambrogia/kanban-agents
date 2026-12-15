@@ -90,6 +90,8 @@ export const tokens = sqliteTable('tokens', {
     role: text('role').$type<Role>().notNull(),
     secretHash: text('secret_hash').notNull().unique(),
     scope: text('scope', { mode: 'json' }).$type<TokenScope>(),
+    /** A dispatcher's boards. Null: every board. */
+    boards: text('boards', { mode: 'json' }).$type<string[]>(),
     createdBy: text('created_by'),
     createdAt: text('created_at').notNull(),
     expiresAt: text('expires_at'),

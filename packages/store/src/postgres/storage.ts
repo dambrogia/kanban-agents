@@ -3,14 +3,14 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import {
     ConflictError, InvalidError, NotFoundError,
-    type Activity, type ActivityOptions, type AttachmentInfo, type ConfigStore, type ConfigVersion, type LeaseStore, type LogEntry,
+    type Activity, type ActivityOptions, type AttachmentInfo, type ConfigStore, type ConfigVersion, type ExportStore, type LeaseStore, type LogEntry,
     type LogRecord, type Notification, type OutboxEntry, type OutboxStore, type SearchHit, type SearchOptions, type SearchQuery,
-    type SearchResult, type Storage, type Ticket, type TicketFilter, type TicketMeta, type TokenRecord, type TokenStore, type Tx,
+    type SearchResult, type Storage, type StoredLog, type StoredToken, type Ticket, type TicketFilter, type TicketMeta, type TokenRecord, type TokenStore, type Tx,
 } from '@kanban-agents/core';
 import { assertNoNul, chunks, isText, likePrefix, searchWords, tagText } from '../common.js';
 import { snippet } from '../snippet.js';
@@ -92,6 +92,11 @@ export class PostgresStorage implements Storage {
         }
     }
 
+    /** A read-only transaction on a connection of its own from the pool, so it holds up no other. */
+    async longRead<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+        return this.transaction(work, { readonly: true });
+    }
+
     async close(): Promise<void> {
         await this.ready?.catch(() => {});
         await this.client.end();
@@ -129,8 +134,10 @@ class PostgresTx implements Tx {
     readonly configs: ConfigStore;
     readonly outbox: OutboxStore;
     readonly leases: LeaseStore;
+    readonly exports: ExportStore;
 
     constructor(private readonly db: Db) {
+        this.exports = new PostgresExports(db);
         this.tokens = new PostgresTokens(db);
         this.configs = new PostgresConfigs(db);
         this.outbox = new PostgresOutbox(db);
@@ -437,7 +444,7 @@ const infoColumns = {
 };
 
 const { secretHash: _secretHash, ...tokenColumns } = getTableColumns(tokens);
-const toToken = (row: Omit<typeof tokens.$inferSelect, 'secretHash'>): TokenRecord => ({ ...row, scope: row.scope ?? null });
+const toToken = (row: Omit<typeof tokens.$inferSelect, 'secretHash'>): TokenRecord => ({ ...row, scope: row.scope ?? null, boards: row.boards ?? null });
 
 class PostgresTokens implements TokenStore {
     constructor(private readonly db: Db) {}
@@ -500,6 +507,56 @@ class PostgresConfigs implements ConfigStore {
         const row = { version, config, appliedBy, appliedAt };
         await this.db.insert(configVersions).values(row);
         return row;
+    }
+}
+
+class PostgresExports implements ExportStore {
+    constructor(private readonly db: Db) {}
+
+    async empty(): Promise<boolean> {
+        const [ticket] = await this.db.select({ id: tickets.id }).from(tickets).limit(1);
+        const [counter] = await this.db.select({ prefix: boardCounters.prefix }).from(boardCounters).limit(1);
+        const [config] = await this.db.select({ version: configVersions.version }).from(configVersions).limit(1);
+        return ticket === undefined && counter === undefined && config === undefined;
+    }
+
+    async configs(): Promise<ConfigVersion[]> {
+        return this.db.select().from(configVersions).orderBy(asc(configVersions.version));
+    }
+
+    async putConfig(config: ConfigVersion): Promise<void> {
+        assertNoNul(config, 'config');
+        await this.db.insert(configVersions).values(config);
+    }
+
+    async counters(): Promise<Record<string, number>> {
+        return Object.fromEntries((await this.db.select().from(boardCounters).orderBy(asc(boardCounters.prefix))).map((row) => [row.prefix, row.last]));
+    }
+
+    async putCounter(prefix: string, last: number): Promise<void> {
+        await this.db.insert(boardCounters).values({ prefix, last });
+    }
+
+    async tokens(): Promise<StoredToken[]> {
+        return (await this.db.select().from(tokens).orderBy(asc(tokens.createdAt), asc(tokens.id)))
+            .map(({ secretHash, ...row }) => ({ ...toToken(row), secretHash }));
+    }
+
+    async ticketIds(): Promise<string[]> {
+        return (await this.db.select({ id: tickets.id }).from(tickets).orderBy(asc(tickets.id))).map((row) => row.id);
+    }
+
+    async log(after: number, limit: number): Promise<(StoredLog & { seq: number })[]> {
+        return (await this.db.select().from(ticketLog).where(gt(ticketLog.seq, after)).orderBy(asc(ticketLog.seq)).limit(limit))
+            .map(({ seq, ticket, board, entry, activity }) => ({ seq, ticket, board, entry, activity: activity ?? null }));
+    }
+
+    async putLog(log: StoredLog[]): Promise<void> {
+        assertNoNul(log, 'log');
+
+        for (const part of chunks(log)) {
+            await this.db.insert(ticketLog).values(part.map(({ ticket, board, entry, activity }) => ({ ticket, board, at: entry.at, type: entry.type, entry, activity })));
+        }
     }
 }
 

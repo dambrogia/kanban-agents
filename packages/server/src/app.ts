@@ -43,7 +43,7 @@ export class Context {
 
         const { kanban } = this.cached;
 
-        return caller === undefined ? kanban : kanban.as({ tokenId: caller.id, name: caller.name, role: caller.role, scope: caller.scope });
+        return caller === undefined ? kanban : kanban.as({ tokenId: caller.id, name: caller.name, role: caller.role, scope: caller.scope, boards: caller.boards });
     }
 
     /** The size limits of the current config, or the defaults before there is one. */
@@ -182,6 +182,11 @@ export function createApp(storage: Storage): { app: App; context: Context } {
 
     // a body is refused while it is read, as soon as it is too large, instead of after it is all in memory
     app.use('*', async (c, next) => {
+        // an import is a whole server, read as it arrives: each file in it has its own limit
+        if (c.req.method === 'POST' && c.req.path === '/admin/import') {
+            return next();
+        }
+
         const attachment = c.req.method === 'PUT' && /^\/tickets\/[^/]+\/attachments\//.test(c.req.path);
         const limits = await context.limits();
         // JSON escapes each byte as at most 6 characters

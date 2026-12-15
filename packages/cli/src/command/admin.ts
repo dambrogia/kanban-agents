@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { Command, InvalidArgumentError } from '@commander-js/extra-typings';
 import { ApiError, type KanbanClient } from '@kanban-agents/client';
 import { withClient } from '#src/command/hooks';
-import { positiveInt } from '#src/command/options';
+import { csv, positiveInt } from '#src/command/options';
 import { printJson } from '#src/command/output';
 
 const print = (fn: (client: KanbanClient) => Promise<unknown>) => withClient(async (client) => printJson(await fn(client)));
@@ -38,7 +38,8 @@ export function token() {
             return value;
         })
         .option('--days <n>', 'when it expires (default: never)', positiveInt)
-        .action((name, { role, days }) => print((client) => client.admin.createToken({ name, role, days })));
+        .option('--boards <ids>', 'a dispatcher: only change tickets on these boards, comma-separated (default: every board)', csv)
+        .action((name, { role, days, boards }) => print((client) => client.admin.createToken({ name, role, days, boards })));
 
     command.command('list')
         .description('Every token, newest first, without secrets')

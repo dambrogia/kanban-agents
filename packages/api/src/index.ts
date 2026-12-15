@@ -170,6 +170,7 @@ export const TokenSchema = z.object({
     name: z.string(),
     role: z.enum(['human', 'dispatcher', 'agent']),
     scope: z.object({ ticket: z.string(), run: z.string(), holdAt: date }).nullable(),
+    boards: z.array(z.string()).nullable().openapi({ description: 'The boards a dispatcher may change tickets on. null: every board' }),
     createdBy: z.string().nullable(),
     createdAt: date,
     expiresAt: date.nullable(),
@@ -212,6 +213,7 @@ export const CallerSchema = z.object({
     name: z.string(),
     role: z.enum(['human', 'dispatcher', 'agent']),
     scope: z.object({ ticket: z.string(), run: z.string(), holdAt: date }).nullable(),
+    boards: z.array(z.string()).nullable().openapi({ description: 'The boards a dispatcher may change tickets on. null: every board' }),
 }).openapi('Caller');
 
 export type TicketSummary = z.infer<typeof TicketSummarySchema>;
@@ -237,3 +239,17 @@ export const DetachedSchema = z.object({ attachments: z.array(AttachmentSchema),
 export type AttachedInfo = z.infer<typeof AttachedSchema>;
 export type DetachedInfo = z.infer<typeof DetachedSchema>;
 export type ErrorBody = z.infer<typeof ErrorSchema>;
+
+/** What an import restored: the counts from the export's manifest, which every one was checked against. */
+export const ImportedSchema = z.object({
+    exportedAt: date,
+    exportedBy: z.string(),
+    configs: z.int(),
+    tokens: z.int(),
+    tickets: z.int(),
+    attachments: z.int(),
+    log: z.int(),
+}).openapi('Imported');
+export type ImportedInfo = z.infer<typeof ImportedSchema>;
+
+export * from './archive.js';

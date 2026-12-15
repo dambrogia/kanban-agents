@@ -4,12 +4,12 @@ import * as fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
     ConflictError, NotFoundError,
     type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type SearchHit,
-    type ConfigStore, type ConfigVersion, type LeaseStore, type Notification, type OutboxEntry, type OutboxStore, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
+    type ConfigStore, type ConfigVersion, type ExportStore, type LeaseStore, type StoredLog, type StoredToken, type Notification, type OutboxEntry, type OutboxStore, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
     type TicketMeta, type TokenRecord, type TokenStore, type Tx,
 } from '@kanban-agents/core';
 import { assertNoNul, chunks, isText, likePrefix, tagText } from '../common.js';
@@ -33,6 +33,7 @@ type Db = BetterSQLite3Database<typeof schema>;
 export class SqliteStorage implements Storage {
     private readonly sqlite: Database.Database;
     private readonly db: Db;
+    private readonly file: string;
     /** Transactions of this process, one after the other: they share one connection. */
     private queue: Promise<unknown> = Promise.resolve();
     /** Set inside a transaction's work, to catch one that starts another, which would wait on itself forever. */
@@ -43,6 +44,7 @@ export class SqliteStorage implements Storage {
             fs.mkdirSync(dirname(file), { recursive: true });
         }
 
+        this.file = file;
         this.sqlite = new Database(file, { timeout: BUSY_TIMEOUT_MS });
         this.sqlite.pragma('journal_mode = WAL');
         this.sqlite.pragma('synchronous = NORMAL');
@@ -76,6 +78,29 @@ export class SqliteStorage implements Storage {
         this.queue = run.catch(() => {});
 
         return run;
+    }
+
+    /**
+     * On its own read-only connection, which WAL lets read one state while the main one goes on writing. An
+     * in-memory database has no second connection, so there it waits its turn as any read-only transaction.
+     */
+    async longRead<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+        if (this.file === ':memory:' || this.file === '') {
+            return this.transaction(work, { readonly: true });
+        }
+
+        const sqlite = new Database(this.file, { readonly: true, fileMustExist: true, timeout: BUSY_TIMEOUT_MS });
+
+        try {
+            sqlite.exec('BEGIN');
+            // the snapshot starts at the first read, not at BEGIN
+            sqlite.prepare('SELECT count(*) FROM tickets').get();
+            const result = await work(new SqliteTx(drizzle(sqlite, { schema })));
+            sqlite.exec('COMMIT');
+            return result;
+        } finally {
+            sqlite.close();
+        }
     }
 
     async close(): Promise<void> {
@@ -120,7 +145,10 @@ class SqliteTx implements Tx {
     readonly outbox: OutboxStore;
     readonly leases: LeaseStore;
 
+    readonly exports: ExportStore;
+
     constructor(private readonly db: Db) {
+        this.exports = new SqliteExports(db);
         this.tokens = new SqliteTokens(db);
         this.configs = new SqliteConfigs(db);
         this.outbox = new SqliteOutbox(db);
@@ -427,12 +455,12 @@ class SqliteTokens implements TokenStore {
 
     async bySecret(secretHash: string): Promise<TokenRecord | undefined> {
         const row = this.db.select(tokenColumns).from(tokens).where(eq(tokens.secretHash, secretHash)).get();
-        return row && { ...row, scope: row.scope ?? null };
+        return row && { ...row, scope: row.scope ?? null, boards: row.boards ?? null };
     }
 
     async byId(id: string): Promise<TokenRecord | undefined> {
         const row = this.db.select(tokenColumns).from(tokens).where(eq(tokens.id, id)).get();
-        return row && { ...row, scope: row.scope ?? null };
+        return row && { ...row, scope: row.scope ?? null, boards: row.boards ?? null };
     }
 
     async prune(before: string): Promise<number> {
@@ -443,7 +471,7 @@ class SqliteTokens implements TokenStore {
 
     async list(): Promise<TokenRecord[]> {
         return this.db.select(tokenColumns).from(tokens).orderBy(desc(tokens.createdAt), asc(tokens.id)).all()
-            .map((row) => ({ ...row, scope: row.scope ?? null }));
+            .map((row) => ({ ...row, scope: row.scope ?? null, boards: row.boards ?? null }));
     }
 
     async revoke(id: string, at: string): Promise<boolean> {
@@ -476,6 +504,55 @@ class SqliteConfigs implements ConfigStore {
         const row = { version, config, appliedBy, appliedAt };
         this.db.insert(configVersions).values(row).run();
         return row;
+    }
+}
+
+class SqliteExports implements ExportStore {
+    constructor(private readonly db: Db) {}
+
+    async empty(): Promise<boolean> {
+        return this.db.select({ id: tickets.id }).from(tickets).limit(1).get() === undefined
+            && this.db.select({ prefix: boardCounters.prefix }).from(boardCounters).limit(1).get() === undefined
+            && this.db.select({ version: configVersions.version }).from(configVersions).limit(1).get() === undefined;
+    }
+
+    async configs(): Promise<ConfigVersion[]> {
+        return this.db.select().from(configVersions).orderBy(asc(configVersions.version)).all();
+    }
+
+    async putConfig(config: ConfigVersion): Promise<void> {
+        assertNoNul(config, 'config');
+        this.db.insert(configVersions).values(config).run();
+    }
+
+    async counters(): Promise<Record<string, number>> {
+        return Object.fromEntries(this.db.select().from(boardCounters).orderBy(asc(boardCounters.prefix)).all().map((row) => [row.prefix, row.last]));
+    }
+
+    async putCounter(prefix: string, last: number): Promise<void> {
+        this.db.insert(boardCounters).values({ prefix, last }).run();
+    }
+
+    async tokens(): Promise<StoredToken[]> {
+        return this.db.select().from(tokens).orderBy(asc(tokens.createdAt), asc(tokens.id)).all()
+            .map((row) => ({ ...row, scope: row.scope ?? null, boards: row.boards ?? null }));
+    }
+
+    async ticketIds(): Promise<string[]> {
+        return this.db.select({ id: tickets.id }).from(tickets).orderBy(asc(tickets.id)).all().map((row) => row.id);
+    }
+
+    async log(after: number, limit: number): Promise<(StoredLog & { seq: number })[]> {
+        return this.db.select().from(ticketLog).where(gt(ticketLog.seq, after)).orderBy(asc(ticketLog.seq)).limit(limit).all()
+            .map(({ seq, ticket, board, entry, activity }) => ({ seq, ticket, board, entry, activity: activity ?? null }));
+    }
+
+    async putLog(log: StoredLog[]): Promise<void> {
+        assertNoNul(log, 'log');
+
+        for (const part of chunks(log)) {
+            this.db.insert(ticketLog).values(part.map(({ ticket, board, entry, activity }) => ({ ticket, board, at: entry.at, type: entry.type, entry, activity }))).run();
+        }
     }
 }
 
