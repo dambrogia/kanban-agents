@@ -25,30 +25,47 @@ export const holder = (tokenName: string, run: string) => `${tokenName}:${run}`;
  */
 export class Kanban {
     private readonly client: KanbanClient;
-    private name: string | undefined;
+    /** Who this token is, asked once: one Kanban lives for one tick or one run. */
+    private me: Promise<{ name: string; boards: string[] | null }> | undefined;
+    private known: Promise<BoardInfo[]> | undefined;
 
     constructor(config: Config) {
         this.client = new KanbanClient(dispatcherSettings(config));
     }
 
+    private caller() {
+        this.me ??= this.call(() => this.client.whoami()).then(({ name, boards }) => ({ name, boards: boards ?? null }));
+        this.me.catch(() => {
+            this.me = undefined;
+        });
+        return this.me;
+    }
+
+    private boardList() {
+        this.known ??= this.call(() => this.client.boards());
+        this.known.catch(() => {
+            this.known = undefined;
+        });
+        return this.known;
+    }
+
     /** The name of this token, which the log shows as the author of everything the dispatcher does. */
     async whoami(): Promise<string> {
-        this.name ??= (await this.call(() => this.client.whoami())).name;
-        return this.name;
+        return (await this.caller()).name;
     }
 
     /**
      * The boards of these that this token may not change tickets on, by ID or prefix as given. None when the token
-     * isn't limited to boards.
+     * isn't limited to boards. Asks the server once, however many groups are checked.
      */
     async outOfScope(boards: string[]): Promise<string[]> {
-        const allowed = (await this.call(() => this.client.whoami())).boards;
+        const allowed = (await this.caller()).boards;
 
         if (allowed === null) {
             return [];
         }
 
-        const known = await this.call(() => this.client.boards());
+        const known = await this.boardList();
         const id = (board: string) => known.find((found) => found.id === board || found.prefix === board)?.id ?? board;
         return boards.filter((board) => ! allowed.includes(id(board)));
     }

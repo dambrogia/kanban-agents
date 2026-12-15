@@ -75,14 +75,16 @@ async function exported() {
 }
 
 /** A tar with these files and a manifest that lists listed, or the real files. */
-function handmade(files: { path: string; bytes: Uint8Array }[], listed = files): Promise<Buffer> {
+function handmade(files: { path: string; bytes: Uint8Array }[], listed = files, change: Partial<ArchiveManifest> = {}): Promise<Buffer> {
     const manifest: ArchiveManifest = {
         format: 'kanban-agents-export',
         version: 1,
+        ...change,
         exportedAt: '2026-01-01T00:00:00.000Z',
         exportedBy: 'human',
         counts: { configs: 0, tokens: 0, tickets: 0, attachments: 0, log: 0 },
         files: listed.map((file) => ({ path: file.path, bytes: file.bytes.length, sha256: sha256(file.bytes) })),
+        ...change,
     };
 
     return bytesOf(writeTar([...files, { path: MANIFEST, bytes: new TextEncoder().encode(JSON.stringify(manifest)) }]));
@@ -98,7 +100,7 @@ describe('Backups', () => {
 
         const uploaded = await backups.upload(Readable.from([tar]), at);
 
-        expect(uploaded.key).toBe('hourly/kanban-2026-12-15T20-21-07Z.tar.gz');
+        expect(uploaded.key).toBe('hourly/kanban-2026-12-15T20-21-07.123Z.tar.gz');
         expect(uploaded.modifiedAt).toBe(at.toISOString());
         expect(uploaded.manifest.counts).toMatchObject({ tickets: 3, attachments: 3 });
         const stored = store.objects.get(uploaded.key)!;
@@ -127,7 +129,7 @@ describe('Backups', () => {
         await expect(backups.upload(Readable.from(chunks), at)).rejects.toThrow(/cut off/);
 
         expect(store.objects.size).toBe(0);
-        expect(store.puts).toEqual([{ key: 'hourly/kanban-2026-12-15T20-21-07Z.tar.gz', error: expect.any(Error) }]);
+        expect(store.puts).toEqual([{ key: 'hourly/kanban-2026-12-15T20-21-07.123Z.tar.gz', error: expect.any(Error) }]);
     });
 
     it('stores nothing when the export has no manifest', async () => {
@@ -148,6 +150,54 @@ describe('Backups', () => {
 
         expect(store.objects.size).toBe(0);
         expect(store.puts[0]!.error).toBeDefined();
+    });
+
+    it('keeps two backups made in the same second apart', async () => {
+        const { tar } = await exported();
+        const store = new MemoryStore();
+        const backups = new Backups({ bucket: 'b', prefix: 'hourly' }, store);
+
+        const first = await backups.upload(Readable.from([tar]), new Date('2026-12-15T20:21:07.100Z'));
+        const second = await backups.upload(Readable.from([tar]), new Date('2026-12-15T20:21:07.900Z'));
+
+        expect(first.key).not.toBe(second.key);
+        expect(store.objects.size).toBe(2);
+        expect((await backups.list())[0]!.key).toBe(second.key);
+    });
+
+    it('stores nothing when the manifest isn\'t a kanban export\'s, or is of a newer version', async () => {
+        const encode = (text: string) => new TextEncoder().encode(text);
+        const files = [{ path: 'configs.json', bytes: encode('[]') }];
+
+        for (const [change, message] of [
+            [{ format: 'another-export' }, /isn't the manifest of a kanban export/],
+            [{ version: 99 }, /version 99 of the format/],
+        ] as const) {
+            const store = new MemoryStore();
+            const tar = await handmade(files, files, change as Partial<ArchiveManifest>);
+
+            await expect(new Backups({ bucket: 'b', prefix: 'hourly' }, store).upload(Readable.from([tar]), at)).rejects.toThrow(message);
+            expect(store.objects.size).toBe(0);
+        }
+    });
+
+    it('fails the tar it hands on, rather than waiting forever, when the download breaks', async () => {
+        const { tar } = await exported();
+        const store = new MemoryStore();
+        const backups = new Backups({ bucket: 'b', prefix: 'hourly' }, store);
+        const { key } = await backups.upload(Readable.from([tar]), at);
+        const body = store.objects.get(key)!.body;
+        // the connection drops after part of the object
+        store.get = async () => Readable.from((async function* () {
+            yield body.subarray(0, Math.floor(body.length / 2));
+            throw new Error('connection reset');
+        })());
+
+        const download = await backups.download();
+        const read = bytesOf(download.tar);
+        const timeout = new Promise((_resolve, reject) => setTimeout(() => reject(new Error('still waiting after 5 s')), 5_000));
+
+        await expect(Promise.race([read, timeout])).rejects.toThrow(/connection reset/);
     });
 
     it('lists the backups under its prefix, newest first, leaving out other files', async () => {

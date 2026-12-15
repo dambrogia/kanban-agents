@@ -6,10 +6,13 @@ The product decides the workflow: the boards, statuses and edges, a prompt per s
 
 ## Setup
 
-In the product repo, with Node 22.12 or later:
+The dispatcher's config and the scripts its hooks run live in a folder of their own, outside the product repo, such as `~/.config/kanban-dispatch/web-app/`. The dispatcher merges agents' work into the repo, so anything in it can be rewritten by a run: the next tick would then run the changed hooks as the dispatcher's user, or an agent could weaken the `after` check that decides whether its own work is merged. The dispatcher refuses to start with its config inside `repo` or a worktree, or with a hook whose script is there. Prompts may stay in the repo: they only steer agents. A project that doesn't want agents to change their own prompts points `promptsDir` outside the repo too.
+
+In that folder, with Node 22.12 or later:
 
 ```sh
-npm i -D <cli tarball URL> <dispatch tarball URL>
+npm init -y
+npm i <cli tarball URL> <dispatch tarball URL>
 ```
 
 npm can't install a package from a folder inside a git repo, so until the packages are on npm, each kanban-agents release has `npm pack` tarballs of them attached.
@@ -24,10 +27,12 @@ The dispatcher talks to the kanban server through `@kanban-agents/client`, with 
 
 **Rotating the dispatcher's token:** wait until it has no runs going, or abort them first. A hold belongs to the token that made it, so a new token can't end it: the next tick notifies with `action`, saying which ticket the owner has to abort with `kanban dispatch abort <ticket> --reason …`, counts no failed attempt, and goes on with other tickets.
 
-Add `.kanban-dispatch/` to `.gitignore`, write `kanban-dispatch.json` (below), and run it from cron as the user the agents should run as:
+**Narrowing its boards** while it holds a ticket on a board it loses works the same way: the next tick can't end that run, notifies with `error`, and the owner aborts it.
+
+Write `kanban-dispatch.json` (below) in the folder, and run it from cron as the user the agents should run as:
 
 ```cron
-* * * * * cd /path/to/product && flock -n /tmp/kanban-dispatch.lock npx kanban-dispatch tick >> .kanban-dispatch/tick.log 2>&1
+* * * * * cd ~/.config/kanban-dispatch/web-app && flock -n /tmp/kanban-dispatch-web-app.lock npx kanban-dispatch tick >> .kanban-dispatch/tick.log 2>&1
 ```
 
 Cron's `PATH` has to include `node`, `git` and `claude`.
@@ -38,16 +43,17 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 
 ```json
 {
+    "repo": "/home/dispatch/web-app",
     "remote": "origin",
     "groups": [
         { "boards": ["WEB", "API"], "maxTaken": 2 },
         { "boards": ["OPS"], "maxTaken": 1 }
     ],
-    "promptsDir": "./workflows",
+    "promptsDir": "/home/dispatch/web-app/workflows",
     "hooks": {
         "setup": "pnpm install --frozen-lockfile --offline",
-        "after": "bin/check-run",
-        "notify": "bin/alert \"$KANBAN_NOTIFY_LEVEL\" dispatch \"$KANBAN_NOTIFY_MESSAGE\""
+        "after": "~/.config/kanban-dispatch/web-app/check-run",
+        "notify": "~/.config/kanban-dispatch/web-app/alert \"$KANBAN_NOTIFY_LEVEL\" dispatch \"$KANBAN_NOTIFY_MESSAGE\""
     },
     "conflicts": { "board": "OPS", "status": "merge-conflict", "priority": 1 }
 }
@@ -56,8 +62,8 @@ Cron's `PATH` has to include `node`, `git` and `claude`.
 | Field | Default | |
 |---|---|---|
 | `url` | `KANBAN_URL`, then `url` in `~/.config/kanban/client.json` | The kanban server. The token never goes in this file |
-| `repo` | `.` | The main checkout. It has to stay on `baseBranch` |
-| `baseBranch` | `main` | Runs start from it and merge back into it |
+| `repo` | | The main checkout. It has to stay on `baseBranch`. This file can't be inside it |
+| `baseBranch` | `main` | Runs start from it and merge back into it. It can be a branch of the agents' own, such as `agents`: their work then merges there, and the owner merges it into `main`, `master` or `trunk` by hand. With `remote`, only this branch is pushed |
 | `remote` | none | Shares the base branch with other dispatchers, such as one per user, each with its own clone. Runs start from the remote's base branch, and every merge is pushed. Without it, merges stay in `repo` |
 | `stateDir` | `.kanban-dispatch` | Run records, logs and worktrees |
 | `groups` | | Boards that share a limit of taken tickets. **Don't put a board in two groups**: see `kanban dispatch pop --help` |
@@ -123,7 +129,7 @@ The agent reads and edits them as plain files. After the agent and the `after` h
 
 ## A run
 
-1. `tick` fast-forwards the main checkout from `remote`, if there is one, so prompts, configs and hooks that others pushed take effect. If that fails, it notifies with `warn` and goes on with what is checked out. Then it recovers runs whose supervisor died, and pops tickets until each group is at its limit. It holds each one (`kanban dispatch hold`) and starts a supervisor for it in the background.
+1. `tick` fast-forwards the main checkout from `remote`, if there is one, so what others merged, such as prompts kept in the repo, takes effect. If that fails, it notifies with `warn` and goes on with what is checked out. Then it recovers runs whose supervisor died, and pops tickets until each group is at its limit. It holds each one (`kanban dispatch hold`) and starts a supervisor for it in the background.
 2. The supervisor creates a worktree on `kanban/<ticket>` from the base branch, after fetching it from `remote` if there is one, and runs the `setup` hook in it.
 3. It runs the agent, with a timeout for the whole process group, and sends `kanban dispatch heartbeat` every `heartbeatMinutes`. Because the ticket is held, the agent's `kanban ticket move` is checked but only recorded: the ticket stays in its status, and taken.
 4. It runs the `after` hook in the worktree, commits whatever is left, and merges the branch into the base branch, one merge at a time. With `remote`, it first brings the base branch up to date, and pushes after the merge. If another dispatcher pushed in between, it undoes its merge and does it again on top, up to 3 times before it counts as a failed merge. Then it runs `afterMerge` in the main checkout, and removes the worktree.
@@ -160,7 +166,7 @@ The `notify` hook is only a fallback, for when the server can't pass anything on
 
 ## Hooks
 
-Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. Never with the dispatcher's token, because they can run code the agent wrote, such as tests:
+Shell commands. A hook that runs a script names it by an absolute path outside the repo, such as `~/.config/kanban-dispatch/web-app/check-run`: a relative path would run from the worktree or the checkout, which agents change. A command found on `PATH`, such as `pnpm install`, is fine. Only the first word is checked, so `sh bin/check-run` isn't caught: don't. They run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_WORKTREE` and `KANBAN_RUN_LOG`. Never with the dispatcher's token, because they can run code the agent wrote, such as tests:
 
 - `setup` and `after` run like the agent: with its environment (see above) and token in `KANBAN_TOKEN`, as the `runAs` user if there is one, and stopped after `hookTimeoutMinutes`.
 - `afterMerge` runs in the main checkout as the dispatcher's user, with the agent's environment and an empty `KANBAN_TOKEN`: the run is over and its token revoked. `kanban` then exits with code 4, and doesn't fall back to `~/.config/kanban/client.json`.
@@ -177,7 +183,7 @@ Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANB
 
 With `"runAs": "agent-dev"`, the agent, and the `setup` and `after` hooks, run as that Unix user, through `sudo -n -H -u agent-dev --preserve-env=<the run's variables> -- <command>`. They can't read the dispatcher's files, its `~/.config/kanban/client.json` included. Only the agent's environment goes along, its token among it, through the environment and never on the command line, where other users could read it.
 
-**Its limit:** `kanban-dispatch.json`, its hooks and the prompts are in the product repo, which the dispatcher merges the agent's work into. A merged change can rewrite them, and the next tick runs them as the dispatcher's user. `runAs` is only a real boundary once the dispatch config and its hooks live outside the repo, in a folder only the dispatcher's user can write, or once the `after` hook refuses changes to them.
+**Its limit:** the dispatcher's own folder, with `kanban-dispatch.json` and the hooks' scripts, has to be one only the dispatcher's user can write. Otherwise the agent's user could change what the dispatcher runs.
 
 The dispatcher's user needs:
 

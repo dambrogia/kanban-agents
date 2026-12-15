@@ -1,6 +1,6 @@
-import { Readable } from 'node:stream';
+import { pipeline, Readable } from 'node:stream';
 import { createGunzip, createGzip } from 'node:zlib';
-import { ArchiveError, MANIFEST, readTar, sha256, type ArchiveManifest } from '@kanban-agents/client';
+import { ArchiveError, MANIFEST, parseManifest, readTar, sha256, type ArchiveManifest } from '@kanban-agents/client';
 import type { BackupConfig } from './config.js';
 import { S3Store, type ObjectStore } from './store.js';
 
@@ -26,7 +26,8 @@ export class Backups {
      * it was cut off or damaged, the upload fails and leaves nothing.
      */
     async upload(tar: AsyncIterable<Uint8Array>, at = new Date()): Promise<Uploaded> {
-        const key = `${this.config.prefix}/kanban-${at.toISOString().replace(/\.\d+Z$/, 'Z').replace(/:/g, '-')}${SUFFIX}`;
+        // to the millisecond, so two in the same second don't overwrite each other
+        const key = `${this.config.prefix}/kanban-${at.toISOString().replace(/:/g, '-')}${SUFFIX}`;
         const checked = checkedExport(tar);
         const source = Readable.from(checked.chunks);
         const body = source.pipe(createGzip());
@@ -52,7 +53,8 @@ export class Backups {
             throw new BackupError(`There is no backup under ${this.config.bucket}/${this.config.prefix}/`);
         }
 
-        const body = (await this.store.get(chosen)).pipe(createGunzip());
+        // pipeline passes a failed download on, so whatever reads the tar fails instead of waiting forever
+        const body = pipeline(await this.store.get(chosen), createGunzip(), () => {});
         return { key: chosen, tar: Readable.toWeb(body) as ReadableStream<Uint8Array> };
     }
 }
@@ -97,7 +99,7 @@ async function checkTar(chunks: AsyncIterable<Uint8Array>): Promise<ArchiveManif
         }
 
         if (path === MANIFEST) {
-            manifest = JSON.parse(new TextDecoder().decode(bytes)) as ArchiveManifest;
+            manifest = parseManifest(bytes);
         } else {
             files.push({ path, bytes: bytes.length, sha256: sha256(bytes) });
         }

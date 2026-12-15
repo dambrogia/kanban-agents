@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkArchivePath, readTar, writeTar, type ArchiveEntry } from '@kanban-agents/api';
+import { ARCHIVE_VERSION, checkArchivePath, parseManifest, readTar, writeTar, type ArchiveEntry } from '@kanban-agents/api';
 import { tarOf, tempDir, text } from './support/archive.js';
 
 async function read(bytes: Uint8Array, options?: { maxBytes?: number }): Promise<ArchiveEntry[]> {
@@ -97,6 +97,29 @@ describe('the tar of an export', () => {
         await expect(read(bytes, { maxBytes: 1000 })).rejects.toThrow(/over 1000 bytes/);
     });
 
+    it('hands a large file on in slices of at most 1 MB, which read back and list as one file', async () => {
+        const large = new Uint8Array(3.5 * 1024 * 1024).map((_, index) => index % 251);
+        const chunks: Uint8Array[] = [];
+
+        for await (const chunk of writeTar([{ path: 'tickets/DEV-1/attachments/large.bin', bytes: large }])) {
+            chunks.push(chunk);
+        }
+
+        expect(Math.max(...chunks.map((chunk) => chunk.length))).toBeLessThanOrEqual(1024 * 1024);
+        // the header, four slices of the file, and the end marker
+        expect(chunks).toHaveLength(6);
+
+        const bytes = Buffer.concat(chunks);
+        const [entry] = await read(bytes);
+        expect(Buffer.from(entry!.bytes).equals(Buffer.from(large))).toBe(true);
+
+        if (spawnSync('tar', ['--version']).status === 0) {
+            const file = join(tempDir(), 'large.tar');
+            fs.writeFileSync(file, bytes);
+            expect(spawnSync('tar', ['-tvf', file], { encoding: 'utf8' }).stdout).toMatch(/3670016 .*tickets\/DEV-1\/attachments\/large\.bin/);
+        }
+    });
+
     it('asks for each entry only when the reader wants more', async () => {
         let asked = 0;
 
@@ -112,5 +135,30 @@ describe('the tar of an export', () => {
         await tar.next();
 
         expect(asked).toBe(1);
+    });
+});
+
+describe('the manifest of an export', () => {
+    const manifest = (change: Record<string, unknown> = {}) => text(JSON.stringify({
+        format: 'kanban-agents-export',
+        version: ARCHIVE_VERSION,
+        exportedAt: '2026-01-01T00:00:00.000Z',
+        exportedBy: 'human',
+        counts: { configs: 0, tokens: 0, tickets: 0, attachments: 0, log: 0 },
+        files: [{ path: 'configs.json', bytes: 2, sha256: 'a'.repeat(64) }],
+        ...change,
+    }));
+
+    it('reads one of a kanban export, in a version it knows', () => {
+        expect(parseManifest(manifest())).toMatchObject({ version: ARCHIVE_VERSION, files: [{ path: 'configs.json' }] });
+    });
+
+    it('refuses one that isn\'t a kanban export\'s, is of a newer version, or names a path that leaves the folder', () => {
+        expect(() => parseManifest(text('not json'))).toThrow(/isn't JSON/);
+        expect(() => parseManifest(manifest({ format: 'another-export' }))).toThrow(/isn't the manifest of a kanban export/);
+        expect(() => parseManifest(manifest({ files: 'all of them' }))).toThrow(/isn't the manifest of a kanban export/);
+        expect(() => parseManifest(manifest({ version: ARCHIVE_VERSION + 1 }))).toThrow(new RegExp(`version ${ARCHIVE_VERSION + 1} of the format.*upgrade kanban`));
+        expect(() => parseManifest(manifest({ version: '1' }))).toThrow(/version 1 of the format/);
+        expect(() => parseManifest(manifest({ files: [{ path: '../outside', bytes: 0, sha256: '' }] }))).toThrow(/isn't allowed/);
     });
 });

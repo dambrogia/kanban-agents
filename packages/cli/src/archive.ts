@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
-    ARCHIVE_FORMAT, ArchiveError, checkArchivePath, MANIFEST, readTar, sha256, writeTar,
+    ArchiveError, checkArchivePath, MANIFEST, parseManifest, readTar, sha256, writeTar,
     type ArchiveEntry, type ArchiveManifest,
 } from '@kanban-agents/client';
 
@@ -9,7 +9,9 @@ import {
  * Unpacks an export into a new folder. It is written to a folder next to it first and only renamed into place once
  * every file matches the manifest, so the folder is never half an export.
  */
-export async function unpackExport(chunks: AsyncIterable<Uint8Array>, dir: string): Promise<ArchiveManifest> {
+export async function unpackExport(chunks: AsyncIterable<Uint8Array>, target: string): Promise<ArchiveManifest> {
+    // resolved, so the folder beside it is beside it, even for .
+    const dir = resolve(target);
     refuseExisting(dir);
     const partial = join(dirname(dir), `.${basename(dir)}.partial-${process.pid}`);
     fs.rmSync(partial, { recursive: true, force: true });
@@ -43,8 +45,18 @@ export async function unpackExport(chunks: AsyncIterable<Uint8Array>, dir: strin
         }
 
         refuseExisting(dir);
-        fs.rmSync(dir, { recursive: true, force: true });
-        fs.renameSync(partial, dir);
+
+        if (fs.existsSync(dir)) {
+            // an empty folder stays the same folder, such as the one a shell is in: the files move into it
+            for (const name of fs.readdirSync(partial)) {
+                fs.renameSync(join(partial, name), join(dir, name));
+            }
+
+            fs.rmdirSync(partial);
+        } else {
+            fs.renameSync(partial, dir);
+        }
+
         return manifest;
     } catch (error) {
         fs.rmSync(partial, { recursive: true, force: true });
@@ -88,23 +100,6 @@ function readFile(dir: string, path: string): Uint8Array {
     } catch (error) {
         throw error instanceof ArchiveError ? error : new ArchiveError(`Can't read ${join(dir, path)}: ${(error as Error).message}`);
     }
-}
-
-function parseManifest(bytes: Uint8Array): ArchiveManifest {
-    let manifest: ArchiveManifest;
-
-    try {
-        manifest = JSON.parse(new TextDecoder().decode(bytes));
-    } catch {
-        throw new ArchiveError(`${MANIFEST} isn't JSON`);
-    }
-
-    if (manifest?.format !== ARCHIVE_FORMAT || ! Array.isArray(manifest.files)) {
-        throw new ArchiveError(`${MANIFEST} isn't the manifest of a kanban export`);
-    }
-
-    manifest.files.forEach((file) => checkArchivePath(file.path));
-    return manifest;
 }
 
 function sameFiles(manifest: ArchiveManifest, written: { path: string; bytes: number; sha256: string }[]): boolean {

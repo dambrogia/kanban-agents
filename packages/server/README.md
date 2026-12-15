@@ -28,9 +28,9 @@ Then apply a board config with the owner's token: `kanban config apply kanban.co
 |---|---|---|
 | `human` | `kanban-server token create`, or another owner with `kanban token create` | Everything |
 | `dispatcher` | The owner, with `kanban token create <name> --role dispatcher [--boards WEB,API]` | Read, the `/dispatch` routes, create tickets, comment. With boards, only on those boards |
-| `agent` | Its dispatcher, for one run on a held ticket | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created |
+| `agent` | Its dispatcher, for one run on a held ticket | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created. Only on its dispatcher's boards, if it has them |
 
-- **A dispatcher's boards:** a dispatcher token created with `boards` changes tickets only on those boards: it pops, holds, runs, delays, blocks, comments on and creates tickets there, and gets agent tokens and sends notifications only for their tickets. It still reads every board. A pop that names another board is refused whole (403, exit 7). Boards are given by ID or prefix and kept as IDs. Without `boards`, a dispatcher works on every board.
+- **A dispatcher's boards:** a dispatcher token created with `boards` changes tickets only on those boards: it pops, holds, runs, delays, blocks, comments on and creates tickets there, and gets agent tokens and sends notifications only for their tickets. It still reads every board. A pop that names another board is refused whole (403, exit 7). Its agents get the same boards: an agent it starts can't create, comment on or change a ticket on another board either. Boards are given by ID or prefix and kept as IDs, so a board config has to be applied first. Without `boards`, a dispatcher and its agents work on every board.
 - **Secrets:** only the sha256 of a secret is stored. The secret is shown once, when the token is created.
 - **Authors:** the log shows the token's name for everything done with it, such as `human`, `dispatch-dev`, or `builder (DEV-12 3f9a)` for an agent.
 - **The owner's statuses:** only `human` moves a ticket out of a status with `queued: false`, and lifts blockers that are reasons.
@@ -142,15 +142,16 @@ Every error is JSON, `{ "error", "message", "code" }`, where `code` is the exit 
 | `counters.json` | The last ticket number of each prefix |
 | `tokens.json` | The tokens, with `secretHash` |
 | `tickets/<ID>/ticket.json`, `ticket.md`, `attachments/<name>` | Each ticket, by prefix and number: its fields with a list of its attachments, its markdown, then its attachments |
-| `log/<n>.jsonl` | Every log record, in the order it was written, 5,000 to a file |
+| `log/<n>.jsonl` | Every log record, in the order it was written, in files of about 8 MB |
 | `manifest.json` | Last: the format's version, when and by whom it was exported, the counts, and the size and sha256 of every file before it |
 
-An export without its manifest was cut off.
+An export without its manifest was cut off. No file in it is over 64 MB, which is why a config's `ticketBytes` and `attachmentBytes` can't be larger. An export streams with at most about 4 MB waiting on a slow reader.
 
 **An import:**
-- only goes into an empty server: no ticket, counter or config. Otherwise it's refused with 409 (code 5);
+- only goes into an empty server: no ticket, counter or config, and none of the exported tokens. Otherwise it's refused with 409 (code 5);
 - runs in one transaction, as the tar arrives: all of it goes in, or nothing does;
-- checks every file against the manifest, the order of the files, each ticket's fields, each attachment's sha256, and that no ticket is past its counter. Anything off is refused with 400 (code 1);
+- checks every file against the manifest, the order of the files, each ticket's fields and that its board, prefix and status are in the last config, each attachment's sha256, each log record's ticket and board, and that no ticket is past its counter. Anything off is refused with 400 (code 1);
+- holds the store's write lock while it reads the upload, so other writes wait for it, and on sqlite every other request does. An upload that sends nothing for 60 seconds is given up and rolled back;
 - drops the run of a ticket that was held: no hold, pending move or `takenAt`, so a dispatcher picks it up again. A ticket a person took without a hold stays taken.
 
 **Keep exports private.** They hold every ticket, and the token hashes let anyone who restores one use the same tokens.

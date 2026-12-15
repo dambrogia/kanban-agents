@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { spec } from '../src/index.js';
-import { server } from './support.js';
+import { startTestServer } from '../src/testing.js';
+import { caller, server } from './support.js';
 
 type Role = 'human' | 'dispatcher' | 'agent';
 type Call = { path: string; body?: unknown; bytes?: Uint8Array };
@@ -412,5 +413,48 @@ describe('a dispatcher limited to boards', () => {
 
         expect(await call(devOnly, 'POST', '/dispatch/agent-tokens', { ticket: 'OPS-1', run: 'r9', name: 'builder', minutes: 5 }))
             .toMatchObject({ status: 403, body: { code: 7 } });
+    });
+
+    it('limits its agents to its boards too', async () => {
+        const { call, devOnly } = await scoped();
+        expect((await call(devOnly, 'POST', '/dispatch/pop', { boards: ['DEV'] })).body.id).toBe('DEV-2');
+        expect((await call(devOnly, 'POST', '/dispatch/tickets/DEV-2/hold', { by: 'run-9' })).status).toBe(200);
+        const agent = await call(devOnly, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-2', run: 'r9', name: 'builder', minutes: 5 });
+
+        expect(agent).toMatchObject({ status: 201, body: { role: 'agent', boards: ['development'] } });
+        const token = agent.body.token as string;
+        expect((await call(token, 'GET', '/whoami')).body.boards).toEqual(['development']);
+
+        // not on another board: creating, commenting, or anything else
+        expect(await call(token, 'POST', '/tickets', { board: 'operations', title: 'Elsewhere', priority: 1 }))
+            .toMatchObject({ status: 403, body: { code: 7, message: expect.stringMatching(/works on development, so it can't create tickets on operations/) } });
+        expect(await call(token, 'POST', '/tickets/OPS-1/comments', { comment: 'note' })).toMatchObject({ status: 403, body: { code: 7 } });
+        expect((await call(token, 'GET', '/tickets/OPS-1')).status).toBe(200);
+
+        // on its own board, as before: its run's ticket, and the tickets it creates
+        expect((await call(token, 'POST', '/tickets/DEV-2/comments', { comment: 'working' })).status).toBe(200);
+        const created = await call(token, 'POST', '/tickets', { board: 'DEV', title: 'Follow-up', priority: 2 });
+        expect(created.status).toBe(201);
+        expect((await call(token, 'PATCH', `/tickets/${created.body.id}`, { title: 'Follow-up, renamed' })).status).toBe(200);
+    });
+
+    it('leaves the agents of a dispatcher without boards on every board', async () => {
+        const { call, tokens } = await scoped();
+
+        expect((await call(tokens.agent, 'GET', '/whoami')).body.boards).toBeNull();
+        expect((await call(tokens.agent, 'POST', '/tickets', { board: 'operations', title: 'Elsewhere', priority: 1 })).status).toBe(201);
+    });
+});
+
+describe('boards on a token before a config is applied', () => {
+    it('are refused, as a prefix could never be told from a board\'s ID', async () => {
+        const started = await startTestServer();
+        onTestFinished(() => started.close());
+        const call = caller(started);
+
+        expect(await call(started.human, 'POST', '/admin/tokens', { name: 'dispatch-dev', role: 'dispatcher', boards: ['DEV'] }))
+            .toMatchObject({ status: 400, body: { code: 1, message: expect.stringMatching(/No board config is applied yet.*kanban config apply first/) } });
+        // without boards, as before
+        expect((await call(started.human, 'POST', '/admin/tokens', { name: 'dispatch-dev', role: 'dispatcher' })).status).toBe(201);
     });
 });

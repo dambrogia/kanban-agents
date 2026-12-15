@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { ConfigError } from '#src/errors';
 
@@ -14,8 +15,11 @@ const schema = z.strictObject({
      * ~/.config/kanban/client.json. The token always comes from KANBAN_TOKEN or that file, never from this config.
      */
     url: text.optional(),
-    /** The main checkout of the product. Runs get their own worktrees of it. */
-    repo: text.default('.'),
+    /**
+     * The main checkout of the product, relative to this file. Runs get their own worktrees of it. This file and the
+     * hooks' scripts live outside it, where an agent's merged change can't reach them.
+     */
+    repo: text,
     /** The branch that runs start from and merge back into. */
     baseBranch: text.default('main'),
     /**
@@ -105,14 +109,71 @@ export function loadConfig(file?: string): Config {
 
     const dir = dirname(resolve(configFile));
     const path = (value: string) => resolve(dir, value);
-
-    return {
+    const config = {
         ...parsed,
         file: resolve(configFile),
         repo: path(parsed.repo),
         stateDir: path(parsed.stateDir),
         promptsDir: path(parsed.promptsDir),
     };
+
+    checkOutsideRepo(config);
+    return config;
+}
+
+/**
+ * Agents' changes are merged into the repo, so the config and the scripts the hooks run have to be somewhere else:
+ * otherwise one run could change what the dispatcher runs as itself, or the after hook that decides whether a run's
+ * work is merged. The prompts may be in the repo: they only steer agents.
+ */
+function checkOutsideRepo(config: Config): void {
+    const repo = real(config.repo);
+    const worktrees = real(join(config.stateDir, 'worktrees'));
+    const inside = (path: string) => [repo, worktrees].some((parent) => {
+        const rel = relative(parent, real(path));
+        return rel === '' || (! rel.startsWith('..') && ! isAbsolute(rel));
+    });
+    const move = 'Keep the config and the hooks\' scripts in a folder of their own, such as ~/.config/kanban-dispatch/<project>/, '
+        + 'with "repo" pointing at the checkout and hooks naming their scripts by absolute path';
+
+    if (inside(config.file)) {
+        throw new ConfigError(`${config.file} is inside the repo ${config.repo} or its worktrees, where an agent's merged change could rewrite it. ${move}`);
+    }
+
+    for (const [hook, command] of Object.entries(config.hooks)) {
+        const script = scriptOf(command);
+
+        // a relative path runs from the worktree or the checkout, so it is always the repo's
+        if (script !== undefined && (! isAbsolute(script) || inside(script))) {
+            throw new ConfigError(`The ${hook} hook runs ${script}, which is in the repo or a worktree, where an agent's merged change could rewrite it. ${move}`);
+        }
+    }
+}
+
+/** The path the command starts with, ~ expanded, or undefined for a command found on PATH, such as pnpm. */
+function scriptOf(command: string | undefined): string | undefined {
+    // past variables set for the command, such as HOME=/tmp/x
+    const first = command?.trim().split(/\s+/).find((word) => ! /^[A-Za-z_][A-Za-z0-9_]*=/.test(word))?.replace(/^["']|["']$/g, '');
+
+    if (first === undefined || ! first.includes('/')) {
+        return undefined;
+    }
+
+    const home = process.env.HOME ?? homedir();
+    const expanded = first.replace(/^(~|\$HOME|\$\{HOME\})\//, `${home}/`);
+
+    // another variable can't be known here
+    return expanded.startsWith('$') ? undefined : expanded;
+}
+
+/** With symlinks resolved, as far as the path exists. */
+function real(path: string): string {
+    try {
+        return fs.realpathSync(path);
+    } catch {
+        const parent = dirname(path);
+        return parent === path ? path : join(real(parent), relative(parent, path));
+    }
 }
 
 function nearest(dir: string): string | undefined {

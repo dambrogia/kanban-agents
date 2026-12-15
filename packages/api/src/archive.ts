@@ -13,8 +13,10 @@ import { createHash } from 'node:crypto';
 export const ARCHIVE_FORMAT = 'kanban-agents-export';
 export const ARCHIVE_VERSION = 1;
 export const MANIFEST = 'manifest.json';
-/** Log records per file under log/. */
-export const LOG_RECORDS_PER_FILE = 5_000;
+/** The largest file in an archive. The same as the largest markdown or attachment a board config allows. */
+export const MAX_ARCHIVE_FILE_BYTES = 64 * 1024 * 1024;
+/** A file under log/ is started once the one before reaches this size. */
+export const LOG_BYTES_PER_FILE = 8 * 1024 * 1024;
 
 export type ArchiveFile = { path: string; bytes: number; sha256: string };
 
@@ -52,7 +54,30 @@ export function checkArchivePath(path: string): string {
     return path;
 }
 
+/** The manifest, checked to be one of a kanban export, in a version this code reads. */
+export function parseManifest(bytes: Uint8Array): ArchiveManifest {
+    let manifest: ArchiveManifest;
+
+    try {
+        manifest = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+        throw new ArchiveError(`${MANIFEST} isn't JSON`);
+    }
+
+    if (manifest?.format !== ARCHIVE_FORMAT || ! Array.isArray(manifest.files)) {
+        throw new ArchiveError(`${MANIFEST} isn't the manifest of a kanban export`);
+    }
+
+    if (! Number.isInteger(manifest.version) || manifest.version > ARCHIVE_VERSION) {
+        throw new ArchiveError(`The export is version ${manifest.version} of the format, and this reads up to ${ARCHIVE_VERSION}: upgrade kanban`);
+    }
+
+    manifest.files.forEach((file) => checkArchivePath(file.path));
+    return manifest;
+}
+
 const BLOCK = 512;
+const SLICE = 1024 * 1024;
 const encoder = new TextEncoder();
 
 /** A tar, as POSIX pax, which any tar reads. Pull-based: each entry is only asked for when the reader wants more. */
@@ -71,7 +96,13 @@ export async function* writeTar(entries: AsyncIterable<ArchiveEntry> | Iterable<
         }
 
         yield header({ name: path.length <= 100 ? path : path.slice(0, 100), size: entry.bytes.length, type: '0', mtime: seconds });
-        yield padded(entry.bytes);
+
+        // in slices, so a reader that limits what it buffers by bytes can
+        const data = padded(entry.bytes);
+
+        for (let at = 0; at < data.length; at += SLICE) {
+            yield data.subarray(at, at + SLICE);
+        }
     }
 
     yield new Uint8Array(BLOCK * 2);
@@ -81,7 +112,7 @@ export async function* writeTar(entries: AsyncIterable<ArchiveEntry> | Iterable<
  * The files of a tar, one at a time, as its chunks arrive. Only regular files, folders (skipped) and pax headers
  * for paths are taken: a link or a device is refused. Each file is read whole, up to maxBytes.
  */
-export async function* readTar(chunks: AsyncIterable<Uint8Array>, { maxBytes = 64 * 1024 * 1024 }: { maxBytes?: number } = {}): AsyncGenerator<ArchiveEntry> {
+export async function* readTar(chunks: AsyncIterable<Uint8Array>, { maxBytes = MAX_ARCHIVE_FILE_BYTES }: { maxBytes?: number } = {}): AsyncGenerator<ArchiveEntry> {
     const buffer = new Buffered(chunks);
     let paxPath: string | undefined;
 

@@ -102,15 +102,15 @@ const ATTACHMENT_NAME = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za
 const MAX_NAME_PART = 255;
 const MAX_NAME = 1024;
 
-/** Who calls, from their token. boards limits a dispatcher to those boards: null or left out, every board. */
+/** Who calls, from their token. boards limits a dispatcher, and the agents it starts, to those boards: null or left out, every board. */
 export type Actor = { tokenId: string; name: string; role: Role; scope: TokenScope | null; boards?: string[] | null | undefined };
 
 /**
- * Fails unless the caller may change tickets on this board: a dispatcher limited to some boards only changes
- * tickets on those. Reading is open to every board.
+ * Fails unless the caller may change tickets on this board: a dispatcher limited to some boards, and the agents
+ * it starts, only change tickets on those. Reading is open to every board.
  */
 export function checkBoard(actor: Pick<Actor, 'name' | 'role' | 'boards'> | undefined, board: string, what: string): void {
-    if (actor?.role === 'dispatcher' && actor.boards !== null && actor.boards !== undefined && ! actor.boards.includes(board)) {
+    if (actor !== undefined && actor.role !== 'human' && actor.boards !== null && actor.boards !== undefined && ! actor.boards.includes(board)) {
         throw new ForbiddenError(`${actor.name} works on ${actor.boards.join(', ') || 'no boards'}, so it can't ${what} on ${board}`);
     }
 }

@@ -1,14 +1,16 @@
 import { z } from 'zod';
 import {
-    ARCHIVE_FORMAT, ARCHIVE_VERSION, ArchiveError, LOG_RECORDS_PER_FILE, MANIFEST, readTar, sha256, writeTar,
+    ARCHIVE_FORMAT, ARCHIVE_VERSION, ArchiveError, LOG_BYTES_PER_FILE, MANIFEST, readTar, sha256, writeTar,
     type ArchiveEntry, type ArchiveFile, type ArchiveManifest, type ImportedInfo,
 } from '@kanban-agents/api';
 import {
-    checkAttachmentName, ConflictError, InvalidError, numberOf, validateConfig, validateTicket,
+    Board, checkAttachmentName, ConflictError, InvalidError, numberOf, validateConfig, validateTicket,
     type AttachmentInfo, type Storage, type StoredLog, type Ticket, type TicketMeta, type Tx,
 } from '@kanban-agents/core';
 
 const encoder = new TextEncoder();
+/** Log records read at a time. */
+const LOG_BATCH = 1_000;
 const json = (value: unknown) => encoder.encode(`${JSON.stringify(value, null, 2)}\n`);
 
 /**
@@ -60,17 +62,42 @@ async function* entries(tx: Tx, exportedBy: string, exportedAt: Date): AsyncGene
         }
     }
 
-    for (let after = 0, part = 1; ; part++) {
-        const records = await tx.exports.log(after, LOG_RECORDS_PER_FILE);
+    // in files of about LOG_BYTES_PER_FILE, so none comes near the largest file an archive takes
+    let lines: Uint8Array[] = [];
+    let size = 0;
+    let part = 0;
+    const logFile = () => {
+        part += 1;
+        const bytes = Buffer.concat(lines);
+        lines = [];
+        size = 0;
+        return file(`log/${String(part).padStart(6, '0')}.jsonl`, bytes);
+    };
+
+    for (let after = 0; ;) {
+        const records = await tx.exports.log(after, LOG_BATCH);
 
         if (records.length === 0) {
             break;
         }
 
-        counts.log += records.length;
         after = records.at(-1)!.seq;
-        const lines = records.map(({ seq: _seq, ...record }) => `${JSON.stringify(record)}\n`).join('');
-        yield file(`log/${String(part).padStart(6, '0')}.jsonl`, encoder.encode(lines));
+
+        for (const { seq: _seq, ...record } of records) {
+            const line = encoder.encode(`${JSON.stringify(record)}\n`);
+
+            if (size > 0 && size + line.length > LOG_BYTES_PER_FILE) {
+                yield logFile();
+            }
+
+            lines.push(line);
+            size += line.length;
+            counts.log += 1;
+        }
+    }
+
+    if (size > 0) {
+        yield logFile();
     }
 
     const manifest: ArchiveManifest = { format: ARCHIVE_FORMAT, version: ARCHIVE_VERSION, exportedAt: exportedAt.toISOString(), exportedBy, counts, files };
@@ -135,7 +162,7 @@ export async function importArchive(storage: Storage, chunks: AsyncIterable<Uint
                 throw new ConflictError('The server already has tickets, board counters or a board config. An export only goes into an empty one');
             }
 
-            return await restore(tx, chunks);
+            return await restore(tx, idle(chunks, IDLE_MS));
         });
     } catch (error) {
         if (error instanceof ArchiveError) {
@@ -146,8 +173,42 @@ export async function importArchive(storage: Storage, chunks: AsyncIterable<Uint
     }
 }
 
+/**
+ * An import holds the store's write lock while it reads the upload, so one that stops sending is given up after
+ * this long without a byte, and rolled back, rather than keeping every other write waiting.
+ */
+const IDLE_MS = 60_000;
+
+/** The chunks, failing once none arrives for ms. The clock only runs while waiting for one. */
+async function* idle(chunks: AsyncIterable<Uint8Array>, ms: number): AsyncGenerator<Uint8Array> {
+    const iterator = chunks[Symbol.asyncIterator]();
+
+    try {
+        for (;;) {
+            let timer: NodeJS.Timeout | undefined;
+            const timeout = new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new ArchiveError(`No data came for ${ms / 1000} s, so the import was given up and nothing was kept`)), ms);
+            });
+            const next = await Promise.race([iterator.next(), timeout]).finally(() => clearTimeout(timer));
+
+            if (next.done) {
+                return;
+            }
+
+            yield next.value;
+        }
+    } finally {
+        // not waited for: a read may still be pending, after a timeout
+        Promise.resolve(iterator.return?.()).catch(() => {});
+    }
+}
+
 async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<ImportedInfo> {
     const files: ArchiveFile[] = [];
+    /** The boards of the last config, which every ticket has to fit. */
+    let boards: Board[] = [];
+    /** Each ticket's board, which its log records have to name. */
+    const boardOf = new Map<string, string>();
     const counts = { configs: 0, tokens: 0, tickets: 0, attachments: 0, log: 0 };
     const tickets = new Set<string>();
     let counters: Record<string, number> = {};
@@ -189,7 +250,7 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
                 const configs = parse(path, bytes, configsSchema);
 
                 if (configs.length > 0) {
-                    validateConfig(configs.at(-1)!.config);
+                    boards = Board.all(validateConfig(configs.at(-1)!.config));
                 }
 
                 for (const config of configs) {
@@ -206,6 +267,10 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
             } else {
                 // agent tokens only last one run, which is gone
                 for (const { secretHash, ...token } of parse(path, bytes, tokensSchema).filter((found) => found.role !== 'agent')) {
+                    if (await tx.tokens.byId(token.id) !== undefined || await tx.tokens.bySecret(secretHash) !== undefined) {
+                        throw new ConflictError(`The server already has the token ${token.name} (${token.id}), or one with its secret. Import into a server without it`);
+                    }
+
                     await tx.tokens.insert(token, secretHash);
                     counts.tokens += 1;
                 }
@@ -232,7 +297,14 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
                 }
 
                 const ticket = withoutRun(validateTicket({ ...pending.meta, content: decode(path, bytes) } as Ticket));
-                const counter = counters[ticket.id.slice(0, ticket.id.lastIndexOf('-'))];
+                const board = boards.find((found) => found.id === ticket.board);
+
+                // as the config dropping a board or status a ticket is in would be refused, so is a ticket that doesn't fit it
+                if (board === undefined || ! board.isTicketId(ticket.id) || ! board.hasStatus(ticket.status)) {
+                    throw new ArchiveError(`${ticket.id} doesn't fit the last config in configs.json: its board ${ticket.board}, its prefix or its status ${ticket.status} isn't there`);
+                }
+
+                const counter = counters[board.prefix];
 
                 if (counter === undefined || counter < numberOf(ticket.id)) {
                     throw new ArchiveError(`${ticket.id} is past its prefix's counter in counters.json, which would give its number again`);
@@ -241,6 +313,7 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
                 await tx.insert(ticket, []);
                 pending.inserted = true;
                 tickets.add(id);
+                boardOf.set(id, ticket.board);
                 counts.tickets += 1;
             } else {
                 const info = pending.attachments.get(attachment!);
@@ -263,6 +336,10 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
             for (const record of records) {
                 if (! tickets.has(record.ticket)) {
                     throw new ArchiveError(`${path} has a log record of ${record.ticket}, which the export doesn't have`);
+                }
+
+                if (record.board !== boardOf.get(record.ticket) || (record.activity !== null && record.activity.ticket !== record.ticket)) {
+                    throw new ArchiveError(`${path} has a log record of ${record.ticket} with another ticket's board or activity`);
                 }
             }
 
@@ -362,5 +439,5 @@ function pushStream(produce: (write: (chunk: Uint8Array) => Promise<void>) => Pr
             wake?.();
             wake = undefined;
         },
-    }, { highWaterMark: 16 });
+    }, new ByteLengthQueuingStrategy({ highWaterMark: 4 * 1024 * 1024 }));
 }

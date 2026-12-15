@@ -108,6 +108,16 @@ describe('S3Store', () => {
         expect(s3.objects.size).toBe(0);
     });
 
+    it('counts the bytes it sent, as the object stored has them', async () => {
+        const { s3, store } = await setup();
+        const chunks = Array.from({ length: 20 }, (_, index) => Buffer.alloc(1000 + index, index));
+
+        const { bytes } = await store.put('hourly/counted', Readable.from(chunks));
+
+        expect(bytes).toBe(chunks.reduce((total, chunk) => total + chunk.length, 0));
+        expect(s3.objects.get('backups/hourly/counted')!.body.length).toBe(bytes);
+    });
+
     it('stores nothing when the stream fails', async () => {
         const { s3, store } = await setup();
         const failing = Readable.from((async function* () {

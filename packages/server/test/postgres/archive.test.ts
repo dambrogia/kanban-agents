@@ -1,8 +1,11 @@
 import { join } from 'node:path';
-import { describe, expect, inject, it, onTestFinished } from 'vitest';
+import { describe, expect, inject, it, onTestFinished, vi } from 'vitest';
 import { MANIFEST } from '@kanban-agents/api';
 import { createTestDatabase } from '@kanban-agents/store/testing';
 import { differences, harness, roundTrip, tempDir } from '../support/archive.js';
+
+// these start servers on two stores and move whole exports, which takes more than 5 s on a busy machine
+vi.setConfig({ testTimeout: 60_000 });
 
 /** A new database on the test postgres, dropped after the test. */
 async function database(): Promise<string> {

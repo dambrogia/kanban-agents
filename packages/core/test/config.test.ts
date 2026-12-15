@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateConfig } from '#src/config';
+import { MAX_FILE_BYTES, validateConfig } from '#src/config';
 import { ConfigError } from '#src/errors';
 import { exampleConfig } from './support.js';
 
@@ -50,6 +50,17 @@ describe('config', () => {
         });
 
         expect(notify.map((sink) => sink.name)).toEqual(['command-1', 'sms', 'webhook-3']);
+    });
+
+    it('caps the markdown and an attachment at 64 MB, the largest file an export holds', () => {
+        const MB = 1024 * 1024;
+
+        expect(MAX_FILE_BYTES).toBe(64 * MB);
+        expect(validateConfig({ ...exampleConfig(), limits: { ticketBytes: 64 * MB, attachmentBytes: 64 * MB } }).limits).toMatchObject({ ticketBytes: 64 * MB, attachmentBytes: 64 * MB });
+        expect(() => validateConfig({ ...exampleConfig(), limits: { attachmentBytes: 64 * MB + 1 } })).toThrow(/attachmentBytes/);
+        expect(() => validateConfig({ ...exampleConfig(), limits: { ticketBytes: 64 * MB + 1 } })).toThrow(/ticketBytes/);
+        // all of a ticket's attachments together aren't one file
+        expect(validateConfig({ ...exampleConfig(), limits: { ticketAttachmentBytes: 200 * MB } }).limits.ticketAttachmentBytes).toBe(200 * MB);
     });
 
     it('fills in the default limits, and takes others', () => {

@@ -301,6 +301,6 @@ export class KanbanClient {
 }
 
 export {
-    ARCHIVE_FORMAT, ArchiveError, checkArchivePath, MANIFEST, readTar, sha256, writeTar,
+    ARCHIVE_FORMAT, ArchiveError, checkArchivePath, MANIFEST, parseManifest, readTar, sha256, writeTar,
     type ArchiveEntry, type ArchiveFile, type ArchiveManifest,
 } from '@kanban-agents/api';

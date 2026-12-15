@@ -106,9 +106,14 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
     prompt('todo', 'ready', 'DO: write work.txt done', 'DO: move in-progress');
 
     const log = (name: string) => `echo "${name} $KANBAN_TICKET $KANBAN_STATUS \${KANBAN_RUN_EXIT:-}" >> ${hookLog}`;
-    fs.writeFileSync(join(repo, 'kanban-dispatch.json'), JSON.stringify({
+    // the dispatcher's own folder, outside the repo, as it has to be
+    const dispatchDir = join(dir, 'dispatch');
+    fs.mkdirSync(dispatchDir);
+    fs.writeFileSync(join(dispatchDir, 'kanban-dispatch.json'), JSON.stringify({
+        repo: '../repo',
         groups: [{ boards: ['DEV', 'OPS'], maxTaken: 2 }],
-        promptsDir: './workflows',
+        // the prompts may stay in the repo
+        promptsDir: '../repo/workflows',
         hooks: { setup: log('setup'), after: log('after'), afterMerge: log('afterMerge'), notify: `echo "notify $KANBAN_NOTIFY_LEVEL $KANBAN_NOTIFY_MESSAGE" >> ${hookLog}` },
         conflicts: { board: 'OPS', status: 'ready' },
         runner: { command: process.execPath, args: [here('./fake-claude.mjs')] },
@@ -120,7 +125,7 @@ export async function product(settings: Record<string, unknown> = {}): Promise<P
     git('add', '-A');
     git('commit', '-q', '-m', 'start');
 
-    const config = loadConfig(join(repo, 'kanban-dispatch.json'));
+    const config = loadConfig(join(dispatchDir, 'kanban-dispatch.json'));
     const cli = (...args: string[]) => JSON.parse(execFileSync('kanban', args, { encoding: 'utf8', env: owner }));
     const cliRaw = (...args: (string | { input: string })[]) => {
         const last = args.at(-1);

@@ -129,9 +129,11 @@ export function registerDispatch(app: App, context: Context): void {
             throw new ForbiddenError(`${id} is held by another dispatcher's run (${held.hold.by})`);
         }
 
-        // bound to this hold: once it ends, the token can't change the ticket even before it is revoked
+        // bound to this hold: once it ends, the token can't change the ticket even before it is revoked. Limited to
+        // the dispatcher's boards, so its agents can't reach further than it can
         const created = await createToken(context.storage, {
-            name: `${name} (${id} ${run})`, role: 'agent', scope: { ticket: id, run, holdAt: held.hold.at }, createdBy: caller.name, minutes,
+            name: `${name} (${id} ${run})`, role: 'agent', scope: { ticket: id, run, holdAt: held.hold.at },
+            boards: caller.role === 'dispatcher' ? caller.boards : null, createdBy: caller.name, minutes,
         });
         await context.storage.transaction((tx) => tx.tokens.prune(new Date(Date.now() - KEEP_OLD_TOKENS_DAYS * 24 * 3_600_000).toISOString()));
 

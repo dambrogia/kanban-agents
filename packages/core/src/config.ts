@@ -47,12 +47,15 @@ const board = named.extend({
 
 const MB = 1024 * 1024;
 
+/** The largest single file: an export holds each markdown and attachment as a file, and reads files up to this size. */
+export const MAX_FILE_BYTES = 64 * MB;
+
 /** Sizes in bytes. */
 const limits = z.strictObject({
     /** The ticket's markdown. */
-    ticketBytes: z.int().positive().default(64 * 1024),
+    ticketBytes: z.int().positive().max(MAX_FILE_BYTES).default(64 * 1024),
     /** One attachment. */
-    attachmentBytes: z.int().positive().default(10 * MB),
+    attachmentBytes: z.int().positive().max(MAX_FILE_BYTES).default(10 * MB),
     /** All of a ticket's attachments together. */
     ticketAttachmentBytes: z.int().positive().default(50 * MB),
 });

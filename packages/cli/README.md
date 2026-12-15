@@ -31,8 +31,8 @@ kanban board list
 | Role | May |
 |---|---|
 | `human` | Everything: apply the config, create tokens, move tickets out of statuses where people decide, lift blockers that are reasons |
-| `dispatcher` | Read, take tickets from the queue and run work on them (`kanban dispatch …`), create tickets and comment. Created with `--boards WEB,API`, only on those boards |
-| `agent` | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created. Its token comes from the dispatcher for one run |
+| `dispatcher` | Read, take tickets from the queue and run work on them (`kanban dispatch …`), create tickets and comment. Created with `--boards WEB,API` (once a board config is applied), only on those boards, and so are the agents it starts |
+| `agent` | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created, on its dispatcher's boards if it has them. Its token comes from the dispatcher for one run |
 
 ## Skills
 

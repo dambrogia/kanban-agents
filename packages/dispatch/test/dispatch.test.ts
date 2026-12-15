@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { classify } from '#src/agent';
 import { loadConfig } from '#src/config';
 import { holder } from '#src/kanban';
@@ -479,6 +479,19 @@ describe('the tick', () => {
         expect((await run(p)).started).toEqual(['DEV-1']);
         expect(p.cli('ticket', 'view', 'OPS-1').takenAt).toBeNull();
         expect(await notified(p)).toContainEqual(expect.stringMatching(/^error \[dispatch-dev\] dispatch-dev may not take tickets on OPS, so the group of OPS is skipped/));
+    });
+
+    it('asks the server for its token\'s scope once a tick, however many groups', async () => {
+        const p = await product({ groups: [{ boards: ['DEV'], maxTaken: 1 }, { boards: ['OPS'], maxTaken: 1 }], conflicts: { board: 'DEV', status: 'ready' } });
+        process.env.KANBAN_TOKEN = p.cli('token', 'create', 'dispatch-dev', '--role', 'dispatcher', '--boards', 'DEV,OPS').token;
+        const fetched = vi.spyOn(globalThis, 'fetch');
+
+        await run(p);
+
+        const paths = fetched.mock.calls.map(([url]) => new URL(String(url)).pathname);
+        expect(paths.filter((path) => path === '/whoami')).toHaveLength(1);
+        expect(paths.filter((path) => path === '/boards')).toHaveLength(1);
+        fetched.mockRestore();
     });
 
     it('recovers a run whose supervisor died', async () => {

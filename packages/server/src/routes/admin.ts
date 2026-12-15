@@ -63,7 +63,7 @@ export function registerAdmin(app: App, context: Context): void {
     app.openapi(route({
         method: 'post', path: '/admin/tokens', roles, status: 201,
         summary: 'Create a token for the owner or a dispatcher. The secret is only in this response. Agent tokens come from /dispatch/agent-tokens. '
-            + 'boards limits a dispatcher to changing tickets on those boards: every board when left out',
+            + 'boards limits a dispatcher, and the agents it starts, to changing tickets on those boards: every board when left out. Needs a board config applied',
         request: body(z.object({
             name: z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes'),
             role: z.enum(['human', 'dispatcher']),
@@ -147,8 +147,9 @@ export function registerAdmin(app: App, context: Context): void {
 async function boardIds(context: Context, boards: string[]): Promise<string[]> {
     const applied = await context.storage.transaction((tx) => tx.configs.current(), { readonly: true });
 
+    // without a config, a prefix such as DEV can't be told from a board's ID, so it would never match
     if (applied === undefined) {
-        return [...new Set(boards)];
+        throw new InvalidError('No board config is applied yet, so boards can\'t be checked. Apply one with kanban config apply first');
     }
 
     const config = validateConfig(applied.config);

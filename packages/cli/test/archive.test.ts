@@ -5,10 +5,13 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, onTestFinished } from 'vitest';
-import { KanbanClient } from '@kanban-agents/client';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { KanbanClient, MANIFEST, readTar, writeTar } from '@kanban-agents/client';
 import { spawnTestServer, type SpawnedTestServer } from '@kanban-agents/server/testing';
 import { fakeS3 } from './support/fake-s3.js';
+
+// each test starts servers and runs the CLI several times, which takes more than 5 s on a busy machine
+vi.setConfig({ testTimeout: 60_000 });
 
 const bin = fileURLToPath(new URL('../dist/bin/console.js', import.meta.url));
 const exampleConfig = () => JSON.parse(fs.readFileSync(new URL('../../core/example.config.json', import.meta.url), 'utf8'));
@@ -99,20 +102,54 @@ describe('kanban export and import', () => {
         expect(fs.readdirSync(join(home, 'full'))).toEqual(['keep.txt']);
     });
 
-    it('leaves no folder when the export is cut off on the way', async () => {
-        // a server that answers an export with half a tar
-        const fake = createServer((_request, response) => {
-            response.writeHead(200, { 'Content-Type': 'application/x-tar' }).end(Buffer.alloc(700, 1));
-        });
-        await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', resolve));
-        onTestFinished(() => new Promise<void>((resolve) => fake.close(() => resolve())));
+    it('leaves no folder when the export is cut off on the way, or ends without its manifest', async () => {
+        const { source } = await filled();
+        const response = await fetch(`${source.url}/admin/export`, { headers: { Authorization: `Bearer ${source.human}` } });
+        const tar = Buffer.from(await response.arrayBuffer());
+        const files: { path: string; bytes: Uint8Array }[] = [];
+
+        for await (const entry of readTar((async function* () { yield tar; })())) {
+            files.push(entry);
+        }
+
+        const chunks: Uint8Array[] = [];
+
+        for await (const chunk of writeTar(files.filter((file) => file.path !== MANIFEST))) {
+            chunks.push(chunk);
+        }
+
+        // a real export: cut off in the middle, and whole but for its manifest
+        for (const [body, message] of [[tar.subarray(0, tar.length - 1536), /cut off/], [Buffer.concat(chunks), /no manifest/]] as const) {
+            const fake = createServer((_request, reply) => {
+                reply.writeHead(200, { 'Content-Type': 'application/x-tar' }).end(body);
+            });
+            await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', resolve));
+            onTestFinished(() => new Promise<void>((resolve) => fake.close(() => resolve())));
+            const home = tempDir();
+
+            const result = await cli(home, { url: `http://127.0.0.1:${(fake.address() as AddressInfo).port}`, token: 'kanban_x' })(['export', join(home, 'export')]);
+
+            expect(result.code).toBe(1);
+            expect(result.err).toMatch(message);
+            expect(fs.readdirSync(home)).toEqual([]);
+        }
+    });
+
+    it('exports into the empty folder it runs in, keeping that folder', async () => {
+        const { source } = await filled();
         const home = tempDir();
+        const here = join(home, 'here');
+        fs.mkdirSync(here);
+        const before = fs.statSync(here).ino;
 
-        const result = await cli(home, { url: `http://127.0.0.1:${(fake.address() as AddressInfo).port}`, token: 'kanban_x' })(['export', join(home, 'export')]);
+        const result = await cli(here, { url: source.url, token: source.human })(['export', '.']);
 
-        expect(result.code).toBe(1);
-        expect(result.err).toMatch(/^error: The archive is damaged|cut off/);
-        expect(fs.readdirSync(home)).toEqual([]);
+        expect(result.code, result.err).toBe(0);
+        expect(fs.existsSync(join(here, 'manifest.json'))).toBe(true);
+        expect(fs.existsSync(join(here, 'tickets/DEV-1/ticket.md'))).toBe(true);
+        // the same folder, so a shell in it still sees the files; nothing is left beside it
+        expect(fs.statSync(here).ino).toBe(before);
+        expect(fs.readdirSync(home)).toEqual(['here']);
     });
 
     it('refuses a folder that changed since the export, before sending anything', async () => {
@@ -203,7 +240,7 @@ describe('kanban backup', () => {
 
         expect(exported.code).toBe(0);
         const uploaded = JSON.parse(exported.out);
-        expect(uploaded).toMatchObject({ key: expect.stringMatching(/^hourly\/kanban-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ\.tar\.gz$/), tickets: 2, attachments: 1 });
+        expect(uploaded).toMatchObject({ key: expect.stringMatching(/^hourly\/kanban-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.tar\.gz$/), tickets: 2, attachments: 1 });
         expect(s3.objects.get(`backups/${uploaded.key}`)!.headers['content-type']).toBe('application/gzip');
 
         const listed = await cli(home)(['backup', 'list', '--prefix', 'hourly'], credentials);

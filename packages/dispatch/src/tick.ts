@@ -22,7 +22,7 @@ const bin = fileURLToPath(new URL('../dist/bin/kanban-dispatch.js', import.meta.
 export async function tick(config: Config, { wait = false } = {}): Promise<TickResult> {
     const children: ChildProcess[] = [];
 
-    // so prompts, configs and hooks that others pushed are used from now on
+    // so what others merged, such as prompts kept in the repo, is used from now on
     if (config.remote !== undefined && ! fs.existsSync(paths(config).pause())) {
         const failed = await withLock(paths(config).lock('merge'), () => pull(config.repo, config.remote!, config.baseBranch));
 
@@ -134,24 +134,39 @@ async function recover(config: Config, kanban: Kanban, name: string): Promise<st
         let count = ! run.unreachable;
         let done: string;
 
+        const forbidden = (error: unknown) => error instanceof KanbanError && error.code === 7;
+        // the owner narrowed this token's boards since the run started: only the owner can end it now
+        const outside = (await kanban.outOfScope([ticket.board])).length > 0;
+        const ownerOnly = (why: string) => `but ${why}, which only the owner can abort now: kanban dispatch abort ${record.ticket} --reason "…"`;
+
         if (ticket.hold?.by.endsWith(`:${run.id}`)) {
             try {
                 await kanban.abort(record.ticket, stopped);
                 done = 'so its hold was aborted';
             } catch (error) {
-                if (! (error instanceof KanbanError && error.code === 7)) {
+                if (! forbidden(error)) {
                     throw error;
                 }
 
                 count = false;
-                done = `but it is held by an earlier token of this dispatcher (${ticket.hold.by}), which only the owner can abort now: `
-                    + `kanban dispatch abort ${record.ticket} --reason "…"`;
+                done = outside
+                    ? ownerOnly(`this dispatcher's token no longer covers its board, ${ticket.board}`)
+                    : ownerOnly(`it is held by an earlier token of this dispatcher (${ticket.hold.by})`);
             }
         } else if (run.held === false && ticket.hold === null && ticket.takenAt !== null) {
-            // popped, but the hold never happened, or its answer never came
-            await kanban.release(record.ticket);
             count = false;
-            done = 'so it was released';
+
+            try {
+                // popped, but the hold never happened, or its answer never came
+                await kanban.release(record.ticket);
+                done = 'so it was released';
+            } catch (error) {
+                if (! forbidden(error)) {
+                    throw error;
+                }
+
+                done = ownerOnly(outside ? `this dispatcher's token no longer covers its board, ${ticket.board}` : 'this dispatcher\'s token may not release it');
+            }
         } else {
             done = ticket.hold === null ? 'and it was no longer held' : `and someone else holds it now (${ticket.hold.by})`;
         }
@@ -162,11 +177,17 @@ async function recover(config: Config, kanban: Kanban, name: string): Promise<st
             run: undefined,
             attempts: count ? { ...record.attempts, [run.status]: (record.attempts[run.status] ?? 0) + 1 } : record.attempts,
         });
-        await notify(config, done.includes('only the owner') ? 'action' : 'warn', `${record.ticket}: ${stopped}, ${done}`, { ticket: record.ticket });
+        // the server takes no event about a ticket on a board this token doesn't cover: the message names it anyway
+        await notify(config, ! done.includes('only the owner') ? 'warn' : outsideLevel(done), `${record.ticket}: ${stopped}, ${done}`, outside ? {} : { ticket: record.ticket });
         recovered.push(record.ticket);
     }
 
     return recovered;
+}
+
+/** A token that no longer covers the board is a setup mistake: error. A rotated token is expected: the owner acts. */
+function outsideLevel(done: string): 'error' | 'action' {
+    return done.includes('no longer covers') ? 'error' : 'action';
 }
 
 /** Worktrees kept for a merge conflict go once the original ticket is no longer blocked by it. */

@@ -28,7 +28,10 @@ export type ServerOptions = {
 export async function startServer(storage: Storage, listen = '127.0.0.1:7420', { workerSeconds = 60, env }: ServerOptions = {}): Promise<RunningServer> {
     const { app, context } = createApp(storage);
     const workers = new Workers(context, env);
-    const server = createAdaptorServer({ fetch: app.fetch });
+    const server = createAdaptorServer({ fetch: app.fetch }) as import('node:http').Server;
+    // an import's body may take longer than node's 5 minutes; it is given up after a minute without data instead.
+    // headersTimeout still limits how long headers take, and other bodies are limited in size
+    server.requestTimeout = 0;
     const socket = listen.startsWith('unix:') ? listen.slice('unix:'.length) : undefined;
     const [host, port] = socket === undefined ? splitHostPort(listen) : [undefined, undefined];
 

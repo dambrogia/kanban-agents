@@ -23,6 +23,9 @@ function deadRun(p: Product, held: boolean) {
     });
 }
 
+/** A group per board, so a token for OPS alone still runs one of them. */
+const split = { groups: [{ boards: ['DEV'], maxTaken: 1 }, { boards: ['OPS'], maxTaken: 1 }] };
+
 describe('recovery', () => {
     it.each([
         ['the same name', 'dispatch-test'],
@@ -43,6 +46,34 @@ describe('recovery', () => {
         // not the ticket's fault: no attempt counted, and the hold stays for the owner
         expect(readRecord(p.config, 'DEV-1')).toEqual({ ticket: 'DEV-1', attempts: {}, conflicts: [] });
         expect(p.cli('ticket', 'view', 'DEV-1').hold).toMatchObject({ by: holder('dispatch-test', 'gone') });
+    });
+
+    it('tells the owner about a held run on a board its token no longer covers, and keeps dispatching the others', async () => {
+        const p = await product(split);
+        deadRun(p, true);
+        p.cli('ticket', 'new', 'OPS', '--title', 'b', '--priority', '1', '--status', 'ready');
+
+        // the owner narrowed this dispatcher to OPS while DEV-1 was held
+        process.env.KANBAN_TOKEN = p.cli('token', 'create', 'dispatch-test', '--role', 'dispatcher', '--boards', 'OPS').token;
+
+        const result = await run(p);
+        expect(result).toMatchObject({ recovered: ['DEV-1'], started: ['OPS-1'] });
+        expect(result.skipped).toBeUndefined();
+        expect(await notified(p)).toContainEqual(expect.stringMatching(
+            /^error \[dispatch-test\] DEV-1: The run gone stopped without finishing, but this dispatcher's token no longer covers its board, development, which only the owner can abort now: kanban dispatch abort DEV-1/,
+        ));
+        expect(readRecord(p.config, 'DEV-1')).toEqual({ ticket: 'DEV-1', attempts: {}, conflicts: [] });
+        expect(p.cli('ticket', 'view', 'DEV-1').hold).toMatchObject({ by: holder('dispatch-test', 'gone') });
+    });
+
+    it('tells the owner about a ticket popped but never held on a board its token no longer covers', async () => {
+        const p = await product(split);
+        deadRun(p, false);
+        process.env.KANBAN_TOKEN = p.cli('token', 'create', 'dispatch-test', '--role', 'dispatcher', '--boards', 'OPS').token;
+
+        expect(await run(p)).toMatchObject({ recovered: ['DEV-1'] });
+        expect(await notified(p)).toContainEqual(expect.stringMatching(/^error \[dispatch-test\] DEV-1: The run gone never started, but this dispatcher's token no longer covers its board, development/));
+        expect(p.cli('ticket', 'view', 'DEV-1').takenAt).not.toBeNull();
     });
 
     it('releases a ticket that was popped but never held, without counting an attempt', async () => {

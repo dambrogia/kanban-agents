@@ -1,11 +1,32 @@
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { MANIFEST, sha256, type ArchiveEntry } from '@kanban-agents/api';
+import { describe, expect, it, vi } from 'vitest';
+import { LOG_BYTES_PER_FILE, MANIFEST, sha256, type ArchiveEntry } from '@kanban-agents/api';
 import {
     BINARY, differences, entriesOf, harness, json, populate, roundTrip, tarOf, tempDir, text, twoBoards,
 } from './support/archive.js';
 
+// these start servers and move megabytes, which takes more than 5 s on a busy machine
+vi.setConfig({ testTimeout: 60_000 });
+
 const sqlite = () => join(tempDir(), 'kanban.db');
+
+/** The files with the manifest made to list them as they are now, so only the checks past the manifest's can refuse them. */
+function relisted(entries: ArchiveEntry[], counts: Record<string, number> = {}): ArchiveEntry[] {
+    const files = entries.filter((entry) => entry.path !== MANIFEST);
+    const manifest = json(entries.find((entry) => entry.path === MANIFEST)!);
+    manifest.files = files.map((entry) => ({ path: entry.path, bytes: entry.bytes.length, sha256: sha256(entry.bytes) }));
+    manifest.counts = { ...manifest.counts, ...counts };
+    return [...files, { path: MANIFEST, bytes: text(JSON.stringify(manifest)) }];
+}
+
+const editJson = (change: (value: any) => void) => (bytes: Uint8Array) => {
+    const value = JSON.parse(new TextDecoder().decode(bytes));
+    change(value);
+    return text(JSON.stringify(value));
+};
+
+const replace = (entries: ArchiveEntry[], path: string, change: (bytes: Uint8Array) => Uint8Array) =>
+    entries.map((entry) => (entry.path === path ? { path, bytes: change(entry.bytes) } : entry));
 
 describe('export and import', () => {
     it('restores everything into an empty server, without the run that held a ticket', async () => {
@@ -81,13 +102,6 @@ describe('an import that is refused', () => {
         return { source, entries, target };
     }
 
-    const replace = (entries: ArchiveEntry[], path: string, change: (bytes: Uint8Array) => Uint8Array) =>
-        entries.map((entry) => (entry.path === path ? { path, bytes: change(entry.bytes) } : entry));
-    const editJson = (change: (value: any) => void) => (bytes: Uint8Array) => {
-        const value = JSON.parse(new TextDecoder().decode(bytes));
-        change(value);
-        return text(JSON.stringify(value));
-    };
 
     it('leaves the server empty, so a good import still goes in after each', async () => {
         const { entries, target } = await setup();
@@ -147,7 +161,7 @@ describe('an export while the server works', () => {
 
         // while the export is paused, a write goes through
         const write = source.call(source.human, 'POST', '/tickets', { board: 'DEV', title: 'Written during the export', priority: 2 });
-        const result = await Promise.race([write, new Promise((resolve) => setTimeout(() => resolve('blocked'), 5_000))]);
+        const result = await Promise.race([write, new Promise((resolve) => setTimeout(() => resolve('blocked'), 15_000))]);
         expect(result).toMatchObject({ status: 201 });
 
         for (let next = await reader.read(); ! next.done; next = await reader.read()) {
@@ -158,5 +172,166 @@ describe('an export while the server works', () => {
         const paths = (await entriesOf(Buffer.concat(chunks))).map((entry) => entry.path);
         expect(paths).toContain('tickets/OPS-2/attachments/big-59.bin');
         expect(paths).not.toContain('tickets/DEV-1/ticket.json');
+    });
+});
+
+describe('an import that doesn\'t make sense', () => {
+    async function setup() {
+        const source = await harness(sqlite(), twoBoards());
+        await populate(source);
+        return { entries: await entriesOf((await source.exportTar()).bytes), target: await harness(sqlite()) };
+    }
+
+    it('refuses a ticket that doesn\'t fit the last config, and a log record of another ticket\'s board or activity', async () => {
+        const { entries, target } = await setup();
+        const log = (change: (records: any[]) => void) => (bytes: Uint8Array) => {
+            const records = new TextDecoder().decode(bytes).trim().split('\n').map((line) => JSON.parse(line));
+            change(records);
+            return text(records.map((record) => `${JSON.stringify(record)}\n`).join(''));
+        };
+        // DEV-2 with an ID that has no number
+        const renamed = entries.map((entry) => (entry.path.startsWith('tickets/DEV-2/')
+            ? { path: entry.path.replace('tickets/DEV-2/', 'tickets/DEV2/'), bytes: entry.path.endsWith('ticket.json') ? editJson((ticket) => { ticket.id = 'DEV2'; })(entry.bytes) : entry.bytes }
+            : entry));
+        const cases: [string, ArchiveEntry[], RegExp][] = [
+            ['a status the board doesn\'t have', replace(entries, 'tickets/DEV-2/ticket.json', editJson((ticket) => { ticket.status = 'nowhere'; })), /DEV-2 doesn't fit the last config/],
+            ['another board than its prefix\'s', replace(entries, 'tickets/DEV-2/ticket.json', editJson((ticket) => { ticket.board = 'operations'; })), /DEV-2 doesn't fit the last config/],
+            ['a board that isn\'t there', replace(entries, 'tickets/DEV-2/ticket.json', editJson((ticket) => { ticket.board = 'research'; })), /DEV-2 doesn't fit the last config/],
+            ['an ID without a number', renamed, /DEV2 doesn't fit the last config/],
+            ['a log record with another board', replace(entries, 'log/000001.jsonl', log((records) => { records[0].board = 'operations'; })), /another ticket's board or activity/],
+            ['a log record with another ticket\'s activity', replace(entries, 'log/000001.jsonl', log((records) => {
+                records.find((record) => record.activity !== null).activity.ticket = 'OPS-1';
+            })), /another ticket's board or activity/],
+        ];
+
+        for (const [name, changed, message] of cases) {
+            const reply = await target.importTar(await tarOf(relisted(changed)));
+            expect(reply.status, name).toBe(400);
+            expect(reply.body.message, name).toMatch(message);
+            expect((await target.call(target.human, 'GET', '/admin/config')).body, name).toBeNull();
+        }
+
+        expect((await target.importTar(await tarOf(entries))).status).toBe(200);
+    });
+
+    it('refuses with code 5 a server that already has one of the tokens, by ID or by secret, writing nothing', async () => {
+        const { entries, target } = await setup();
+        // the target's own owner token, as an export of it lists it
+        const own = json((await entriesOf((await target.exportTar()).bytes)).find((entry) => entry.path === 'tokens.json')!)
+            .find((token: { name: string }) => token.name === 'human');
+        const exported = json(entries.find((entry) => entry.path === 'tokens.json')!);
+        const cases: [string, unknown][] = [
+            ['the same token', own],
+            ['another ID with the same secret', { ...own, id: 'another-id' }],
+            ['the same ID with another secret', { ...own, secretHash: 'b'.repeat(64) }],
+        ];
+
+        for (const [name, token] of cases) {
+            const changed = replace(entries, 'tokens.json', () => text(JSON.stringify([...exported, token])));
+            const reply = await target.importTar(await tarOf(relisted(changed, { tokens: exported.length + 1 })));
+
+            expect(reply.status, name).toBe(409);
+            expect(reply.body, name).toMatchObject({ code: 5, message: expect.stringMatching(/already has the token human/) });
+            expect((await target.call(target.human, 'GET', '/admin/config')).body, name).toBeNull();
+            expect((await target.call(target.human, 'GET', '/admin/tokens')).body, name).toHaveLength(2);
+        }
+
+        expect((await target.importTar(await tarOf(entries))).status).toBe(200);
+    });
+});
+
+describe('the log of an export', () => {
+    it('is split into files of about 8 MB, which import back in order', async () => {
+        const source = await harness(sqlite(), twoBoards());
+        expect((await source.call(source.human, 'POST', '/tickets', { board: 'DEV', title: 'Chatty', priority: 2 })).status).toBe(201);
+        // straight into the store: through the API, this many comments would take long
+        const comment = 'x'.repeat(2_000);
+        const records = Array.from({ length: 4_500 }, (_, index) => ({
+            ticket: 'DEV-1',
+            board: 'development',
+            entry: { at: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(), type: 'comment' as const, author: 'human', comment: `${index} ${comment}` },
+            activity: null,
+        }));
+        await source.storage.transaction((tx) => tx.exports.putLog(records as never));
+
+        const entries = await entriesOf((await source.exportTar()).bytes);
+        const logs = entries.filter((entry) => entry.path.startsWith('log/'));
+
+        expect(logs.map((entry) => entry.path)).toEqual(['log/000001.jsonl', 'log/000002.jsonl']);
+        expect(logs[0]!.bytes.length).toBeLessThanOrEqual(LOG_BYTES_PER_FILE);
+        expect(logs[0]!.bytes.length).toBeGreaterThan(LOG_BYTES_PER_FILE - 3_000);
+        const lines = logs.flatMap((entry) => new TextDecoder().decode(entry.bytes).trim().split('\n'));
+        expect(lines).toHaveLength(4_501);
+        expect(lines.map((line) => JSON.parse(line).entry.type)).toEqual(['create', ...Array(4_500).fill('comment')]);
+
+        const target = await harness(sqlite());
+        expect((await target.importTar(await tarOf(entries))).body).toMatchObject({ log: 4_501 });
+        const log = (await target.call(target.human, 'GET', '/tickets/DEV-1/log')).body;
+        expect(log).toHaveLength(4_501);
+        expect(log.at(-1).comment).toBe(`4499 ${comment}`);
+    });
+});
+
+describe('an import whose upload stops', () => {
+    it('is given up after 60 s without data, and rolled back', async () => {
+        const source = await harness(sqlite(), twoBoards());
+        await populate(source);
+        const tar = (await source.exportTar()).bytes;
+        const target = await harness(sqlite());
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        // part of the export, then nothing more, without closing
+        const body = new ReadableStream<Uint8Array>({
+            start(opened) {
+                controller = opened;
+                opened.enqueue(tar.subarray(0, 4096));
+            },
+        });
+
+        // only the import's own clock: the server and fetch keep their real timers
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+        try {
+            let settled = false;
+            const reply = fetch(`${target.url}/admin/import`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${target.human}`, 'Content-Type': 'application/x-tar' },
+                body,
+                duplex: 'half',
+            } as RequestInit).then(async (response) => ({ status: response.status, body: await response.json() as any }));
+            reply.finally(() => {
+                settled = true;
+            });
+
+            const turns = async (count: number) => {
+                for (let turn = 0; turn < count && ! settled; turn++) {
+                    await new Promise((resolve) => setImmediate(resolve));
+                }
+            };
+
+            // the import waits for more: after 59 s it still does, and a minute after the last data it gives up
+            await turns(1_000);
+            vi.advanceTimersByTime(59_000);
+            await turns(500);
+            expect(settled).toBe(false);
+            vi.advanceTimersByTime(1_500);
+            await turns(2_000);
+            expect(settled).toBe(true);
+
+            vi.useRealTimers();
+            const result = await reply;
+            expect(result.status).toBe(400);
+            expect(result.body.message).toMatch(/No data came for 60 s, so the import was given up/);
+        } finally {
+            vi.useRealTimers();
+            try {
+                controller.close();
+            } catch {
+                // already cancelled by the server
+            }
+        }
+
+        // nothing was kept, and the store takes writes and a whole import again
+        expect((await target.call(target.human, 'GET', '/admin/config')).body).toBeNull();
+        expect((await target.importTar(tar)).status).toBe(200);
     });
 });

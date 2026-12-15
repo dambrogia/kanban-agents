@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream';
+import { pipeline, Transform, type Readable } from 'node:stream';
 import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, S3Client, type S3ClientConfig } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import type { BackupConfig } from './config.js';
@@ -38,9 +38,13 @@ export class S3Store implements ObjectStore {
 
     async put(key: string, body: Readable): Promise<{ bytes: number }> {
         let bytes = 0;
-        body.on('data', (chunk: Buffer) => {
-            bytes += chunk.length;
-        });
+        // counted on the way, whichever way the upload reads it; pipeline passes on a failure of the body
+        const counted = pipeline(body, new Transform({
+            transform(chunk: Buffer, _encoding, done) {
+                bytes += chunk.length;
+                done(null, chunk);
+            },
+        }), () => {});
 
         // a multipart upload in parts of 8 MB, aborted if the stream fails, so no part is left behind
         await new Upload({
@@ -48,7 +52,7 @@ export class S3Store implements ObjectStore {
             params: {
                 Bucket: this.config.bucket,
                 Key: key,
-                Body: body,
+                Body: counted,
                 ContentType: 'application/gzip',
                 ...(this.config.kmsKeyId === undefined ? {} : { ServerSideEncryption: 'aws:kms', SSEKMSKeyId: this.config.kmsKeyId }),
             },
