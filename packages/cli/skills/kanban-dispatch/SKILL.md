@@ -46,9 +46,9 @@ This can happen when the board is at its limit and the started tickets wait on o
 1. `DEV-1`, `DEV-2` and `DEV-3` are in progress, the limit is 3, and all of them are blocked by `DEV-4`.
 2. `DEV-4` is still in `ready`. If the limit applied to it, it could never start, and nothing would ever move again.
 
-The CLI prevents this: a ticket can start despite the limit while started work is waiting on it. If `DEV-4` waits on `DEV-5` itself, `DEV-5` can start first. So `pop` may give you a new ticket on a full board, and `wip` may go over `wipLimit`. That is intended: start the ticket as usual.
+The server prevents this: a ticket can start despite the limit while started work is waiting on it. If `DEV-4` waits on `DEV-5` itself, `DEV-5` can start first. So `pop` may give you a new ticket on a full board, and `wip` may go over `wipLimit`. That is intended: start the ticket as usual.
 
-The board can still get stuck when the blocker isn't a ticket, because the CLI can't do anything about those. If `pop` keeps returning `null` while `wip` is at the limit, run `kanban board blocked DEV`:
+The board can still get stuck when the blocker isn't a ticket, because the server can't do anything about those. If `pop` keeps returning `null` while `wip` is at the limit, run `kanban board blocked DEV`:
 
 - **A blocker without a `ticket`:** a person has to sort out what its `reason` says. Tell the owner: only they can unblock it.
 - **A blocker with a `ticket`:** look at that ticket with `kanban ticket status`. It may be taken by an agent that died, or be blocked itself.

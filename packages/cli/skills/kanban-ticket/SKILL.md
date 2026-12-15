@@ -7,6 +7,8 @@ description: Read, create, comment on, block and move kanban tickets with the `k
 
 Output is JSON. Add `--help` to any command for its options.
 
+In a run the dispatcher started, read the `kanban-work` skill too: it covers how a run reads its ticket, writes its part, ends with a move, asks the owner and runs something on a remote host.
+
 Your token (`KANBAN_TOKEN`) says who you are: the log shows its name for everything you do. An agent's token lets you change your own ticket and the tickets you create. You can read and comment on any ticket. `kanban whoami` shows your name and ticket.
 
 ## Read it first
@@ -109,5 +111,6 @@ Priority 1 is the most urgent. `--status` can be any status in the start column:
 | 3 | Check the ID |
 | 4 | The config is wrong or missing. Report it, don't change it |
 | 5 | Someone else changed the ticket. View it again and decide again, don't just retry |
+| 6 | `board health` found a problem: read `problems` |
 | 7 | Your token doesn't allow it, such as another agent's ticket or a status where people decide. Comment on the ticket, or file a new one, instead. Don't look for another token |
 | 8 | Too large: the markdown has a limit of 64 KB, an attachment 10 MB. Put long text in an attachment, and split large files |

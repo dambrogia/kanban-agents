@@ -34,14 +34,33 @@ kanban board list
 | `dispatcher` | Read, take tickets from the queue and run work on them (`kanban dispatch …`), create tickets and comment |
 | `agent` | Read, comment on any ticket, create tickets, and change its own ticket and the ones it created. Its token comes from the dispatcher for one run |
 
-To give agents the skills, link them into a project:
+## Skills
+
+The CLI ships skills for agents and the owner. Install them into a project, from its root:
 
 ```sh
-mkdir -p <project>/.claude/skills
-ln -s "$PWD/skills/kanban-ticket" "$PWD/skills/kanban-dispatch" <project>/.claude/skills/
+kanban skills list                  # the skills that ship
+kanban skills install               # all of them, into .claude/skills
+kanban skills install hitl-open     # only these
+kanban skills install --dir <path>  # another skills folder
 ```
 
-`kanban-ticket` is for every agent. `kanban-dispatch` is only for the one that hands out work.
+Each copy records the version and sha256 it was installed with in its `SKILL.md` frontmatter. Running `install` again:
+- installs skills that aren't there;
+- updates copies that are unchanged, without asking;
+- keeps copies someone edited. On a terminal, it shows the diff to the new version and asks. Otherwise, or if you say no, the copy is kept: merge the changes by hand, or replace it with `--force`.
+
+| Skill | For |
+|---|---|
+| `kanban-ticket` | Every agent: reading, creating, commenting on, blocking and moving tickets with the CLI |
+| `kanban-dispatch` | Only an agent that hands out work from the queue |
+| `kanban-work` | A run the dispatcher started on a ticket: reading it, writing its part, choosing the move, asking the owner, and running scripts on remote hosts through the gate |
+| `board-view` | The owner: one board at a glance. Read-only |
+| `board-peek` | The owner: every board at once, and what runs next. Read-only |
+| `hitl-open` | The owner: answering what waits on them, such as approvals, blocks and gate codes |
+| `ticket` | The owner: filing a ticket from a sentence |
+
+The project's own conventions, such as the names of its attachments, belong in its `CLAUDE.md`, where the skills point.
 
 ## Config
 
@@ -132,6 +151,7 @@ Run `kanban --help` for the groups, `kanban <group> --help` for their commands, 
 | `config` | `apply` and `show` the board config. For the owner |
 | `token` | `create`, `list` and `revoke` tokens. For the owner |
 | `whoami` | The name, role and scope of your token |
+| `skills` | `list` the skills that ship, and `install` them into a project. Needs no server. See [Skills](#skills) |
 
 Output is JSON, except for `board view --table`, `board blocked --table` and `ticket view --content`. Errors go to stderr.
 

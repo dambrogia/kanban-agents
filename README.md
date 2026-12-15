@@ -10,7 +10,7 @@ Kanban boards worked by agents. Tickets move through the statuses of a workflow,
 | `packages/notify` | Send-only notification sinks: Telegram, a webhook, or a command |
 | [`packages/server`](packages/server/README.md) | `kanban-server`: the HTTP API, with a token and a role for every caller |
 | [`packages/client`](packages/client/README.md) | A typed client for the API |
-| [`packages/cli`](packages/cli/README.md) | `kanban`: boards, tickets, moves, blockers, the queue. A client of the server |
+| [`packages/cli`](packages/cli/README.md) | `kanban`: boards, tickets, moves, blockers, the queue. A client of the server. Ships the skills for agents and the owner, with `kanban skills install` |
 | [`packages/dispatch`](packages/dispatch/README.md) | `kanban-dispatch`: turns queued tickets into agent runs, and merges their work |
 | [`packages/gate`](packages/gate/README.md) | `kanban-gate`: runs scripts on remote hosts once the owner approves each one with a code |
 
