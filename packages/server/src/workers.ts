@@ -1,31 +1,47 @@
 import { createHash } from 'node:crypto';
 import type { KanbanConfig, OutboxEntry } from '@kanban-agents/core';
-import { createSinks, type Sink } from '@kanban-agents/notify';
+import { createSinks, SinkError, type Sink, type SinkOptions } from '@kanban-agents/notify';
 import type { Context } from './app.js';
+import { NoConfigError } from './errors.js';
 
 /** Sends at most this many outbox entries per pass. */
 const BATCH = 50;
+/** While one process sends an entry, others leave it alone for this long. */
+const LEASE_MS = 5 * 60_000;
 /** Retries back off from 1 minute, doubling, to at most an hour between tries. */
 const MAX_RETRY_MS = 3_600_000;
 /** A notification that hasn't reached every sink after a day is given up on. */
 const GIVE_UP_MS = 24 * 3_600_000;
 /** Done outbox entries, and revoked or expired agent tokens, are kept this long. */
 const KEEP_MS = 7 * 24 * 3_600_000;
+/**
+ * Done entries of once notifications, such as a stale ticket, are kept this long, so they aren't sent again while
+ * their cause lasts. One that lasts longer is sent again, as a reminder.
+ */
+const KEEP_ONCE_MS = 90 * 24 * 3_600_000;
+/** A dispatcher token that expires within this time is reported, once. */
+const EXPIRY_WARNING_MS = 3 * 24 * 3_600_000;
 
 /**
- * The server's own work, every minute: send the outbox to the sinks, report stale tickets and dispatchers that
- * stopped calling in, archive finished tickets, and prune what is old. One pass at a time.
+ * The server's own work, every minute: send the outbox to the sinks, report stale tickets, dispatchers that stopped
+ * calling in and dispatcher tokens that expire, archive finished tickets, and prune what is old. One pass at a time.
+ * Each step runs on its own, so one that fails doesn't stop the others.
+ *
+ * Delivery is at least once: a process that stops between sending and recording it sends again after the lease.
+ * The time a pass is given is used for delivery and the dispatcher checks. Stale tickets and archiving go by the clock.
  */
 export class Workers {
     private timer: NodeJS.Timeout | undefined;
     private running: Promise<void> | undefined;
     private sinks: { config: KanbanConfig; sinks: Sink[] } | undefined;
     private lastArchive = 0;
+    /** Silence counts from here at the earliest: while this server was down, no dispatcher could call. */
+    private readonly startedAt = Date.now();
 
-    constructor(private readonly context: Context, private readonly env: NodeJS.ProcessEnv = process.env) {}
+    constructor(private readonly context: Context, private readonly env: NodeJS.ProcessEnv = process.env, private readonly sinkOptions: SinkOptions = {}) {}
 
     start(intervalMs = 60_000): void {
-        this.timer = setInterval(() => void this.run().catch((error) => console.error('kanban-server workers:', error)), intervalMs);
+        this.timer = setInterval(() => void this.run(), intervalMs);
         this.timer.unref();
     }
 
@@ -45,16 +61,32 @@ export class Workers {
 
         try {
             config = (await this.context.current()).config;
-        } catch {
+        } catch (error) {
             // no config applied yet: nothing to watch, and nowhere to send
+            if (error instanceof NoConfigError) {
+                return;
+            }
+
+            console.error('kanban-server workers:', error);
             return;
         }
 
-        await this.watchStale(now);
-        await this.watchDispatchers(config, now);
-        await this.archive(config, now);
-        await this.deliver(config, now);
-        await this.prune(now);
+        // delivery first: it shouldn't wait for, or be stopped by, the others
+        await this.step('deliver', () => this.deliver(config, now));
+        await this.step('stale tickets', () => this.watchStale(now));
+        await this.step('dispatchers', () => this.watchDispatchers(config, now));
+        await this.step('archive', () => this.archive(config, now));
+        // and what the watches just found, so it doesn't wait for the next pass
+        await this.step('deliver', () => this.deliver(config, now));
+        await this.step('prune', () => this.prune(now));
+    }
+
+    private async step(name: string, work: () => Promise<void>): Promise<void> {
+        try {
+            await work();
+        } catch (error) {
+            console.error(`kanban-server workers, ${name}:`, error);
+        }
     }
 
     /** Each stale ticket once, until it changes again. */
@@ -74,27 +106,54 @@ export class Workers {
         }
     }
 
-    /** A dispatcher that called before but hasn't for dispatcherSilentMinutes, once until it calls again. */
+    /**
+     * Dispatchers that stopped calling for dispatcherSilentMinutes, once until they call again, counted from this
+     * server's start at the earliest. Dispatcher tokens that expire soon, or expired while in use: a dispatcher
+     * without a valid token stops, and can't report it.
+     */
     private async watchDispatchers(config: KanbanConfig, now: Date): Promise<void> {
-        const silentBefore = now.getTime() - config.watch.dispatcherSilentMinutes * 60_000;
+        const silentFor = config.watch.dispatcherSilentMinutes * 60_000;
+        const at = now.toISOString();
 
         await this.context.storage.transaction(async (tx) => {
             for (const token of await tx.tokens.list()) {
-                const active = token.role === 'dispatcher' && token.revokedAt === null
-                    && (token.expiresAt === null || Date.parse(token.expiresAt) > now.getTime());
+                if (token.role !== 'dispatcher' || token.revokedAt !== null || token.lastSeenAt === null) {
+                    continue;
+                }
 
-                if (active && token.lastSeenAt !== null && Date.parse(token.lastSeenAt) < silentBefore) {
+                const expiresAt = token.expiresAt === null ? Infinity : Date.parse(token.expiresAt);
+
+                if (expiresAt <= now.getTime()) {
+                    await tx.outbox.add({
+                        key: `expired:${token.id}`,
+                        level: 'critical',
+                        message: `Dispatcher ${token.name}'s token expired at ${token.expiresAt}, so it can't work. Create a new one with kanban token create`,
+                    }, at, { once: true });
+                    continue;
+                }
+
+                if (expiresAt - now.getTime() <= EXPIRY_WARNING_MS) {
+                    await tx.outbox.add({
+                        key: `expiring:${token.id}`,
+                        level: 'warn',
+                        message: `Dispatcher ${token.name}'s token expires at ${token.expiresAt}. Create a new one before then with kanban token create`,
+                    }, at, { once: true });
+                }
+
+                const quietSince = Math.max(Date.parse(token.lastSeenAt), this.startedAt);
+
+                if (now.getTime() - quietSince >= silentFor) {
                     await tx.outbox.add({
                         key: `silent:${token.id}:${token.lastSeenAt}`,
                         level: 'critical',
                         message: `Dispatcher ${token.name} hasn't called the server since ${token.lastSeenAt}. It may have stopped`,
-                    }, now.toISOString(), { once: true });
+                    }, at, { once: true });
                 }
             }
         });
     }
 
-    /** Once a day, if the config sets archiveDays. */
+    /** Once a day, if the config sets archiveDays. A failed archive is tried again next pass. */
     private async archive(config: KanbanConfig, now: Date): Promise<void> {
         const days = config.watch.archiveDays;
 
@@ -102,52 +161,71 @@ export class Workers {
             return;
         }
 
-        this.lastArchive = now.getTime();
         await (await this.context.current()).archive(undefined, days);
+        this.lastArchive = now.getTime();
     }
 
     /**
-     * Sends what is due to every sink that takes its level and hasn't got it yet. A sink that fails is tried again
-     * later, the others aren't sent twice.
+     * Sends what is due to every sink that takes its level and hasn't got it yet, to all of them at once. A sink that
+     * fails is tried again later, one that refuses it for good isn't, and the others aren't sent twice.
      */
     private async deliver(config: KanbanConfig, now: Date): Promise<void> {
         const sinks = this.sinksFor(config);
-        const due = await this.context.storage.transaction((tx) => tx.outbox.due(now.toISOString(), BATCH));
+        const lease = new Date(now.getTime() + LEASE_MS).toISOString();
+        const due = await this.context.storage.transaction((tx) => tx.outbox.claim(now.toISOString(), BATCH, lease));
 
         for (const entry of due) {
-            const targets = sinks.filter((sink) => sink.levels.includes(entry.level) && ! entry.delivered.includes(sink.name));
+            const targets = sinks.filter((sink) => sink.levels.includes(entry.level)
+                && ! entry.delivered.includes(sink.name) && ! entry.failed.includes(sink.name));
+            const results = await Promise.allSettled(targets.map((sink) =>
+                sink.send({ key: entry.key, level: entry.level, message: entry.message, ticket: entry.ticket, at: entry.createdAt })));
+
             const delivered = [...entry.delivered];
+            const failed = [...entry.failed];
             const errors: string[] = [];
+            let waitMs = retryDelay(entry);
 
-            for (const sink of targets) {
-                try {
-                    await sink.send({ key: entry.key, level: entry.level, message: entry.message, ticket: entry.ticket, at: entry.createdAt });
+            results.forEach((result, index) => {
+                const sink = targets[index]!;
+
+                if (result.status === 'fulfilled') {
                     delivered.push(sink.name);
-                } catch (error) {
-                    errors.push(`${sink.name}: ${error instanceof Error ? error.message : String(error)}`);
+                    return;
                 }
-            }
 
-            const givenUp = errors.length > 0 && now.getTime() - Date.parse(entry.createdAt) >= GIVE_UP_MS;
+                const error = result.reason;
+                errors.push(`${sink.name}: ${error instanceof Error ? error.message : String(error)}`);
 
-            if (givenUp) {
-                console.error(`kanban-server: gave up on notification ${entry.id} (${entry.key}) after a day: ${errors.join('; ')}`);
+                if (error instanceof SinkError && error.permanent) {
+                    failed.push(sink.name);
+                } else if (error instanceof SinkError && error.retryAfterMs !== undefined) {
+                    waitMs = Math.max(waitMs, error.retryAfterMs);
+                }
+            });
+
+            const pending = sinks.some((sink) => sink.levels.includes(entry.level) && ! delivered.includes(sink.name) && ! failed.includes(sink.name));
+            const givenUp = pending && now.getTime() - Date.parse(entry.createdAt) >= GIVE_UP_MS;
+
+            if (givenUp || (errors.length > 0 && ! pending)) {
+                console.error(`kanban-server: notification ${entry.id} (${entry.key}) didn't reach every sink: ${errors.join('; ')}`);
             }
 
             await this.context.storage.transaction((tx) => tx.outbox.attempted(entry.id, {
                 delivered,
+                failed,
                 error: errors.length === 0 ? null : errors.join('; '),
-                nextAttemptAt: new Date(now.getTime() + retryDelay(entry)).toISOString(),
-                done: errors.length === 0 || givenUp,
+                nextAttemptAt: new Date(now.getTime() + waitMs).toISOString(),
+                done: ! pending || givenUp,
             }, now.toISOString()));
         }
     }
 
     private async prune(now: Date): Promise<void> {
         const before = new Date(now.getTime() - KEEP_MS).toISOString();
+        const onceBefore = new Date(now.getTime() - KEEP_ONCE_MS).toISOString();
 
         await this.context.storage.transaction(async (tx) => {
-            await tx.outbox.prune(before);
+            await tx.outbox.prune(before, onceBefore);
             await tx.tokens.prune(before);
         });
     }
@@ -155,7 +233,7 @@ export class Workers {
     /** Built again only when the config changes. */
     private sinksFor(config: KanbanConfig): Sink[] {
         if (this.sinks?.config !== config) {
-            this.sinks = { config, sinks: createSinks(config.notify, this.env) };
+            this.sinks = { config, sinks: createSinks(config.notify, this.env, this.sinkOptions) };
         }
 
         return this.sinks.sinks;

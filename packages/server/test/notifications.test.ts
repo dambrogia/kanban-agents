@@ -80,7 +80,7 @@ describe('notifications', () => {
         const second = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-2', run: 'r3', name: 'builder', minutes: 60 })).body.token;
         const blocked = (await call(second, 'POST', '/tickets/DEV-2/block', { reason: 'Owner: the Resend key' })).body;
 
-        expect((await call(dispatcher, 'POST', '/dispatch/events', { level: 'error', message: 'DEV-9 failed twice', ticket: 'DEV-9' })).body).toEqual({ added: true });
+        expect((await call(dispatcher, 'POST', '/dispatch/events', { level: 'error', message: 'DEV-1 failed twice', ticket: 'DEV-1' })).body).toEqual({ added: true });
 
         await started.runWorkers(at(1));
 
@@ -96,10 +96,10 @@ describe('notifications', () => {
         expect(byPrefix('asks:')).toEqual([expect.objectContaining({
             key: `asks:DEV-2:${blocked.version}`, level: 'action', message: 'DEV-2 "Keys" is waiting on you: Owner: the Resend key', ticket: 'DEV-2',
         })]);
-        expect(byPrefix('event:')).toEqual([expect.objectContaining({ level: 'error', message: 'DEV-9 failed twice', ticket: 'DEV-9' })]);
+        expect(byPrefix('event:')).toEqual([expect.objectContaining({ level: 'error', message: '[dispatch-test] DEV-1 failed twice', ticket: 'DEV-1' })]);
         expect(byPrefix('silent:')).toEqual([expect.objectContaining({ level: 'critical', message: expect.stringContaining('Dispatcher dispatch-test') })]);
-        expect(byPrefix('stale:').length).toBeGreaterThan(0);
-        expect(byPrefix('stale:').every((note) => note.level === 'warn')).toBe(true);
+        // DEV-1 waits on the owner in In Progress. DEV-2 is blocked, which is waiting on purpose, so never stale
+        expect(byPrefix('stale:')).toEqual([expect.objectContaining({ level: 'warn', ticket: 'DEV-1' })]);
         // each once: the passes after the first one found nothing new to send
         expect(new Set(sink.keys()).size).toBe(sink.received.length);
 
@@ -121,12 +121,12 @@ describe('notifications', () => {
         await call(started.dispatcher, 'POST', '/dispatch/events', { level: 'warn', message: 'nobody takes this' });
         await started.runWorkers(at(1));
 
-        expect(urgent.received.map((note) => note.message)).toEqual(['down']);
-        expect(everyday.received.map((note) => note.message)).toEqual(['merged']);
+        expect(urgent.received.map((note) => note.message)).toEqual(['[dispatch-test] down']);
+        expect(everyday.received.map((note) => note.message)).toEqual(['[dispatch-test] merged']);
 
         const outbox = (await call(started.human, 'GET', '/admin/outbox')).body;
         // a level no sink takes is done at once, having reached nobody
-        expect(outbox.find((entry: any) => entry.message === 'nobody takes this')).toMatchObject({ delivered: [], lastError: null, doneAt: expect.any(String) });
+        expect(outbox.find((entry: any) => entry.message === '[dispatch-test] nobody takes this')).toMatchObject({ delivered: [], lastError: null, doneAt: expect.any(String) });
     });
 
     it('retry a failing sink with a backoff, without sending to the others again', async () => {
@@ -150,7 +150,7 @@ describe('notifications', () => {
         expect(flaky.received).toEqual([]);
 
         await started.runWorkers(at(1.1));
-        expect(flaky.received.map((note) => note.message)).toEqual(['a run failed']);
+        expect(flaky.received.map((note) => note.message)).toEqual(['[dispatch-test] a run failed']);
         expect(good.received).toHaveLength(1);
 
         const [done] = (await call(started.human, 'GET', '/admin/outbox')).body;
@@ -172,13 +172,13 @@ describe('notifications', () => {
 
         await started.runWorkers(at(60 * 24 + 1));
         // the dispatcher has gone silent by now too, which is another entry
-        const given = (await call(started.human, 'GET', '/admin/outbox')).body.find((entry: any) => entry.message === 'nobody hears this');
+        const given = (await call(started.human, 'GET', '/admin/outbox')).body.find((entry: any) => entry.message === '[dispatch-test] nobody hears this');
         expect(given).toMatchObject({ attempts: 3, delivered: [], doneAt: expect.any(String), lastError: expect.stringContaining('broken') });
 
         // nothing is tried any more
         broken.ok();
         await started.runWorkers(at(60 * 25));
-        expect(broken.received.map((note) => note.message)).not.toContain('nobody hears this');
+        expect(broken.received.map((note) => note.message)).not.toContain('[dispatch-test] nobody hears this');
     });
 
     it('send the same event at most once an hour', async () => {
@@ -211,10 +211,10 @@ describe('notifications', () => {
         await call(started.dispatcher, 'POST', '/dispatch/events', { level: 'info', message: 'old news' });
         await started.runWorkers(at(1));
         await started.runWorkers(at(60 * 24 * 6));
-        expect((await call(started.human, 'GET', '/admin/outbox')).body.map((entry: any) => entry.message)).toContain('old news');
+        expect((await call(started.human, 'GET', '/admin/outbox')).body.map((entry: any) => entry.message)).toContain('[dispatch-test] old news');
 
         await started.runWorkers(at(60 * 24 * 8));
-        expect((await call(started.human, 'GET', '/admin/outbox')).body.map((entry: any) => entry.message)).not.toContain('old news');
+        expect((await call(started.human, 'GET', '/admin/outbox')).body.map((entry: any) => entry.message)).not.toContain('[dispatch-test] old news');
     });
 });
 

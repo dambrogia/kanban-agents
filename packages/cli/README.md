@@ -50,8 +50,8 @@ The board config is a JSON file in your project, applied to the server with `kan
 | Field | |
 |---|---|
 | `limits` | Optional. Sizes in bytes: `ticketBytes` for the markdown (64 KB), `attachmentBytes` for one attachment (10 MB), `ticketAttachmentBytes` for all of a ticket's attachments (50 MB) |
-| `notify` | Optional. Where notifications go: Telegram, a webhook or a command, each with the levels it gets. See the server's README |
-| `watch` | Optional. `dispatcherSilentMinutes` (15): when a dispatcher that stopped calling is reported. `archiveDays`: archive finished tickets after this many days without a change, every day. Never when left out |
+| `notify` | Optional. Where notifications go: Telegram, a webhook (`url`, or `urlEnv` for a URL that is a secret) or a command, each with the levels it gets and a unique `name`. See the server's README |
+| `watch` | Optional. `dispatcherSilentMinutes` (15, at least 2): when a dispatcher that stopped calling is reported. `archiveDays`: archive finished tickets after this many days without a change, every day. Never when left out |
 | `workflows` | Optional. Columns that several boards share, by name: `{ "wipLimit": 3, "columns": { … } }` |
 | `boards` | Boards by ID |
 

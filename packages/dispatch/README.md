@@ -144,7 +144,7 @@ So a ticket only moves on once its work is in the base branch, and nothing can p
 
 ## Notifications
 
-The dispatcher tells people through the kanban server: it sends each notification with `POST /dispatch/events`, and the server passes it to the notification sinks of the board config (`notify`), such as Telegram, a webhook or a command, by level. The same message from the same dispatcher goes out at most once an hour. The owner sees them all with `GET /admin/outbox`.
+The dispatcher tells people through the kanban server: it sends each notification with `POST /dispatch/events`, and the server passes it to the notification sinks of the board config (`notify`), such as Telegram, a webhook or a command, by level. Each message carries the dispatcher's token name in front, such as `[dispatch-dev]`, so it can't pass for one of the server's own. The same message from the same dispatcher goes out at most once an hour, and a dispatcher sends at most 60 an hour. The owner sees them all with `GET /admin/outbox`.
 
 | Level | What the dispatcher reports |
 |---|---|
@@ -156,7 +156,7 @@ The dispatcher tells people through the kanban server: it sends each notificatio
 
 The server itself tells people when a ticket arrives in a status where people decide, and when an agent blocks a ticket on a reason (both `action`), written with the change itself, so the dispatcher doesn't send those.
 
-The `notify` hook is only a fallback: it runs when the server can't be reached, as it can't pass anything on then. A notification the server refuses for another reason is only written to the supervisor's log.
+The `notify` hook is only a fallback, for when the server can't pass anything on: it can't be reached, it rejects the dispatcher's token (revoked or expired), or the dispatcher has no token at all. A notification the server refuses for another reason, such as one over the hourly limit, is only written to the process's stderr: the supervisor's log for a run, or the tick's own output.
 
 ## Hooks
 
@@ -164,14 +164,14 @@ Shell commands, run with `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANB
 
 - `setup` and `after` run like the agent: with its environment (see above) and token in `KANBAN_TOKEN`, as the `runAs` user if there is one, and stopped after `hookTimeoutMinutes`.
 - `afterMerge` runs in the main checkout as the dispatcher's user, with the agent's environment and an empty `KANBAN_TOKEN`: the run is over and its token revoked. `kanban` then exits with code 4, and doesn't fall back to `~/.config/kanban/client.json`.
-- `notify` runs the owner's command with the dispatcher's environment, but an empty `KANBAN_TOKEN`. Only when the server can't be reached: see [Notifications](#notifications).
+- `notify` runs the owner's command with the dispatcher's environment, but an empty `KANBAN_TOKEN`. Only when the server can't pass a notification on: see [Notifications](#notifications).
 
 | Hook | Runs | Used for |
 |---|---|---|
 | `setup` | In the new worktree, before the agent | Installing dependencies. Failing counts as a failed run |
 | `after` | In the worktree after the agent, with `KANBAN_RUN_EXIT` | Checks, such as reverting changes the run wasn't allowed to make. Failing stops the merge |
 | `afterMerge` | In the main checkout after a merge, and after the push with `remote` | Anything that should follow new work on the base branch |
-| `notify` | When the kanban server can't be reached, so it can't pass on a notification, with `KANBAN_NOTIFY_LEVEL` and `KANBAN_NOTIFY_MESSAGE` | An alert that doesn't depend on the server, such as a mail from the dispatcher's host |
+| `notify` | When the kanban server can't pass on a notification: it can't be reached, or it rejects or lacks the dispatcher's token. With `KANBAN_NOTIFY_LEVEL` and `KANBAN_NOTIFY_MESSAGE` | An alert that doesn't depend on the server, such as a mail from the dispatcher's host |
 
 ## runAs
 

@@ -1,6 +1,7 @@
 import { z } from '@hono/zod-openapi';
 import { NewTokenSchema, TicketSummarySchema } from '@kanban-agents/api';
 import { ConflictError, ForbiddenError, LEVELS, NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
+import { RateLimitedError } from '../errors.js';
 import { messageKey } from '../workers.js';
 import { createToken } from '../auth.js';
 import { route, type App, type Context } from '../app.js';
@@ -13,6 +14,8 @@ const roles: ('human' | 'dispatcher')[] = ['human', 'dispatcher'];
 const plain = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes').max(64);
 /** An agent token outlives its run only until its timeout. */
 const MAX_AGENT_MINUTES = 24 * 60;
+/** Notifications one dispatcher may send in an hour. */
+const EVENTS_PER_HOUR = 60;
 /** Revoked and expired agent tokens are kept this long, for the log's sake, then deleted. */
 const KEEP_OLD_TOKENS_DAYS = 7;
 
@@ -69,23 +72,39 @@ export function registerDispatch(app: App, context: Context): void {
 
     app.openapi(route({
         method: 'post', path: '/dispatch/events', roles,
-        summary: 'Tell people about something, such as a run that failed. It goes to every notification sink that takes its level. The same key is sent at most once an hour',
+        summary: "Tell people about something, such as a run that failed. It goes to every notification sink that takes its level, with the sender's name in front. The same key is sent at most once an hour, and a sender at most 60 an hour",
         request: body(z.object({
             level: z.enum(LEVELS),
             message: z.string().min(1).max(2000),
-            ticket: z.string().optional(),
+            ticket: z.string().max(64).optional(),
             key: z.string().min(1).max(200).optional().openapi({ description: 'Defaults to the sender and the message' }),
         })),
         response: z.object({ added: z.boolean() }),
     }), async (c) => {
         const { level, message, ticket: id, key } = c.req.valid('json');
         const caller = c.get('caller');
-        const added = await context.storage.transaction((tx) => tx.outbox.add({
-            key: key === undefined ? messageKey(caller.name, message) : `event:${caller.name}:${key}`,
-            level,
-            message,
-            ticket: id,
-        }, new Date().toISOString()));
+
+        if (id !== undefined) {
+            // a real ticket, so a notification can't point at one that isn't there
+            await (await context.current()).ticket(id);
+        }
+
+        const at = new Date().toISOString();
+        const added = await context.storage.transaction(async (tx) => {
+            const sent = await tx.outbox.count(`event:${caller.name}:`, new Date(Date.now() - 3_600_000).toISOString());
+
+            if (sent >= EVENTS_PER_HOUR) {
+                throw new RateLimitedError(`${caller.name} sent ${sent} notifications in the last hour, and the most is ${EVENTS_PER_HOUR}`);
+            }
+
+            return tx.outbox.add({
+                key: key === undefined ? messageKey(caller.name, message) : `event:${caller.name}:${key}`,
+                level,
+                // so it can't pass for one of the server's own
+                message: `[${caller.name}] ${message}`,
+                ticket: id,
+            }, at);
+        });
 
         return c.json({ added }, 200);
     });

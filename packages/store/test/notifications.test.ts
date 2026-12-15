@@ -89,3 +89,62 @@ describe('notifications from changes', () => {
         expect(await outbox()).toEqual([]);
     });
 });
+
+describe('notifications from the owner', () => {
+    it("don't come back to the owner from their own recorded move, but do from an agent's", async () => {
+        const { kanban, outbox } = setup();
+        await heldWithAgent(kanban);
+
+        // the owner moves the held ticket on: only recorded, then applied by the dispatcher's commit
+        await kanban.as(dispatcher).commit('DEV-1');
+        await kanban.as(owner).move('DEV-1', 'in-progress');
+        await kanban.as(dispatcher).pop(['development']);
+        await kanban.as(dispatcher).hold('DEV-1', 'dispatch-dev:r2');
+        const recorded = await kanban.as(owner).move('DEV-1', 'in-review');
+        expect(recorded.ticket.pendingMove).toMatchObject({ to: 'in-review', owner: true });
+
+        await kanban.as(dispatcher).commit('DEV-1');
+        expect(await outbox()).toEqual([]);
+
+        // the same through an agent's recorded move does notify
+        await kanban.as(owner).move('DEV-1', 'in-progress');
+        await kanban.as(dispatcher).pop(['development']);
+        const { ticket } = await kanban.as(dispatcher).hold('DEV-1', 'dispatch-dev:r3');
+        const agent = kanban.as({ tokenId: 'a3', name: 'reviewer (DEV-1 r3)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r3', holdAt: ticket.hold!.at } });
+        const moved = await agent.move('DEV-1', 'in-review');
+        expect(moved.ticket.pendingMove?.owner).toBeUndefined();
+        await kanban.as(dispatcher).commit('DEV-1');
+
+        expect((await outbox()).map((note) => note.key)).toEqual([expect.stringMatching(/^waiting:DEV-1:in-review:/)]);
+    });
+});
+
+describe('tickets created where people decide', () => {
+    /** triage is a second start status, where the owner decides. */
+    function triage() {
+        const made = tempKanban((value) => {
+            value.boards.development.columns.todo.statuses.triage = {
+                label: 'Triage', staleAfterMinutes: null, takenStaleAfterMinutes: null, queued: false, edges: { ready: 'Accepted' },
+            };
+        });
+
+        return { ...made, outbox: () => made.storage.transaction((tx) => tx.outbox.list(50)) };
+    }
+
+    it('notify once, unless the owner filed them', async () => {
+        const { kanban, outbox } = triage();
+
+        await kanban.as(owner).createTicket('development', { title: 'Mine', priority: 1, status: 'triage' });
+        expect(await outbox()).toEqual([]);
+
+        await kanban.as(dispatcher).createTicket('development', { title: 'Merge conflict', priority: 1, status: 'triage' });
+        await kanban.createTicket('development', { title: 'Into ready', priority: 1, status: 'ready' });
+
+        expect(await outbox()).toEqual([expect.objectContaining({
+            key: expect.stringMatching(/^waiting:DEV-2:triage:1$/),
+            level: 'action',
+            message: 'DEV-2 "Merge conflict" is waiting on you in Triage',
+            ticket: 'DEV-2',
+        })]);
+    });
+});

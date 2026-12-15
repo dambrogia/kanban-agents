@@ -8,6 +8,11 @@ export class UnauthorizedError extends Error {
     override name = 'UnauthorizedError';
 }
 
+/** Too many requests of one kind from one token in a while. */
+export class RateLimitedError extends Error {
+    override name = 'RateLimitedError';
+}
+
 /** Nothing works before the owner applies a board config. */
 export class NoConfigError extends Error {
     override name = 'NoConfigError';
@@ -16,7 +21,7 @@ export class NoConfigError extends Error {
 /** What every error response has. code is the exit code the kanban CLI uses for it. */
 export type ErrorBody = { error: string; message: string; code: number };
 
-export type HttpError = { status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 500 | 503; body: ErrorBody };
+export type HttpError = { status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 503; body: ErrorBody };
 
 /** The HTTP status and the CLI's exit code for each kind of error. */
 export function toHttp(error: unknown): HttpError {
@@ -32,6 +37,7 @@ export function toHttp(error: unknown): HttpError {
     if (error instanceof ForbiddenError) return { status: 403, body: body(7) };
     if (error instanceof UnauthorizedError) return { status: 401, body: body(7) };
     if (error instanceof NoConfigError) return { status: 503, body: body(4) };
+    if (error instanceof RateLimitedError) return { status: 429, body: body(1) };
     // Hono's own, such as malformed JSON or a wrong Content-Type
     if (error instanceof HTTPException && [400, 413, 415].includes(error.status)) {
         return { status: error.status as 400 | 413 | 415, body: { error: 'InvalidError', message, code: error.status === 413 ? 8 : 1 } };

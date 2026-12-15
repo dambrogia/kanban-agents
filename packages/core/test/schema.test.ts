@@ -33,6 +33,10 @@ describe('config.schema.json', () => {
         expect(Object.keys(sinks).sort()).toEqual(['command', 'telegram', 'webhook']);
         expect(sinks.telegram.properties.levels.items.enum).toEqual([...LEVELS]);
         expect(Object.keys(schema.properties.watch.properties).sort()).toEqual(Object.keys(config.watch).sort());
+        // exactly one of url and urlEnv, as the config checks
+        expect(sinks.webhook.oneOf).toEqual([{ required: ['url'] }, { required: ['urlEnv'] }]);
+        expect(sinks.webhook.properties.urlEnv).toBeDefined();
+        expect(schema.properties.watch.properties.dispatcherSilentMinutes.minimum).toBe(2);
     });
 
     it('matches the example config, which has neither notify nor watch', () => {

@@ -32,6 +32,8 @@ const pendingMove = z.strictObject({
     assignees: z.array(z.string()).optional(),
     take: z.boolean().optional(),
     delayMinutes: z.number().optional(),
+    /** Recorded by the owner, so applying it doesn't tell the owner. */
+    owner: z.boolean().optional(),
 });
 
 export const ticketSchema = z.strictObject({

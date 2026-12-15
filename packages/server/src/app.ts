@@ -66,6 +66,7 @@ const errors = {
     409: json(ErrorSchema, 'Someone else changed it first, or it exists already'),
     413: json(ErrorSchema, 'Over a size limit'),
     422: json(ErrorSchema, 'The move does not fit: no edge, blocked, or the WIP limit'),
+    429: json(ErrorSchema, 'Too many of these from this token for now'),
     503: json(ErrorSchema, 'No board config is applied yet'),
 } as const;
 

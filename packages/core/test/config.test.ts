@@ -33,6 +33,12 @@ describe('config', () => {
         expect(() => validateConfig({})).toThrow(/boards/);
     });
 
+    it('takes a webhook whose URL is in an environment variable', () => {
+        const { notify } = validateConfig({ ...exampleConfig(), notify: [{ type: 'webhook', levels: ['critical'], urlEnv: 'SLACK_URL' }] });
+
+        expect(notify).toEqual([{ type: 'webhook', name: 'webhook-1', levels: ['critical'], urlEnv: 'SLACK_URL' }]);
+    });
+
     it('names each sink after its type and position, unless it has a name', () => {
         const { notify } = validateConfig({
             ...exampleConfig(),
@@ -89,6 +95,17 @@ describe('config', () => {
             config.notify = [{ type: 'telegram', levels: ['action'], botTokenEnv: '123:abc', chatIdEnv: 'CHAT' }];
         }, /environment variable/],
         ['an unknown watch setting', (config) => { config.watch = { staleMinutes: 5 }; }, /staleMinutes/],
+        ['two sinks with the same name, given or by default', (config) => {
+            config.notify = [
+                { type: 'webhook', name: 'webhook-2', levels: ['action'], url: 'https://example.com/a' },
+                { type: 'webhook', levels: ['action'], url: 'https://example.com/b' },
+            ];
+        }, /"webhook-2" is already the name of another sink/],
+        ['a webhook with both url and urlEnv', (config) => {
+            config.notify = [{ type: 'webhook', levels: ['action'], url: 'https://example.com/a', urlEnv: 'HOOK_URL' }];
+        }, /needs url or urlEnv, not both/],
+        ['a webhook with neither url nor urlEnv', (config) => { config.notify = [{ type: 'webhook', levels: ['action'] }]; }, /needs url or urlEnv/],
+        ['a dispatcher silence shorter than the 1 minute calls are recorded in', (config) => { config.watch = { dispatcherSilentMinutes: 1 }; }, /dispatcherSilentMinutes/],
         ['a board ID that differs from its key', (_, board) => { board.id = 'dev'; }, /must match its key "development"/],
         ['a column ID that differs from its key', (_, board) => { board.columns.todo.id = 'other'; }, /must match its key "todo"/],
         ['a status ID that differs from its key', (_, board) => { board.columns.todo.statuses.ready.id = 'other'; }, /must match its key "ready"/],

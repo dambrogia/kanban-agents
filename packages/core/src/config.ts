@@ -79,15 +79,16 @@ const sink = z.discriminatedUnion('type', [
         /** Only for tests. */
         apiUrl: z.exactOptional(z.url()),
     }),
-    /** POSTs { level, message, ticket, key, at } as JSON. */
-    z.strictObject({ type: z.literal('webhook'), ...sinkBase, url: z.url(), secretEnv: z.exactOptional(envName) }),
+    /** POSTs { level, message, ticket, key, at } as JSON. urlEnv instead of url when the URL is a secret itself, as on Slack. */
+    z.strictObject({ type: z.literal('webhook'), ...sinkBase, url: z.exactOptional(z.url()), urlEnv: z.exactOptional(envName), secretEnv: z.exactOptional(envName) })
+        .refine((sink) => (sink.url === undefined) !== (sink.urlEnv === undefined), 'needs url or urlEnv, not both'),
     /** Runs a command with KANBAN_NOTIFY_LEVEL, KANBAN_NOTIFY_MESSAGE and KANBAN_NOTIFY_TICKET in its environment. */
     z.strictObject({ type: z.literal('command'), ...sinkBase, run: text }),
 ]);
 
 const watch = z.strictObject({
     /** A dispatcher that hasn't called the server for this long is reported, once until it calls again. */
-    dispatcherSilentMinutes: z.number().positive().default(15),
+    dispatcherSilentMinutes: z.number().min(2).default(15),
     /** Finished tickets are archived after this many days without a change. Never when left out. */
     archiveDays: z.exactOptional(z.int().positive()),
 });
@@ -101,6 +102,14 @@ const kanbanConfig = z.strictObject({
     boards: z.record(z.string(), board),
 }).superRefine((config, ctx) => {
     const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
+    const sinkNames = config.notify.map((sink, index) => sink.name ?? `${sink.type}-${index + 1}`);
+
+    // the outbox records which sinks got a notification by name
+    sinkNames.forEach((name, index) => {
+        if (sinkNames.indexOf(name) !== index) {
+            issue(['notify', index, 'name'], `"${name}" is already the name of another sink`);
+        }
+    });
     const prefixes = new Map<string, string>();
 
     for (const [name, shared] of Object.entries(config.workflows)) {

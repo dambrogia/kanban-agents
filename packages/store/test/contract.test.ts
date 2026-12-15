@@ -238,7 +238,7 @@ describe.each(backends)('%s storage', (_, open) => {
             expect((await store.transaction((tx) => tx.outbox.list(10))).map((entry) => entry.key)).toEqual(['b', 'a', 'a']);
         });
 
-        it('hands out what is due, oldest first, and records each attempt', async () => {
+        it('hands out what is due, oldest first, leased, and records each attempt', async () => {
             const store = storage();
             await store.transaction(async (tx) => {
                 await tx.outbox.add(note('first'), AT);
@@ -246,33 +246,69 @@ describe.each(backends)('%s storage', (_, open) => {
                 await tx.outbox.add(note('later'), LATER(10));
             });
 
-            const due = await store.transaction((tx) => tx.outbox.due(LATER(5), 10));
+            const due = await store.transaction((tx) => tx.outbox.claim(LATER(5), 10, LATER(10)));
             expect(due.map((entry) => entry.key)).toEqual(['first', 'second']);
             expect(due[0]).toMatchObject({
-                level: 'action', message: 'about first', ticket: 'DEV-1', createdAt: AT, delivered: [], attempts: 0, nextAttemptAt: AT, lastError: null, doneAt: null,
+                level: 'action', message: 'about first', ticket: 'DEV-1', createdAt: AT, delivered: [], failed: [], once: false,
+                attempts: 0, nextAttemptAt: AT, lastError: null, doneAt: null,
             });
-            expect(await store.transaction((tx) => tx.outbox.due(LATER(5), 1))).toHaveLength(1);
 
-            await store.transaction((tx) => tx.outbox.attempted(due[0]!.id, { delivered: ['hook'], error: 'telegram: down', nextAttemptAt: LATER(20), done: false }, LATER(5)));
-            await store.transaction((tx) => tx.outbox.attempted(due[1]!.id, { delivered: ['hook'], error: null, nextAttemptAt: LATER(5), done: true }, LATER(5)));
+            // claimed: nobody else gets them before the lease ends, at LATER(10)
+            expect(await store.transaction((tx) => tx.outbox.claim(LATER(6), 10, LATER(11)))).toEqual([]);
 
-            expect((await store.transaction((tx) => tx.outbox.due(LATER(15), 10))).map((entry) => entry.key)).toEqual(['later']);
-            const retried = (await store.transaction((tx) => tx.outbox.due(LATER(20), 10))).find((entry) => entry.key === 'first');
-            expect(retried).toMatchObject({ delivered: ['hook'], attempts: 1, lastError: 'telegram: down', doneAt: null });
+            await store.transaction((tx) => tx.outbox.attempted(due[0]!.id, { delivered: ['hook'], failed: ['tg'], error: 'tg: refused', nextAttemptAt: LATER(20), done: false }, LATER(5)));
+            await store.transaction((tx) => tx.outbox.attempted(due[1]!.id, { delivered: ['hook'], failed: [], error: null, nextAttemptAt: LATER(5), done: true }, LATER(5)));
+
+            expect((await store.transaction((tx) => tx.outbox.claim(LATER(15), 10, LATER(30)))).map((entry) => entry.key)).toEqual(['later']);
+            const retried = (await store.transaction((tx) => tx.outbox.claim(LATER(20), 10, LATER(40)))).find((entry) => entry.key === 'first');
+            expect(retried).toMatchObject({ delivered: ['hook'], failed: ['tg'], attempts: 1, lastError: 'tg: refused', doneAt: null });
             expect((await store.transaction((tx) => tx.outbox.list(10))).find((entry) => entry.key === 'second')).toMatchObject({ attempts: 1, doneAt: LATER(5) });
         });
 
-        it('prunes only entries that are done', async () => {
+        it('claims an entry again once its lease is over, if nothing was recorded', async () => {
+            const store = storage();
+            await store.transaction((tx) => tx.outbox.add(note('lost'), AT));
+
+            expect(await store.transaction((tx) => tx.outbox.claim(AT, 10, LATER(5)))).toHaveLength(1);
+            expect(await store.transaction((tx) => tx.outbox.claim(LATER(4), 10, LATER(9)))).toHaveLength(0);
+            expect((await store.transaction((tx) => tx.outbox.claim(LATER(5), 10, LATER(10)))).map((entry) => entry.key)).toEqual(['lost']);
+        });
+
+        it('limits a claim, and counts keys by prefix since a time', async () => {
+            const store = storage();
+            await store.transaction(async (tx) => {
+                await tx.outbox.add(note('event:a:1'), AT);
+                await tx.outbox.add(note('event:a:2'), LATER(30));
+                await tx.outbox.add(note('event:b:1'), LATER(30));
+                await tx.outbox.add(note('event:a_x:1'), LATER(30));
+            });
+
+            expect(await store.transaction((tx) => tx.outbox.claim(LATER(30), 1, LATER(40)))).toHaveLength(1);
+            expect(await store.transaction((tx) => tx.outbox.count('event:a:', AT))).toBe(2);
+            expect(await store.transaction((tx) => tx.outbox.count('event:a:', LATER(1)))).toBe(1);
+            // _ and % are literal, not patterns
+            expect(await store.transaction((tx) => tx.outbox.count('event:a_', AT))).toBe(1);
+        });
+
+        it('prunes only entries that are done, once entries much later', async () => {
             const store = storage();
             await store.transaction(async (tx) => {
                 await tx.outbox.add(note('done'), AT);
                 await tx.outbox.add(note('open'), AT);
+                await tx.outbox.add(note('once'), AT, { once: true });
             });
-            const [done] = await store.transaction((tx) => tx.outbox.due(AT, 1));
-            await store.transaction((tx) => tx.outbox.attempted(done!.id, { delivered: [], error: null, nextAttemptAt: AT, done: true }, AT));
+            const claimed = await store.transaction((tx) => tx.outbox.claim(AT, 10, AT));
 
-            expect(await store.transaction((tx) => tx.outbox.prune(AT))).toBe(0);
-            expect(await store.transaction((tx) => tx.outbox.prune(LATER(1)))).toBe(1);
+            for (const entry of claimed.filter((found) => found.key !== 'open')) {
+                await store.transaction((tx) => tx.outbox.attempted(entry.id, { delivered: [], failed: [], error: null, nextAttemptAt: AT, done: true }, AT));
+            }
+
+            expect((await store.transaction((tx) => tx.outbox.list(10))).find((entry) => entry.key === 'once')?.once).toBe(true);
+            expect(await store.transaction((tx) => tx.outbox.prune(AT, AT))).toBe(0);
+            // the once entry stays while only the short cutoff has passed it
+            expect(await store.transaction((tx) => tx.outbox.prune(LATER(1), AT))).toBe(1);
+            expect((await store.transaction((tx) => tx.outbox.list(10))).map((entry) => entry.key).sort()).toEqual(['once', 'open']);
+            expect(await store.transaction((tx) => tx.outbox.prune(LATER(1), LATER(1)))).toBe(1);
             expect((await store.transaction((tx) => tx.outbox.list(10))).map((entry) => entry.key)).toEqual(['open']);
         });
     });

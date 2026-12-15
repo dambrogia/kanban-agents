@@ -87,7 +87,7 @@ describe('ticket files in the worktree', () => {
             .toMatchObject({ comment: expect.stringContaining('ticket.md') });
         // a conflict on the files doesn't fail the run
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
-        expect((await notified(p)).some((line) => line.startsWith('info DEV-1: ticket.md changed during the run'))).toBe(true);
+        expect((await notified(p)).some((line) => line.startsWith('info [dispatch-test] DEV-1: ticket.md changed during the run'))).toBe(true);
     });
 
     it('keep both versions of an attachment, and the owner\'s when the agent deleted it', async () => {

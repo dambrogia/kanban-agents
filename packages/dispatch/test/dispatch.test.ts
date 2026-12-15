@@ -153,7 +153,7 @@ describe('a run that does its job', () => {
 
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'ready', blocked: true, hold: null });
         const invalid = (await notifications(p)).find(({ level }) => level === 'error');
-        expect(invalid).toMatchObject({ ticket: 'DEV-1', message: expect.stringMatching(/^DEV-1: Invalid .*statuses\.json[\s\S]*ready\.agent/) });
+        expect(invalid).toMatchObject({ ticket: 'DEV-1', message: expect.stringMatching(/^\[dispatch-test\] DEV-1: Invalid .*statuses\.json[\s\S]*ready\.agent/) });
     });
 
     it('accepts an agent that blocks the ticket instead of moving it', async () => {
@@ -212,7 +212,7 @@ describe('a run that fails', () => {
         await run(p);
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ blocked: true, takenAt: null });
         expect((await notifications(p)).at(-1)).toMatchObject({
-            level: 'error', ticket: 'DEV-1', message: expect.stringMatching(/^DEV-1 is blocked after 2 failed runs in ready/),
+            level: 'error', ticket: 'DEV-1', message: expect.stringMatching(/^\[dispatch-test\] DEV-1 is blocked after 2 failed runs in ready/),
         });
         expect(await run(p)).toMatchObject({ started: [] });
     });
@@ -283,7 +283,7 @@ describe('a run that fails', () => {
 
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'backlog', blocked: true, takenAt: null, hold: null });
         expect((await notifications(p)).at(-1)).toMatchObject({
-            level: 'error', ticket: 'DEV-1', message: `DEV-1: No prompt for this status: expected ${join(p.repo, 'workflows/delivery/todo/backlog.md')}`,
+            level: 'error', ticket: 'DEV-1', message: `[dispatch-test] DEV-1: No prompt for this status: expected ${join(p.repo, 'workflows/delivery/todo/backlog.md')}`,
         });
     });
 
@@ -315,7 +315,7 @@ describe('usage limits and expired logins', () => {
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'ready', takenAt: null, hold: null, blocked: false, waitUntil: null });
         expect(readRecord(p.config, 'DEV-1').attempts).toEqual({});
         expect((await notifications(p)).at(-1)).toMatchObject({
-            level: 'warn', ticket: 'DEV-1', message: expect.stringMatching(/^Usage limit reached during the run of DEV-1/),
+            level: 'warn', ticket: 'DEV-1', message: expect.stringMatching(/^\[dispatch-test\] Usage limit reached during the run of DEV-1/),
         });
         expect(await run(p)).toEqual({ started: [], recovered: [], skipped: 'backoff' });
     });
@@ -351,7 +351,7 @@ describe('merge conflicts', () => {
         expect(original).toMatchObject({ status: 'ready', blocked: true, takenAt: null, hold: null, pendingMove: null });
         expect(original.blockedBy).toMatchObject([{ ticket: 'OPS-1' }]);
         expect(await notifications(p)).toContainEqual(expect.objectContaining({
-            level: 'warn', ticket: 'DEV-1', message: 'DEV-1 could not be merged into main. Filed OPS-1',
+            level: 'warn', ticket: 'DEV-1', message: '[dispatch-test] DEV-1 could not be merged into main. Filed OPS-1',
         }));
 
         // the worktree and branch stay for whoever resolves it
@@ -482,7 +482,7 @@ describe('the tick', () => {
 
         expect(await run(p)).toMatchObject({ recovered: ['DEV-1'], started: ['DEV-1'] });
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
-        expect((await notified(p))[0]).toMatch(/^warn DEV-1: The run gone stopped without finishing/);
+        expect((await notified(p))[0]).toMatch(/^warn \[dispatch-test\] DEV-1: The run gone stopped without finishing/);
         expect(p.cli('ticket', 'view', 'DEV-1').log.map(({ type }: { type: string }) => type).slice(0, 4)).toEqual(['create', 'take', 'hold', 'abort']);
     });
 

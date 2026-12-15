@@ -42,9 +42,9 @@
             "additionalProperties": false,
             "properties": {
                 "dispatcherSilentMinutes": {
-                    "description": "A dispatcher that hasn't called the server for this long is reported, once until it calls again. Default 15.",
+                    "description": "A dispatcher that hasn't called the server for this long is reported, once until it calls again. Calls are recorded once a minute, so at least 2. Default 15.",
                     "type": "number",
-                    "exclusiveMinimum": 0
+                    "minimum": 2
                 },
                 "archiveDays": {
                     "description": "Finished tickets are archived after this many days without a change. Never when left out.",
@@ -316,8 +316,7 @@
                     "additionalProperties": false,
                     "required": [
                         "type",
-                        "levels",
-                        "url"
+                        "levels"
                     ],
                     "properties": {
                         "type": {
@@ -342,15 +341,31 @@
                             "description": "The levels it gets. action: a ticket waits on a person."
                         },
                         "url": {
-                            "description": "POSTs { level, message, ticket, key, at } as JSON.",
+                            "description": "POSTs { level, message, ticket, key, at } as JSON to this URL. Give urlEnv instead when the URL is a secret itself, as on Slack.",
                             "type": "string",
                             "format": "uri"
+                        },
+                        "urlEnv": {
+                            "description": "The variable that holds the URL, for a URL that is a secret itself.",
+                            "$ref": "#/$defs/envName"
                         },
                         "secretEnv": {
                             "description": "The variable with a secret: X-Kanban-Signature is then sha256=<HMAC of the body>.",
                             "$ref": "#/$defs/envName"
                         }
-                    }
+                    },
+                    "oneOf": [
+                        {
+                            "required": [
+                                "url"
+                            ]
+                        },
+                        {
+                            "required": [
+                                "urlEnv"
+                            ]
+                        }
+                    ]
                 },
                 {
                     "type": "object",

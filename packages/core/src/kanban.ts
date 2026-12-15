@@ -196,6 +196,16 @@ export class Kanban {
             await tx.insert(ticket, [{ entry: { at, type: 'create', status, author: ticket.createdBy ?? undefined } }]);
             snapshot.set(ticket);
 
+            // filed straight into a status where people decide, such as triage
+            if (! board.status(status).queued && ! this.isOwner) {
+                await tx.outbox.add({
+                    key: `waiting:${ticket.id}:${status}:${ticket.version}`,
+                    level: 'action',
+                    message: `${ticket.id} "${ticket.title}" is waiting on you in ${board.status(status).label}`,
+                    ticket: ticket.id,
+                }, at);
+            }
+
             return this.view(snapshot, ticket);
         });
     }
@@ -856,10 +866,10 @@ export class Kanban {
         const move = { type: 'move', from, to, author: options.author, comment: options.comment } as const;
 
         if (ticket.hold !== null && ! commit) {
-            const { from: _from, owner: _owner, ...recorded } = options;
+            const { from: _from, owner, ...recorded } = options;
 
             return this.save(tx, snapshot, ticket, {
-                changes: { pendingMove: { ...withoutUndefined(recorded), to, at: new Date().toISOString() } },
+                changes: { pendingMove: { ...withoutUndefined(recorded), ...(owner ? { owner: true } : {}), to, at: new Date().toISOString() } },
                 log: { ...move, type: 'pending-move' },
             });
         }
@@ -876,8 +886,8 @@ export class Kanban {
             log: commit ? [{ type: 'commit', by: holder(ticket), author: options.author }, move] : move,
         });
 
-        // the owner decides here. They know when they moved it there themselves
-        if (! board.status(to).queued && ! this.isOwner) {
+        // the owner decides here. They know when they moved it there themselves, now or as a recorded move
+        if (! board.status(to).queued && ! this.isOwner && ! options.owner) {
             await tx.outbox.add({
                 key: `waiting:${ticket.id}:${to}:${saved.version}`,
                 level: 'action',

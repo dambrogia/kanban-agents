@@ -517,6 +517,8 @@ class SqliteOutbox implements OutboxStore {
             ticket: notification.ticket ?? null,
             createdAt: at,
             delivered: [],
+            failed: [],
+            once,
             attempts: 0,
             nextAttemptAt: at,
             lastError: null,
@@ -526,28 +528,41 @@ class SqliteOutbox implements OutboxStore {
         return true;
     }
 
-    async due(at: string, limit: number): Promise<OutboxEntry[]> {
-        return this.db.select().from(outbox)
+    async claim(at: string, limit: number, leaseUntil: string): Promise<OutboxEntry[]> {
+        const due = this.db.select().from(outbox)
             .where(and(isNull(outbox.doneAt), sql`${outbox.nextAttemptAt} <= ${at}`))
             .orderBy(asc(outbox.id))
             .limit(limit)
-            .all()
-            .map(toEntry);
+            .all();
+
+        if (due.length > 0) {
+            this.db.update(outbox).set({ nextAttemptAt: leaseUntil }).where(inArray(outbox.id, due.map((row) => row.id))).run();
+        }
+
+        return due.map(toEntry);
     }
 
-    async attempted(id: number, { delivered, error, nextAttemptAt, done }: { delivered: string[]; error: string | null; nextAttemptAt: string; done: boolean }, at: string): Promise<void> {
+    async attempted(id: number, { delivered, failed, error, nextAttemptAt, done }: { delivered: string[]; failed: string[]; error: string | null; nextAttemptAt: string; done: boolean }, at: string): Promise<void> {
         this.db.update(outbox)
-            .set({ delivered, lastError: error, nextAttemptAt, attempts: sql`${outbox.attempts} + 1`, doneAt: done ? at : null })
+            .set({ delivered, failed, lastError: error, nextAttemptAt, attempts: sql`${outbox.attempts} + 1`, doneAt: done ? at : null })
             .where(eq(outbox.id, id))
             .run();
+    }
+
+    async count(prefix: string, since: string): Promise<number> {
+        const escaped = prefix.replace(/[\\%_]/g, (char) => `\\${char}`);
+        return this.db.get<{ count: number }>(sql`SELECT count(*) AS count FROM outbox WHERE key LIKE ${`${escaped}%`} ESCAPE '\\' AND created_at >= ${since}`).count;
     }
 
     async list(limit: number): Promise<OutboxEntry[]> {
         return this.db.select().from(outbox).orderBy(desc(outbox.id)).limit(limit).all().map(toEntry);
     }
 
-    async prune(before: string): Promise<number> {
-        return this.db.delete(outbox).where(and(isNotNull(outbox.doneAt), sql`${outbox.doneAt} < ${before}`)).run().changes;
+    async prune(before: string, onceBefore: string): Promise<number> {
+        return this.db.delete(outbox).where(and(
+            isNotNull(outbox.doneAt),
+            sql`${outbox.doneAt} < CASE WHEN ${outbox.once} THEN ${onceBefore} ELSE ${before} END`,
+        )).run().changes;
     }
 }
 

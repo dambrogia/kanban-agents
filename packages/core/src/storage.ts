@@ -55,7 +55,7 @@ export type TokenRecord = {
     createdAt: string;
     expiresAt: string | null;
     revokedAt: string | null;
-    /** When it last called the server, to the minute. Kept for dispatchers, which are expected to call regularly. */
+    /** When it last called the server. Kept for dispatchers, which are expected to call regularly, and written at most once a minute. */
     lastSeenAt: string | null;
 };
 
@@ -93,6 +93,10 @@ export type OutboxEntry = Notification & {
     createdAt: string;
     /** The sinks it reached. */
     delivered: string[];
+    /** The sinks that refused it for good, such as for a message they don't take. */
+    failed: string[];
+    /** Added with once: kept longer, so it isn't sent again while its cause lasts. */
+    once: boolean;
     attempts: number;
     nextAttemptAt: string;
     lastError: string | null;
@@ -106,14 +110,19 @@ export interface OutboxStore {
      * was added.
      */
     add(notification: Notification, at: string, options?: { once?: boolean }): Promise<boolean>;
-    /** Entries not done whose next attempt is due, oldest first. */
-    due(at: string, limit: number): Promise<OutboxEntry[]>;
-    /** Records an attempt: the sinks it reached so far, and when to try the rest, or that it is done. */
-    attempted(id: number, update: { delivered: string[]; error: string | null; nextAttemptAt: string; done: boolean }, at: string): Promise<void>;
+    /**
+     * Takes the entries not done whose next attempt is due, oldest first, and moves their next attempt to leaseUntil,
+     * so another process doesn't send them too while this one does. Must run in a writing transaction.
+     */
+    claim(at: string, limit: number, leaseUntil: string): Promise<OutboxEntry[]>;
+    /** Records an attempt: the sinks it reached or that refused it so far, and when to try the rest, or that it is done. */
+    attempted(id: number, update: { delivered: string[]; failed: string[]; error: string | null; nextAttemptAt: string; done: boolean }, at: string): Promise<void>;
     /** Newest first. */
     list(limit: number): Promise<OutboxEntry[]>;
-    /** Deletes done entries from before this time. */
-    prune(before: string): Promise<number>;
+    /** How many entries with a key starting with prefix were added since. */
+    count(prefix: string, since: string): Promise<number>;
+    /** Deletes done entries from before this time, and done once entries from before onceBefore. */
+    prune(before: string, onceBefore: string): Promise<number>;
 }
 
 export interface ConfigStore {

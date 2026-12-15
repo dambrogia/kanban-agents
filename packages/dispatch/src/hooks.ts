@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import type { Config } from '#src/config';
 import { agentEnvironment, asAgent } from '#src/env';
+import { ApiError } from '@kanban-agents/client';
 import { KanbanError } from '#src/errors';
 import { Kanban } from '#src/kanban';
 
@@ -39,8 +40,9 @@ export function runHook(config: Config, hook: Hook, cwd: string, env: Record<str
 export type Level = 'info' | 'action' | 'warn' | 'error' | 'critical';
 
 /**
- * Tells people, through the server's notification sinks. When the server can't be reached, or for the outage itself
- * (fallback), it goes to the notify hook instead, if there is one: nothing else would carry it. Always logged.
+ * Tells people, through the server's notification sinks. When the server can't be reached or won't take the
+ * dispatcher's token, or for the outage itself (fallback), it goes to the notify hook instead, if there is one: nothing
+ * else would carry it. Always logged.
  */
 export async function notify(config: Config, level: Level, message: string, { ticket, fallback = false }: { ticket?: string; fallback?: boolean } = {}): Promise<void> {
     console.error(`${new Date().toISOString()} ${level}: ${message}`);
@@ -50,7 +52,12 @@ export async function notify(config: Config, level: Level, message: string, { ti
             await new Kanban(config).event({ level, message, ...(ticket === undefined ? {} : { ticket }) });
             return;
         } catch (error) {
-            if (! (error instanceof KanbanError && error.unreachable)) {
+            // the server can't be reached, or won't take this dispatcher's token, or there is no token at all: the
+            // server can't carry this, so the hook does. Anything else, such as too many notifications, is only logged
+            const unusable = (error instanceof KanbanError && (error.unreachable || error.code === 7))
+                || (error instanceof ApiError && (error.code === 4 || error.code === 7));
+
+            if (! unusable) {
                 console.error(`${new Date().toISOString()} warn: could not send that notification: ${error instanceof Error ? error.message : error}`);
                 return;
             }

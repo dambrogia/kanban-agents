@@ -121,8 +121,20 @@ export async function spawnTestServer(config?: unknown, options: { dir?: string;
         human,
         dispatcher,
         dir,
-        // its workers run every second by themselves: this waits for the next pass
-        runWorkers: () => new Promise((resolve) => setTimeout(resolve, 1_500)),
+        // its workers run every second by themselves: this waits until nothing in the outbox is due any more, up to 15 s
+        runWorkers: async () => {
+            const deadline = Date.now() + 15_000;
+
+            for (;;) {
+                await new Promise((resolve) => setTimeout(resolve, 500));
+                const response = await fetch(`${url}/admin/outbox?limit=500`, { headers: { Authorization: `Bearer ${human}` } });
+                const entries = response.ok ? await response.json() as { doneAt: string | null; attempts: number }[] : [];
+
+                if (entries.every((entry) => entry.doneAt !== null || entry.attempts > 0) || Date.now() > deadline) {
+                    return;
+                }
+            }
+        },
         applyConfig: async (value) => {
             const response = await fetch(`${url}/admin/config`, {
                 method: 'POST',

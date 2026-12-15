@@ -38,7 +38,8 @@ describe('recovery', () => {
         const result = await run(p);
         expect(result).toMatchObject({ recovered: ['DEV-1'], started: ['DEV-2'] });
         expect(result.skipped).toBeUndefined();
-        expect(await notified(p)).toContainEqual(expect.stringMatching(/^action DEV-1: The run gone stopped without finishing, but it is held by an earlier token .*only the owner can abort/));
+        // the sender is the token that sent it: the new one
+        expect(await notified(p)).toContainEqual(expect.stringMatching(new RegExp(`^action \\[${name}\\] DEV-1: The run gone stopped without finishing, but it is held by an earlier token .*only the owner can abort`)));
         // not the ticket's fault: no attempt counted, and the hold stays for the owner
         expect(readRecord(p.config, 'DEV-1')).toEqual({ ticket: 'DEV-1', attempts: {}, conflicts: [] });
         expect(p.cli('ticket', 'view', 'DEV-1').hold).toMatchObject({ by: holder('dispatch-test', 'gone') });
@@ -50,7 +51,7 @@ describe('recovery', () => {
         p.prompt('todo', 'ready', 'DO: move in-progress');
 
         expect(await run(p)).toMatchObject({ recovered: ['DEV-1'], started: ['DEV-1'] });
-        expect((await notified(p))[0]).toMatch(/^warn DEV-1: The run gone never started, so it was released/);
+        expect((await notified(p))[0]).toMatch(/^warn \[dispatch-test\] DEV-1: The run gone never started, so it was released/);
         expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress' });
         expect(readRecord(p.config, 'DEV-1')).toEqual({ ticket: 'DEV-1', attempts: {}, conflicts: [] });
     });
@@ -62,6 +63,6 @@ describe('recovery', () => {
         p.prompt('todo', 'ready', 'DO: move in-progress');
 
         expect(await run(p)).toMatchObject({ recovered: ['DEV-1'] });
-        expect((await notified(p))[0]).toMatch(/^warn DEV-1: The run gone stopped without finishing, and it was no longer held/);
+        expect((await notified(p))[0]).toMatch(/^warn \[dispatch-test\] DEV-1: The run gone stopped without finishing, and it was no longer held/);
     });
 });

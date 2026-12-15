@@ -42,6 +42,7 @@ export const TicketSummarySchema = z.object({
         assignees: z.array(z.string()).optional(),
         take: z.boolean().optional(),
         delayMinutes: z.number().optional(),
+        owner: z.boolean().optional(),
     }).nullable(),
     version: z.int(),
     createdBy: z.string().nullable(),
@@ -188,6 +189,9 @@ export const OutboxEntrySchema = z.object({
     createdAt: date,
     /** The sinks it reached. */
     delivered: z.array(z.string()),
+    /** The sinks that refused it for good. */
+    failed: z.array(z.string()),
+    once: z.boolean(),
     attempts: z.int(),
     nextAttemptAt: date,
     lastError: z.string().nullable(),

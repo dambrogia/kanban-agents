@@ -114,6 +114,8 @@ export const outbox = sqliteTable('outbox', {
     ticket: text('ticket'),
     createdAt: text('created_at').notNull(),
     delivered: text('delivered', { mode: 'json' }).$type<string[]>().notNull(),
+    failed: text('failed', { mode: 'json' }).$type<string[]>().notNull().default(sql`'[]'`),
+    once: integer('once', { mode: 'boolean' }).notNull().default(false),
     attempts: integer('attempts').notNull(),
     nextAttemptAt: text('next_attempt_at').notNull(),
     lastError: text('last_error'),

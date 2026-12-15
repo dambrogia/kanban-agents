@@ -112,7 +112,7 @@ describe('the client', () => {
 
         expect(await dispatcher.dispatch.event({ level: 'error', message: 'a run failed', ticket: 'DEV-1' })).toEqual({ added: true });
         expect(await dispatcher.dispatch.event({ level: 'error', message: 'a run failed', ticket: 'DEV-1' })).toEqual({ added: false });
-        expect(await human.admin.outbox(5)).toEqual([expect.objectContaining({ level: 'error', message: 'a run failed', ticket: 'DEV-1', delivered: [], doneAt: null })]);
+        expect(await human.admin.outbox(5)).toEqual([expect.objectContaining({ level: 'error', message: '[dispatch-test] a run failed', ticket: 'DEV-1', delivered: [], failed: [], once: false, doneAt: null })]);
     });
 
     it('throws an ApiError with the status, the exit code and the kind of error', async () => {

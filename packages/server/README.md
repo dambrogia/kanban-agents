@@ -45,38 +45,50 @@ The server tells people when something needs them, through the sinks in the boar
 "notify": [
     { "type": "telegram", "name": "phone", "levels": ["action", "error", "critical"], "botTokenEnv": "TELEGRAM_BOT_TOKEN", "chatIdEnv": "TELEGRAM_CHAT_ID" },
     { "type": "webhook", "levels": ["critical"], "url": "https://example.com/kanban", "secretEnv": "WEBHOOK_SECRET" },
-    { "type": "command", "levels": ["warn"], "run": "/usr/local/bin/notify-sms" }
+    { "type": "webhook", "name": "slack", "levels": ["error"], "urlEnv": "SLACK_WEBHOOK_URL" },
+    { "type": "command", "levels": ["warn"], "run": "/usr/local/bin/notify-sms \"$KANBAN_NOTIFY_MESSAGE\"" }
 ],
 "watch": { "dispatcherSilentMinutes": 15, "archiveDays": 30 }
 ```
 
 | Sink | Sends |
 |---|---|
-| `telegram` | `[level] message` to the chat, through the Bot API |
-| `webhook` | A POST of `{ "key", "level", "message", "ticket", "at" }` as JSON. With `secretEnv`, `X-Kanban-Signature: sha256=<hex HMAC of the body>` |
-| `command` | Runs the command through the shell, with `KANBAN_NOTIFY_LEVEL`, `KANBAN_NOTIFY_MESSAGE` and `KANBAN_NOTIFY_TICKET` in its environment. A non-zero exit counts as a failure |
+| `telegram` | `[level] message` to the chat, through the Bot API. Messages are cut to Telegram's limit of 4096 characters |
+| `webhook` | A POST of `{ "key", "level", "message", "ticket", "at" }` as JSON, to `url`, or to the URL in the variable `urlEnv` for a URL that is a secret itself, as on Slack or Discord. With `secretEnv`, `X-Kanban-Signature: sha256=<hex HMAC of the body>`. The receiver can drop repeats by `key` |
+| `command` | Runs the command through the shell, with `KANBAN_NOTIFY_LEVEL`, `KANBAN_NOTIFY_MESSAGE` and `KANBAN_NOTIFY_TICKET` in its environment. A non-zero exit counts as a failure. After 10 s, it is stopped with everything it started |
 
-Each sink gets the levels it lists. A sink's `name` (default: its type and position, such as `webhook-2`) shows in the outbox.
+Each sink gets the levels it lists. A sink's `name` (default: its type and position, such as `webhook-2`) shows in the outbox, and has to be unique. Errors name the sink, never its URL or token.
+
+**A command sink** gets the server's whole environment, including the other sinks' secrets and `KANBAN_DB_URL`, so only run commands you trust. The message comes from tickets and agents: use it only through the variables, quoted, such as `"$KANBAN_NOTIFY_MESSAGE"`, never pasted into the command.
 
 | Event | Level | When |
 |---|---|---|
 | Waiting on you | `action` | A move by anyone but the owner, such as an agent's committed by its dispatcher, arrives in a status with `queued: false` |
 | Asks you | `action` | An agent blocks its ticket on a reason, not on another ticket |
+| Waiting on you | `action` | A ticket filed by anyone but the owner straight into a status with `queued: false` |
 | Stale | `warn` | A ticket has had no activity for longer than its status allows. Once, until it changes again |
-| Dispatcher silent | `critical` | A dispatcher that called before hasn't for `watch.dispatcherSilentMinutes` (15). Once, until it calls again |
-| Dispatcher events | any | What a dispatcher reports with `POST /dispatch/events`, such as runs that failed or a login that expired |
+| Dispatcher silent | `critical` | A dispatcher that called before hasn't for `watch.dispatcherSilentMinutes` (15, at least 2), counted from this server's start at the earliest: while the server was down, nobody could call. Once, until it calls again |
+| Dispatcher token expiring | `warn` | A dispatcher's token expires within 3 days. Once |
+| Dispatcher token expired | `critical` | A dispatcher's token expired: it can't work, and can't report it. Once |
+| Dispatcher events | any | What a dispatcher reports with `POST /dispatch/events`, such as runs that failed or a login that expired. The message starts with the sender's name, such as `[dispatch-dev]`, so it can't pass for the server's own. At most 60 an hour from one sender (429 after that), and a ticket it names has to exist |
 
-**Delivery.** A notification is written to the outbox in the same transaction as the change it is about, so nothing is sent for a change that failed. The server's workers send it, every `KANBAN_WORKER_SECONDS`:
+The owner gets no notification about their own moves, including one they made on a held ticket that its dispatcher applied later.
 
-- A sink that fails is tried again after 1 minute, then 2, 4 and so on, at most an hour apart. Sinks that already got it don't get it again.
+**Delivery.** A notification is written to the outbox in the same transaction as the change it is about, so nothing is sent for a change that failed. The server's workers send it, every `KANBAN_WORKER_SECONDS`, to all of its sinks at once, so a slow sink holds up no other:
+
+- **At least once.** The workers claim what they send with a 5-minute lease, so several server processes on one database don't both send it. A process that stops between sending and recording it sends it again once the lease is over, so a sink can get a notification twice.
+- A sink that fails is tried again after 1 minute, then 2, 4 and so on, at most an hour apart, or later if it asked to wait (Telegram's `retry_after`, a webhook's `Retry-After`). Sinks that already got it don't get it again.
+- A sink that refuses it for good, with a 4xx other than 408 and 429, isn't tried again. It shows under `failed`.
 - After a day, a notification that still hasn't reached every sink is given up, and the server logs it.
 - The same key is sent at most once an hour. A dispatcher's event without a `key` is keyed by its sender and message, so repeats of the same message within the hour are dropped.
 - Without a sink for its level, a notification is done at once.
-- Done notifications are deleted after a week.
+- Done notifications are deleted after a week. The ones sent once, until their cause ends (stale tickets, silent dispatchers, expiring tokens), are kept 90 days, so they aren't sent again meanwhile. A cause that lasts longer than that is sent again, as a reminder.
 
-`GET /admin/outbox` (owner) lists the latest notifications, with the sinks each reached, the number of attempts and the last error.
+`GET /admin/outbox` (owner) lists the latest notifications, with the sinks each reached or that refused it, the number of attempts and the last error.
 
-**The workers** also archive finished tickets once a day, after `watch.archiveDays` without a change, if it is set, and delete agent tokens a week after they were revoked or expired.
+**The workers** also archive finished tickets once a day, after `watch.archiveDays` without a change, if it is set, and delete agent tokens a week after they were revoked or expired. Each of their steps runs on its own: one that fails is logged, doesn't stop the others, and is tried again on the next pass. Delivery runs first, and again after the steps that add notifications.
+
+`Workers.run(now)` does one pass, for tests and tools. `now` sets the time for delivery and the dispatcher checks. Stale tickets and archiving go by the clock.
 
 ## Errors
 
@@ -91,6 +103,7 @@ Every error is JSON, `{ "error", "message", "code" }`, where `code` is the exit 
 | 409 | Someone else changed it first, or it is taken, held or tagged already | 5 |
 | 413 | Over a size limit | 8 |
 | 422 | The move doesn't fit: no edge, blocked, or the WIP limit | 2 |
+| 429 | Too many of these from this token for now, such as notifications | 1 |
 | 503 | No board config applied yet | 4 |
 
 ## Data
