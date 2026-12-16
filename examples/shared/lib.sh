@@ -3,9 +3,11 @@
 #   COMPOSE_PROJECT_NAME
 #   DEVS     the dev hosts and their person, "host:person ...": "dev:human", or "dev-alice:alice dev-bob:bob"
 #   TICKETS  the tickets it files, for what to show on a failure
+# and, if the kanban server isn't on a host of its own named kanban, KANBAN_HOST.
 
-down=false
-[ "${1:-}" = "--down" ] && down=true
+KANBAN_HOST=${KANBAN_HOST:-kanban}
+keep=false
+[ "${1:-}" = "--keep" ] && keep=true
 
 dc() { docker compose "$@"; }
 # a command, as a user, on a host
@@ -55,11 +57,12 @@ diagnose() {
 finish() {
     local code=$?
     [ "$code" -ne 0 ] && diagnose
-    if $down; then
-        dc --profile setup down -v --remove-orphans
-    elif [ "$code" -ne 0 ]; then
-        echo "The containers are still up, to look at: docker compose -p $COMPOSE_PROJECT_NAME logs" >&2
+    if $keep; then
+        echo "The containers are still up, to look at. To remove them: docker compose -p $COMPOSE_PROJECT_NAME --profile setup down -v" >&2
+    else
+        dc --profile setup down -v --remove-orphans > /dev/null 2>&1
     fi
+    return "$code"
 }
 trap finish EXIT
 
@@ -141,10 +144,10 @@ approve() {
 backups() {
     local id=$1
     step "Backups: a folder, and the S3 bucket"
-    sh_on kanban kanban 'rm -rf /tmp/export && kanban export /tmp/export' > /dev/null
-    expect "the export holds every ticket" "$(wc -w <<< "$TICKETS" | tr -d ' ')" "$(on kanban kanban jq .counts.tickets /tmp/export/manifest.json)"
-    sh_on kanban kanban 'kanban backup export --prefix hourly' > /dev/null
-    expect "one backup under hourly/" 1 "$(sh_on kanban kanban 'kanban backup list --prefix hourly' | jq length)"
+    sh_on "$KANBAN_HOST" kanban 'rm -rf /tmp/export && kanban export /tmp/export' > /dev/null
+    expect "the export holds every ticket" "$(wc -w <<< "$TICKETS" | tr -d ' ')" "$(on "$KANBAN_HOST" kanban jq .counts.tickets /tmp/export/manifest.json)"
+    sh_on "$KANBAN_HOST" kanban 'kanban backup export --prefix hourly' > /dev/null
+    expect "one backup under hourly/" 1 "$(sh_on "$KANBAN_HOST" kanban 'kanban backup list --prefix hourly' | jq length)"
 
     restore from-bucket 7421 'kanban backup import --prefix hourly' "$id"
     restore from-folder 7422 'kanban import /tmp/export' "$id"
@@ -153,11 +156,11 @@ backups() {
 # a fresh server beside the first, with its own database and first owner token, as a new host would be
 restore() {
     local name=$1 port=$2 how=$3 id=$4 token original restored
-    dc exec -d -u kanban kanban sh -c "KANBAN_DB_URL=sqlite:/var/lib/kanban/data/$name.db KANBAN_LISTEN=127.0.0.1:$port exec kanban-server"
-    until_ok "the $name server is up" "node -e \"fetch('http://127.0.0.1:$port/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))\"" kanban kanban
-    token=$(on kanban kanban sh -c "KANBAN_DB_URL=sqlite:/var/lib/kanban/data/$name.db kanban-server token create human --role human" | jq -r .token)
-    sh_on kanban kanban "KANBAN_URL=http://127.0.0.1:$port KANBAN_TOKEN=$token $how" > /dev/null
+    dc exec -d -u kanban "$KANBAN_HOST" sh -c "KANBAN_DB_URL=sqlite:/var/lib/kanban/data/$name.db KANBAN_LISTEN=127.0.0.1:$port exec kanban-server"
+    until_ok "the $name server is up" "node -e \"fetch('http://127.0.0.1:$port/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))\"" "$KANBAN_HOST" kanban
+    token=$(on "$KANBAN_HOST" kanban sh -c "KANBAN_DB_URL=sqlite:/var/lib/kanban/data/$name.db kanban-server token create human --role human" | jq -r .token)
+    sh_on "$KANBAN_HOST" kanban "KANBAN_URL=http://127.0.0.1:$port KANBAN_TOKEN=$token $how" > /dev/null
     original=$(as_person "$(first_dev)" "kanban ticket view $id" | jq -c '{status, title, log: [.log[] | .type]}')
-    restored=$(sh_on kanban kanban "KANBAN_URL=http://127.0.0.1:$port KANBAN_TOKEN=$token kanban ticket view $id" | jq -c '{status, title, log: [.log[] | .type]}')
+    restored=$(sh_on "$KANBAN_HOST" kanban "KANBAN_URL=http://127.0.0.1:$port KANBAN_TOKEN=$token kanban ticket view $id" | jq -c '{status, title, log: [.log[] | .type]}')
     expect "$id restored by $how" "$original" "$restored"
 }

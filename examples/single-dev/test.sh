@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Sets single-dev up from nothing, as a person would by hand, then runs a ticket through it: an agent builds it, the
 # owner approves its deploy with the gate's code, it is deployed to remote, and the server is backed up to an S3 bucket and
-# restored into fresh servers. Stops at the first step that fails, and leaves the containers up to look at.
+# restored into fresh servers. Stops at the first step that fails.
 #
-#   ./test.sh          run it
-#   ./test.sh --down   remove the containers and volumes afterwards, even on success
+#   ./test.sh          run it, then remove the containers and volumes, whether it passed or not
+#   ./test.sh --keep   leave them up afterwards, to look at
 set -euo pipefail
 cd "$(dirname "$0")"
 

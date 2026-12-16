@@ -9,6 +9,7 @@ one, and `test.sh` does the rest in the order a person would: keys, the checkout
 |---|---|
 | [single-dev](single-dev/README.md) | A kanban server, one dev host where agents run, one host deployed to through the gate |
 | [team](team/README.md) | The same, with two people on one board, each with their own dev host |
+| [all-in-one](all-in-one/README.md) | One host with the kanban server and the agents, one host deployed to through the gate |
 
 Every example also has git (the product's origin) and s3 (SeaweedFS, the backups' bucket).
 
@@ -21,8 +22,8 @@ What the examples share is in `shared/`, which every host mounts as `/example`: 
 Needs Docker with Compose. From the example's folder:
 
 ```sh
-./test.sh          # builds the image, starts the hosts, runs every step; leaves them up if one fails
-./test.sh --down   # the same, and removes the containers and volumes at the end
+./test.sh          # builds the image, starts the hosts, runs every step, then removes the containers and volumes
+./test.sh --keep   # the same, but leaves them up afterwards, to look at
 ```
 
 Any later run starts again from nothing. To look around while it's up, `docker compose exec -u <user> <host> bash`.

@@ -34,7 +34,9 @@ install -d -o agent-dispatch -g agents -m 2770 /var/lib/kanban-dispatch /var/lib
 as_dispatch() { runuser -u agent-dispatch -- "$@"; }
 as_runner() { runuser -u agent-runner -- "$@"; }
 as_dispatch install -d -m 755 /home/agent-dispatch/.config /home/agent-dispatch/.config/kanban-dispatch /home/agent-dispatch/.config/kanban-dispatch/web-app
-as_dispatch install -m 644 /example/hosts/dev/kanban-dispatch.json /home/agent-dispatch/.config/kanban-dispatch/web-app/kanban-dispatch.json
+# the server's URL: the kanban host, unless the example says otherwise, such as 127.0.0.1 when it is on this host
+jq --arg url "${SERVER_URL:-http://kanban:7420}" '.url = $url' /example/hosts/dev/kanban-dispatch.json \
+    | as_dispatch tee /home/agent-dispatch/.config/kanban-dispatch/web-app/kanban-dispatch.json > /dev/null
 as_dispatch install -m 755 /example/hosts/dev/check-run /home/agent-dispatch/.config/kanban-dispatch/web-app/check-run
 
 # keys: agent-dispatch pushes to origin; agent-runner fetches, and logs in to the gate
@@ -51,5 +53,7 @@ as_dispatch git config --global user.email agent-dispatch@dev.example.invalid
 # agent-runner works in a checkout and worktrees that agent-dispatch owns
 as_runner git config --global --add safe.directory '*'
 
+# a host that is more than a dev host runs its other setup next, which says when it's done. Otherwise it stays up
+[ $# -gt 0 ] && exec "$@"
 touch /run/setup-done
 exec sleep infinity

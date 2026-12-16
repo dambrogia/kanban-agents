@@ -10,10 +10,12 @@ install -d -o kanban -g kanban -m 700 /var/lib/kanban/data
 # notifications go to a log in the examples, where test.sh reads them. On a real host: telegram, a webhook or a command
 install -d -o kanban -g kanban -m 755 /var/log/kanban
 
+# The server listens on every address, for the dev hosts, unless the example says otherwise, such as only 127.0.0.1 when
+# the agents are on this host
 install -d -m 755 /etc/kanban
-cat > /etc/kanban/server.env <<'EOF'
+cat > /etc/kanban/server.env <<EOF
 KANBAN_DB_URL=sqlite:/var/lib/kanban/data/kanban.db
-KANBAN_LISTEN=0.0.0.0:7420
+KANBAN_LISTEN=${SERVER_LISTEN:-0.0.0.0:7420}
 KANBAN_WORKER_SECONDS=2
 EOF
 chmod 644 /etc/kanban/server.env
