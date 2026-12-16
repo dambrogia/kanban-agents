@@ -71,7 +71,7 @@ The user that agents run as must be able to read the key and the hosts file.
 **Exit codes:**
 - 125: the host refused, such as for a wrong code, or a script that isn't the one approved.
 - 255: SSH failed.
-- 1: a usage error on dev.
+- 1: a usage error on dev, or the request couldn't be put together there: the hosts file, or fetching `main`.
 - Otherwise, `run` exits with the script's own code. A script killed by a signal gives 128 plus the signal's number, as a shell does.
 
 ## On a host

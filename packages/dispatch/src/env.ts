@@ -2,8 +2,11 @@ import type { Config } from '#src/config';
 
 /** What every process needs, from the dispatcher's environment. */
 const BASICS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_*', 'TERM', 'TMPDIR', 'TZ'];
-/** sudo -H sets these for the other user. */
-const SET_BY_SUDO = ['HOME', 'USER', 'LOGNAME', 'SHELL'];
+/**
+ * sudo sets these itself: -H the other user's HOME, USER, LOGNAME and SHELL, and PATH from secure_path, or the
+ * caller's when there is none. Most sudoers set secure_path, and then refuse PATH in --preserve-env.
+ */
+const SET_BY_SUDO = ['HOME', 'USER', 'LOGNAME', 'SHELL', 'PATH'];
 
 /**
  * The environment for code the agent runs or wrote: the agent itself, and the setup and after hooks. Only the

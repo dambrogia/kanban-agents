@@ -1,0 +1,51 @@
+{
+    "notify": [
+        {
+            "type": "command",
+            "name": "log",
+            "levels": ["info", "action", "warn", "error", "critical"],
+            "run": "printf '%s %s\\n' \"$KANBAN_NOTIFY_LEVEL\" \"$KANBAN_NOTIFY_MESSAGE\" >> /var/log/kanban/notify.log"
+        }
+    ],
+    "workflows": {
+        "delivery": {
+            "wipLimit": 3,
+            "columns": {
+                "todo": {
+                    "label": "To do",
+                    "start": true,
+                    "statuses": {
+                        "build": {
+                            "label": "Build",
+                            "staleAfterMinutes": 1440,
+                            "takenStaleAfterMinutes": 60,
+                            "edges": { "deploy": "Built and ready to deploy", "cancelled": "No longer needed" }
+                        }
+                    }
+                },
+                "ship": {
+                    "label": "Ship",
+                    "statuses": {
+                        "deploy": {
+                            "label": "Deploy",
+                            "staleAfterMinutes": 1440,
+                            "takenStaleAfterMinutes": 60,
+                            "edges": { "done": "Deployed", "build": "The deploy failed", "cancelled": "No longer needed" }
+                        }
+                    }
+                },
+                "complete": {
+                    "label": "Complete",
+                    "end": true,
+                    "statuses": {
+                        "done": { "label": "Done", "staleAfterMinutes": null, "takenStaleAfterMinutes": null, "edges": {} },
+                        "cancelled": { "label": "Cancelled", "staleAfterMinutes": null, "takenStaleAfterMinutes": null, "edges": { "build": "Needed after all" } }
+                    }
+                }
+            }
+        }
+    },
+    "boards": {
+        "web-app": { "label": "Web app", "prefix": "WEB", "workflow": "delivery" }
+    }
+}

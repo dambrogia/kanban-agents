@@ -1,6 +1,8 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { classify } from '#src/agent';
 import { loadConfig } from '#src/config';
@@ -12,6 +14,18 @@ import { hooks, notifications, notified, product, type Product } from './support
 const run = (p: Product) => tick(p.config, { wait: true });
 
 describe('a run that does its job', () => {
+    it('is waited for by kanban-dispatch tick --wait, as its own process', async () => {
+        const p = await product();
+        p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');
+
+        // not through tick() in this process, which the test runner keeps alive: the command has to stay up by itself
+        const bin = fileURLToPath(new URL('../dist/bin/kanban-dispatch.js', import.meta.url));
+        const { stdout } = await promisify(execFile)(process.execPath, [bin, '--config', p.config.file, 'tick', '--wait']);
+
+        expect(JSON.parse(stdout)).toEqual({ started: ['DEV-1'], recovered: [] });
+        expect(p.cli('ticket', 'view', 'DEV-1')).toMatchObject({ status: 'in-progress', hold: null });
+    });
+
     it('runs the prompt for the status in a worktree, merges it and cleans up', async () => {
         const p = await product();
         p.cli('ticket', 'new', 'DEV', '--title', 'a', '--priority', '1', '--status', 'ready');

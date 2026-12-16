@@ -1,0 +1,14 @@
+{
+    "host": "remote",
+    "notify": [
+        {
+            "type": "command",
+            "name": "log",
+            "levels": ["action", "info", "warn", "error", "critical"],
+            "run": "printf '%s %s\\n' \"$KANBAN_NOTIFY_LEVEL\" \"$KANBAN_NOTIFY_MESSAGE\" >> /var/log/kanban-gate/notify.log"
+        }
+    ],
+    "env": {},
+    "repo": { "url": "git@git:web-app.git", "web": "https://git.example.invalid/web-app", "key": "/home/deploy/.ssh/product-read" },
+    "runAs": "web-app"
+}

@@ -40,6 +40,8 @@ describe('runAs', () => {
         const line = fs.readFileSync(process.env.SUDO_LOG, 'utf8').trim();
         expect(line).toMatch(/^-n -H -u agent-dev --preserve-env=\S*KANBAN_TOKEN\S* -- /);
         expect(line).toContain('KANBAN_TICKET_DIR');
+        // sudo sets PATH itself, and refuses it when sudoers has a secure_path
+        expect(line).not.toMatch(/--preserve-env=(\S*,)?PATH[,\s]/);
 
         // the agent got its own token through the environment, and no token is on the command line
         const env = JSON.parse(fs.readFileSync(seen, 'utf8'));

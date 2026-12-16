@@ -1,0 +1,13 @@
+{
+    "url": "http://kanban:7420",
+    "repo": "/srv/web-app",
+    "remote": "origin",
+    "stateDir": "/var/lib/kanban-dispatch/web-app",
+    "groups": [{ "boards": ["WEB"], "maxTaken": 1 }],
+    "promptsDir": "/srv/web-app/workflows",
+    "runAs": "agent-runner",
+    "hooks": {
+        "after": "/home/agent-dispatch/.config/kanban-dispatch/web-app/check-run"
+    },
+    "conflicts": { "board": "WEB", "status": "build" }
+}

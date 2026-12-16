@@ -111,6 +111,8 @@ describe('the client', () => {
             const result = await client(['stage', 'request', '--repo', path], ssh.env, repo.work);
             expect(result.code).toBe(1);
             expect(result.stderr).toMatch(/is not on origin\/main/);
+            // not a usage error: the usage would bury it
+            expect(result.stderr).not.toMatch(/Usage:/);
         }
 
         expect((await client(['stage', 'request', '--repo', '../x.sh'], ssh.env, repo.work)).stderr).toMatch(/must be relative/);
@@ -199,6 +201,6 @@ describe('end to end, through a fake ssh to the bundled gate', () => {
         const result = await promisify(execFile)(process.execPath, [BUNDLE, '--help']);
 
         expect(result.stdout).toMatch(/kanban-gate <host> request/);
-        expect(result.stdout).toMatch(/125 the host refused, 255 ssh failed, 1 a usage error/);
+        expect(result.stdout).toMatch(/125 the host refused, 255 ssh failed, 1 a usage error, or the request couldn't be put together/);
     });
 });

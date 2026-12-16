@@ -89,6 +89,8 @@ export async function tick(config: Config, { wait = false } = {}): Promise<TickR
     });
 
     if (wait) {
+        // started unref'd, so a tick from cron can exit and leave them running: waiting has to keep this process alive
+        children.forEach((child) => child.ref());
         await Promise.all(children.map((child) => new Promise((done) => child.exitCode !== null ? done(null) : child.on('exit', done))));
     }
 

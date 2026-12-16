@@ -15,6 +15,8 @@ Kanban boards worked by agents. Tickets move through the statuses of a workflow,
 | [`packages/dispatch`](packages/dispatch/README.md) | `kanban-dispatch`: turns queued tickets into agent runs, and merges their work |
 | [`packages/gate`](packages/gate/README.md) | `kanban-gate`: runs scripts on remote hosts once the owner approves each one with a code |
 
+[`examples/`](examples/README.md) has reference setups, each a set of Docker containers with a script that sets it up from nothing and runs a ticket through it end to end.
+
 ## Development
 
 Needs Node 22.12 or later.

@@ -1,0 +1,14 @@
+#!/bin/sh
+# The after hook: runs in the worktree after the agent, before its work is merged. Failing stops the merge.
+# It lives in the dispatcher's own folder, outside the repo, so no agent can change it.
+#
+# Here: a run may not change scripts/, which the gate deploys from. Those changes go through a person.
+set -eu
+
+base=$(git merge-base HEAD main)
+changed=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
+
+if printf '%s\n' "$changed" | grep -q '^scripts/'; then
+    echo "check-run: this run changed scripts/, which only a person may change" >&2
+    exit 1
+fi

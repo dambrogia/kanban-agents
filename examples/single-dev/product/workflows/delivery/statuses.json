@@ -1,0 +1,4 @@
+{
+    "build": { "agent": "builder" },
+    "deploy": { "agent": "deployer" }
+}

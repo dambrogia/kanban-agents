@@ -190,9 +190,11 @@ The dispatcher's user needs:
 - **Passwordless sudo to that user for the runner,** with the run's variables allowed through, for example in `/etc/sudoers.d/kanban-dispatch`:
 
   ```
-  Defaults:dispatch-dev env_keep += "KANBAN_* ANTHROPIC_* CLAUDE_* PATH LANG LC_* TERM TMPDIR TZ"
+  Defaults:dispatch-dev env_keep += "KANBAN_* ANTHROPIC_* CLAUDE_* LANG LC_* TERM TMPDIR TZ"
   dispatch-dev ALL=(agent-dev) NOPASSWD: /usr/local/bin/claude, /bin/sh
   ```
+
+  `PATH` isn't passed: sudo sets it, from `secure_path` if sudoers has one, which then has to include `node`, `git` and `claude`.
 
 - **Worktrees and a checkout the agent can write:** `stateDir` and `repo` on a group that both users share, with the setgid bit, and a umask that keeps files group-writable, so both can change what the other created. `afterMerge` runs in the checkout as the agent's user.
 

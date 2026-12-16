@@ -1,0 +1,14 @@
+{
+    "identities": [
+        {
+            "name": "admin",
+            "credentials": [{ "accessKey": "example-admin", "secretKey": "example-admin-secret" }],
+            "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+        },
+        {
+            "name": "kanban-backup",
+            "credentials": [{ "accessKey": "kanban-backup", "secretKey": "example-backup-secret" }],
+            "actions": ["Read:kanban-backups", "Write:kanban-backups", "List:kanban-backups"]
+        }
+    ]
+}

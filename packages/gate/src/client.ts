@@ -18,7 +18,7 @@ the owner ("approve CM3 on stage"); once they approve, they give the code, and r
 gate's key logs in as, or as root with --root. Repository scripts are linked in the owner's message; -c and - are for a
 command or two, up to 5 lines.
 
-Exit codes: 125 the host refused, 255 ssh failed, 1 a usage error; run's is otherwise the script's own.
+Exit codes: 125 the host refused, 255 ssh failed, 1 a usage error, or the request couldn't be put together; run's is otherwise the script's own.
 
 Environment:
   KANBAN_GATE_HOSTS   a JSON file of hosts and their SSH targets, { "stage": "deploy@stage.example.com" }
@@ -37,6 +37,8 @@ export type ClientOptions = {
 };
 
 class UsageError extends Error {}
+/** The arguments were fine, but the request couldn't be put together on dev: the usage wouldn't help. */
+class PrepareError extends Error {}
 
 /** kanban-gate <host> …: sends the command to the host's gate over SSH, and passes its output and exit code on. */
 export async function runClient(options: ClientOptions): Promise<number> {
@@ -46,6 +48,11 @@ export async function runClient(options: ClientOptions): Promise<number> {
     } catch (error) {
         if (error instanceof UsageError) {
             options.stderr.write(`error: ${error.message}\n\n${CLIENT_USAGE}\n`);
+            return 1;
+        }
+
+        if (error instanceof PrepareError) {
+            options.stderr.write(`error: ${error.message}\n`);
             return 1;
         }
 
@@ -139,13 +146,13 @@ function mainCommit(cwd: string, path: string): string {
     const fetched = git('fetch', '-q', 'origin', 'main');
 
     if (fetched.status !== 0) {
-        throw new UsageError(`could not fetch origin main: ${fetched.stderr.trim()}`);
+        throw new PrepareError(`could not fetch origin main: ${fetched.stderr.trim()}`);
     }
 
     const commit = git('rev-parse', 'origin/main').stdout.trim();
 
     if (git('cat-file', '-e', `${commit}:${path}`).status !== 0) {
-        throw new UsageError(`${path} is not on origin/main: commit it, and let it be merged first`);
+        throw new PrepareError(`${path} is not on origin/main: commit it, and let it be merged first`);
     }
 
     return commit;
@@ -159,13 +166,13 @@ function hostTarget(host: string, env: NodeJS.ProcessEnv): string {
     try {
         hosts = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
     } catch (error) {
-        throw new UsageError(`can't read the hosts file ${file}: ${error instanceof Error ? error.message : String(error)}`);
+        throw new PrepareError(`can't read the hosts file ${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     const target = hosts[host];
 
     if (typeof target !== 'string' || target === '') {
-        throw new UsageError(`no host ${host} in ${file}: it has ${Object.keys(hosts).join(', ') || 'none'}`);
+        throw new PrepareError(`no host ${host} in ${file}: it has ${Object.keys(hosts).join(', ') || 'none'}`);
     }
 
     return target;

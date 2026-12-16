@@ -1,0 +1,9 @@
+# Only what the image is built from. Everything else, such as .env, .git and local notes, stays out.
+**
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!packages/**
+packages/**/node_modules
+packages/**/dist
+!examples/bin/**

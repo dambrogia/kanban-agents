@@ -1,0 +1,37 @@
+#!/bin/sh
+# Stands in for claude in the examples, so they run without a login. The dispatcher runs it as it runs claude:
+#
+#   claude -p --output-format json --permission-mode bypassPermissions [--model m] --agent <agent>
+#
+# with the prompt on stdin, in the run's worktree. Instead of a model, it runs the example's
+# /example/mock-agents/<agent>.sh there, with the prompt in $PROMPT_FILE, and prints a result as claude would.
+set -u
+
+agent=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --agent) agent=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+
+if [ -z "$agent" ] || [ ! -f "/example/mock-agents/$agent.sh" ]; then
+    echo "mock claude: no script for the agent \"$agent\" in /example/mock-agents" >&2
+    exit 2
+fi
+
+PROMPT_FILE=$(mktemp)
+export PROMPT_FILE
+cat > "$PROMPT_FILE"
+
+sh -eu "/example/mock-agents/$agent.sh"
+code=$?
+rm -f "$PROMPT_FILE"
+
+if [ "$code" -eq 0 ]; then
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"%s finished"}\n' "$agent"
+else
+    printf '{"type":"result","subtype":"error","is_error":true,"result":"%s exited with %s"}\n' "$agent" "$code"
+fi
+
+exit "$code"
