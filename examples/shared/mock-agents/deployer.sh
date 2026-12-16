@@ -1,7 +1,11 @@
 # Does what workflows/delivery/ship/deploy.md asks, in the run's worktree, as agent-runner.
-# The owner's code is in a comment of theirs on the ticket.
-code=$(kanban ticket view "$KANBAN_TICKET" \
-    | jq -r '[.log[] | select(.type == "comment" and .author == "human") | .comment | scan("\\b[0-9A-Z]{3,}-[0-9A-Z]{4}\\b")] | last // empty')
+# The owner's code is in a comment on the ticket, made after the ticket was blocked on them: their answer.
+code=$(kanban ticket view "$KANBAN_TICKET" | jq -r '
+    .log as $log
+    | ([$log | to_entries[] | select(.value.type == "block") | .key] | last) as $blocked
+    | if $blocked == null then empty
+      else [$log[$blocked + 1:][] | select(.type == "comment") | .comment | scan("\\b[0-9A-Z]{3,}-[0-9A-Z]{4}\\b")] | last // empty
+      end')
 
 if [ -z "$code" ]; then
     # its last line is the request's ID. Not in a pipe, so a refused request fails the run instead of blocking on nothing

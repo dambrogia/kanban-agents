@@ -37,13 +37,14 @@ what the other made.
 
 ## How it works
 
-The board (`kanban.config.json`) has one workflow: `build`, then `deploy`, then `done`. The prompts are in the product
-repo (`product/workflows/`), which agents may change. The `after` hook isn't: it lives with the dispatcher's config.
+The board (`../shared/kanban.config.json`) has one workflow: `build`, then `deploy`, then `done`. The prompts are in the
+product repo (`../shared/product/workflows/`), which agents may change. The `after` hook isn't: it lives with the
+dispatcher's config.
 
 1. The owner files a ticket in `build`.
-2. A tick: the dispatcher holds it and starts `builder` as `agent-runner`, in a worktree. The builder changes the site
-   and moves the ticket to `deploy`. The `after` hook refuses a run that changed `scripts/`. The dispatcher commits,
-   merges into `main` and pushes.
+2. A tick: the dispatcher holds it and starts `builder` as `agent-runner`, in a worktree. The builder adds a page for
+   the ticket to the site, and moves the ticket to `deploy`. The `after` hook refuses a run that changed `scripts/`.
+   The dispatcher commits, merges into `main` and pushes.
 3. A tick: `deployer` asks the gate for `scripts/deploy.sh` on `main` (`kanban-gate remote request --repo`), and blocks
    the ticket on the owner with the request's ID. The gate sends the owner the code. The server tells the owner the
    ticket waits on them.
@@ -69,10 +70,11 @@ and the backups as `kanban` on the kanban host:
 
 In this order, which `test.sh` follows:
 
-1. **Each host:** what its `hosts/<name>/setup.sh` does: users, folders and their modes, sudoers, keys, config files.
+1. **Each host:** what its `../shared/hosts/<name>/setup.sh` does: users, folders and their modes, sudoers, keys, config files.
 2. **SSH:** the public keys into `authorized_keys`, each with what it may do:
    - on git: `agent-dispatch`'s as is; `agent-runner`'s and remote's `deploy` key with
-     `command="git-read-only",restrict`;
+     `command="git-read-only",restrict`, a script in `/srv/git/git-shell-commands/`, the only place `git-shell` runs
+     forced commands from;
    - on remote, for `deploy`: the gate's key with `command="node /usr/local/lib/kanban-gate/gate.mjs host",restrict`;
    - each user's `known_hosts`, for the hosts it connects to.
 3. **The checkout:** as `agent-dispatch`, `umask 002 && git clone -c core.sharedRepository=group git@git:web-app.git /srv/web-app`.

@@ -3,7 +3,7 @@
     "repo": "/srv/web-app",
     "remote": "origin",
     "stateDir": "/var/lib/kanban-dispatch/web-app",
-    "groups": [{ "boards": ["WEB"], "maxTaken": 1 }],
+    "groups": [{ "boards": ["WEB"], "maxTaken": 2 }],
     "promptsDir": "/srv/web-app/workflows",
     "runAs": "agent-runner",
     "hooks": {

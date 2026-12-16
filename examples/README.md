@@ -2,14 +2,19 @@
 
 Reference setups of kanban-agents, each a set of containers that `test.sh` sets up from nothing and runs a ticket
 through, end to end. They are one opinion of how to set it up, not the only one: the packages' READMEs say what is
-required, and these show a way to put it together. Each host's `hosts/<name>/setup.sh` is what you would do on a real
-one, and `test.sh` does the rest in the order a person would: keys, tokens, the checkout, then the work.
+required, and these show a way to put it together. Each host's `shared/hosts/<name>/setup.sh` is what you would do on a real
+one, and `test.sh` does the rest in the order a person would: keys, the checkouts, tokens, then the work.
 
 | Example | Hosts |
 |---|---|
 | [single-dev](single-dev/README.md) | A kanban server, one dev host where agents run, one host deployed to through the gate |
+| [team](team/README.md) | The same, with two people on one board, each with their own dev host |
 
 Every example also has git (the product's origin) and s3 (SeaweedFS, the backups' bucket).
+
+What the examples share is in `shared/`, which every host mounts as `/example`: the hosts' setup scripts, the product
+(`product/`, a static site with its workflow's prompts), the board's config, the mock agents, and the steps the
+`test.sh` scripts share (`lib.sh`). An example's own folder has its hosts (`compose.yaml`), its `test.sh` and its README.
 
 ## Running one
 
@@ -25,7 +30,7 @@ Any later run starts again from nothing. To look around while it's up, `docker c
 ## What is stood in for
 
 - **claude:** `bin/claude` takes claude's place in the image, so nothing needs a login. The dispatcher runs it as it
-  would claude, and it runs the example's `mock-agents/<agent>.sh` in the worktree, which does what that agent's prompt
+  would claude, and it runs `shared/mock-agents/<agent>.sh` in the worktree, which does what that agent's prompt
   asks.
 - **Telegram:** the kanban server's and the gate's notifications go to a `command` sink that appends them to a log,
   where `test.sh` reads them, the gate's codes among them.

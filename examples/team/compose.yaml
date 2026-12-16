@@ -1,0 +1,75 @@
+# team: two people on one product and one board, each with their own dev host where their agents run, and one host
+# they deploy to through the gate. test.sh brings it up and runs tickets through it. Each host runs its
+# ../shared/hosts/<name>/setup.sh as it starts: ../shared is /example on every host.
+
+x-host: &host
+  build:
+    context: ../..
+    dockerfile: examples/Dockerfile
+  image: kanban-agents-example
+  volumes:
+    - ../shared:/example:ro
+  healthcheck:
+    test: ["CMD", "test", "-f", "/run/setup-done"]
+    interval: 1s
+    timeout: 3s
+    retries: 120
+
+services:
+  # the kanban server, as the kanban service user, for both. No agents run here
+  kanban:
+    <<: *host
+    hostname: kanban
+    command: ["/example/hosts/kanban/setup.sh"]
+
+  # alice's dev host: alice, and alice's agents. agent-dispatch runs kanban-dispatch, agent-runner runs the agents and hooks
+  dev-alice:
+    <<: *host
+    hostname: dev-alice
+    environment:
+      HUMAN: alice
+    command: ["/example/hosts/dev/setup.sh"]
+
+  # bob's, the same with bob. Neither person has an account on the other's host
+  dev-bob:
+    <<: *host
+    hostname: dev-bob
+    environment:
+      HUMAN: bob
+    command: ["/example/hosts/dev/setup.sh"]
+
+  # where code is deployed, only through the gate. Each dev host has its own gate key. No agents run here
+  remote:
+    <<: *host
+    hostname: remote
+    command: ["/example/hosts/remote/setup.sh"]
+
+  # the product's repository, origin for both dev hosts and the source of the gate's repository scripts
+  git:
+    <<: *host
+    hostname: git
+    command: ["/example/hosts/git/setup.sh"]
+
+  # an S3-compatible store for the kanban server's backups: SeaweedFS, standing in for R2 or S3
+  s3:
+    image: chrislusf/seaweedfs:4.02
+    hostname: s3
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
+    volumes:
+      - ../shared/hosts/s3/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8333"]
+      interval: 1s
+      timeout: 3s
+      retries: 120
+
+  # makes the bucket. test.sh runs it once s3 is up
+  s3-setup:
+    <<: *host
+    profiles: ["setup"]
+    depends_on:
+      s3:
+        condition: service_healthy
+    command: ["node", "/example/hosts/s3/setup.mjs"]
+    healthcheck:
+      disable: true

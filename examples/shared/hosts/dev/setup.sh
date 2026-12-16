@@ -1,18 +1,19 @@
 #!/bin/bash
-# The dev host: where agents run. Three users:
-# - human: the owner, with the owner's token. Nobody else can read it.
+# A dev host: where a person's agents run. Three users:
+# - $HUMAN (human unless the example names the person): an owner, with their own token. Nobody else can read it.
 # - agent-dispatch: runs kanban-dispatch from cron, with a dispatcher token for the WEB board. Owns the checkout and
 #   the dispatcher's config. Pushes merges to origin.
 # - agent-runner: what the agents, and the setup, after and afterMerge hooks, run as, through sudo. It gets each
 #   run's agent token, and can read neither of the others. It holds the gate's key, and may only fetch from origin.
 # agent-dispatch and agent-runner share the agents group, for the checkout and the worktrees.
 set -euo pipefail
+HUMAN=${HUMAN:-human}
 
 groupadd agents
-useradd --create-home --shell /bin/bash human
+useradd --create-home --shell /bin/bash "$HUMAN"
 useradd --create-home --shell /bin/bash --groups agents agent-dispatch
 useradd --create-home --shell /bin/bash --groups agents agent-runner
-chmod 700 /home/human /home/agent-runner
+chmod 700 "/home/$HUMAN" /home/agent-runner
 # agent-runner runs the after hook's script from the dispatcher's config folder, so it may pass through, not list
 chmod 711 /home/agent-dispatch
 
