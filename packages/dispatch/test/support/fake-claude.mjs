@@ -14,6 +14,9 @@ const write = (file, text) => {
     fs.writeFileSync(file, text);
 };
 
+// what it ends with, instead of the default result line
+let final;
+
 for (const line of prompt.split('\n').filter((line) => line.startsWith('DO: '))) {
     const [action, ...args] = line.slice(4).split(' ');
 
@@ -86,9 +89,11 @@ for (const line of prompt.split('\n').filter((line) => line.startsWith('DO: ')))
         await new Promise((done) => setTimeout(done, Number(args[0])));
     } else if (action === 'print') {
         console.log(args.join(' '));
+    } else if (action === 'result') {
+        final = args.join(' ');
     } else if (action === 'exit') {
         process.exit(Number(args[0]));
     }
 }
 
-console.log(JSON.stringify({ type: 'result', prompt, args: process.argv.slice(2) }));
+console.log(final ?? JSON.stringify({ type: 'result', prompt, args: process.argv.slice(2) }));

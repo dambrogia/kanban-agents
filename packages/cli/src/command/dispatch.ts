@@ -65,10 +65,9 @@ export function dispatch() {
     command.command('agent-token')
         .description("A token for the agent of a run on a held ticket. It may only change that ticket and the ones it creates. Prints it with its secret")
         .argument('<ticket>')
-        .requiredOption('--run <id>')
-        .requiredOption('--name <agent>', 'the agent, which the log shows with the ticket and run')
+        .requiredOption('--name <agent>', 'the agent, which the log shows with the ticket and the run that holds it')
         .requiredOption('--minutes <n>', 'when it expires, if the run never ends', positiveInt)
-        .action((ticket, { run, name, minutes }) => print((client) => client.dispatch.agentToken({ ticket, run, name, minutes })));
+        .action((ticket, { name, minutes }) => print((client) => client.dispatch.agentToken({ ticket, name, minutes })));
 
     return command;
 }

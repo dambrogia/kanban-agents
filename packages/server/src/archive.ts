@@ -4,7 +4,7 @@ import {
     type ArchiveEntry, type ArchiveFile, type ArchiveManifest, type ImportedInfo,
 } from '@kanban-agents/api';
 import {
-    Board, checkAttachmentName, ConflictError, InvalidError, numberOf, validateConfig, validateTicket,
+    Board, checkAttachmentName, ConflictError, InvalidError, numberOf, RUN_OUTCOMES, validateConfig, validateTicket,
     type AttachmentInfo, type Storage, type StoredLog, type Ticket, type TicketMeta, type Tx,
 } from '@kanban-agents/core';
 
@@ -15,7 +15,7 @@ const json = (value: unknown) => encoder.encode(`${JSON.stringify(value, null, 2
 
 /**
  * The whole server as a tar, as one consistent state: every board config, the board counters, the owner's and the
- * dispatchers' tokens, every ticket with its markdown and attachments, and every log. Agent tokens are left out:
+ * dispatchers' tokens, every ticket with its markdown and attachments, every run, and every log. Agent tokens are left out:
  * they only last one run. So are the outbox and the workers lease, which belong to this server's process.
  */
 export function exportArchive(storage: Storage, exportedBy: string): ReadableStream<Uint8Array> {
@@ -32,7 +32,7 @@ export function exportArchive(storage: Storage, exportedBy: string): ReadableStr
 
 async function* entries(tx: Tx, exportedBy: string, exportedAt: Date): AsyncGenerator<ArchiveEntry> {
     const files: ArchiveFile[] = [];
-    const counts = { configs: 0, tokens: 0, tickets: 0, attachments: 0, log: 0 };
+    const counts = { configs: 0, tokens: 0, tickets: 0, attachments: 0, runs: 0, log: 0 };
     const file = (path: string, bytes: Uint8Array): ArchiveEntry => {
         files.push({ path, bytes: bytes.length, sha256: sha256(bytes) });
         return { path, bytes };
@@ -63,42 +63,65 @@ async function* entries(tx: Tx, exportedBy: string, exportedAt: Date): AsyncGene
     }
 
     // in files of about LOG_BYTES_PER_FILE, so none comes near the largest file an archive takes
-    let lines: Uint8Array[] = [];
-    let size = 0;
-    let part = 0;
-    const logFile = () => {
-        part += 1;
-        const bytes = Buffer.concat(lines);
-        lines = [];
-        size = 0;
-        return file(`log/${String(part).padStart(6, '0')}.jsonl`, bytes);
-    };
+    const jsonl = async function* (dir: string, records: AsyncIterable<unknown>, counted: () => void): AsyncGenerator<ArchiveEntry> {
+        let lines: Uint8Array[] = [];
+        let size = 0;
+        let part = 0;
+        const flush = () => {
+            part += 1;
+            const bytes = Buffer.concat(lines);
+            lines = [];
+            size = 0;
+            return file(`${dir}/${String(part).padStart(6, '0')}.jsonl`, bytes);
+        };
 
-    for (let after = 0; ;) {
-        const records = await tx.exports.log(after, LOG_BATCH);
-
-        if (records.length === 0) {
-            break;
-        }
-
-        after = records.at(-1)!.seq;
-
-        for (const { seq: _seq, ...record } of records) {
+        for await (const record of records) {
             const line = encoder.encode(`${JSON.stringify(record)}\n`);
 
             if (size > 0 && size + line.length > LOG_BYTES_PER_FILE) {
-                yield logFile();
+                yield flush();
             }
 
             lines.push(line);
             size += line.length;
-            counts.log += 1;
+            counted();
         }
-    }
 
-    if (size > 0) {
-        yield logFile();
-    }
+        if (size > 0) {
+            yield flush();
+        }
+    };
+
+    const runs = async function* () {
+        for (let after: { startedAt: string; id: string } | undefined; ;) {
+            const found = await tx.exports.runs(after, LOG_BATCH);
+
+            if (found.length === 0) {
+                return;
+            }
+
+            after = found.at(-1)!;
+            yield* found;
+        }
+    };
+    const log = async function* () {
+        for (let after = 0; ;) {
+            const records = await tx.exports.log(after, LOG_BATCH);
+
+            if (records.length === 0) {
+                return;
+            }
+
+            after = records.at(-1)!.seq;
+
+            for (const { seq: _seq, ...record } of records) {
+                yield record;
+            }
+        }
+    };
+
+    yield* jsonl('runs', runs(), () => { counts.runs += 1; });
+    yield* jsonl('log', log(), () => { counts.log += 1; });
 
     const manifest: ArchiveManifest = { format: ARCHIVE_FORMAT, version: ARCHIVE_VERSION, exportedAt: exportedAt.toISOString(), exportedBy, counts, files };
     yield { path: MANIFEST, bytes: json(manifest) };
@@ -117,7 +140,7 @@ const tokensSchema = z.array(z.strictObject({
     id: z.string().min(1),
     name: z.string().min(1),
     role: z.enum(['human', 'dispatcher', 'agent']),
-    scope: z.strictObject({ ticket: z.string(), run: z.string(), holdAt: z.string() }).nullable(),
+    scope: z.strictObject({ ticket: z.string(), agent: z.string(), run: z.string(), holdAt: z.string() }).nullable(),
     // older exports have none: every board
     boards: z.array(z.string()).nullable().default(null),
     createdBy: z.string().nullable(),
@@ -134,12 +157,46 @@ const logSchema = z.strictObject({
     entry: z.looseObject({ at: date, type: z.string().min(1) }),
     activity: z.looseObject({ at: date, ticket: z.string(), type: z.string() }).nullable(),
 });
+const nullableText = z.string().nullable();
+const nullableInt = z.int().nonnegative().nullable();
+const runSchema = z.strictObject({
+    id: z.string().min(1),
+    ticket: z.string(),
+    board: z.string(),
+    dispatcher: z.string(),
+    holder: z.string(),
+    startStatus: z.string(),
+    agent: nullableText,
+    model: nullableText,
+    attempt: nullableInt,
+    startedAt: date,
+    endedAt: date.nullable(),
+    endStatus: nullableText,
+    outcome: z.enum(RUN_OUTCOMES).nullable(),
+    agentMs: nullableInt,
+    apiMs: nullableInt,
+    turns: nullableInt,
+    sessionId: nullableText,
+    inputTokens: nullableInt,
+    outputTokens: nullableInt,
+    cacheReadTokens: nullableInt,
+    cacheWriteTokens: nullableInt,
+    costUsd: z.number().nonnegative().nullable(),
+    models: z.array(z.strictObject({
+        model: z.string(),
+        input: z.int().nonnegative(),
+        output: z.int().nonnegative(),
+        cacheRead: z.int().nonnegative(),
+        cacheWrite: z.int().nonnegative(),
+        costUsd: z.number().nonnegative(),
+    })),
+});
 const manifestSchema = z.strictObject({
     format: z.literal(ARCHIVE_FORMAT),
     version: z.int().positive(),
     exportedAt: date,
     exportedBy: z.string(),
-    counts: z.strictObject({ configs: z.int(), tokens: z.int(), tickets: z.int(), attachments: z.int(), log: z.int() }),
+    counts: z.strictObject({ configs: z.int(), tokens: z.int(), tickets: z.int(), attachments: z.int(), runs: z.int(), log: z.int() }),
     files: z.array(z.strictObject({ path: z.string(), bytes: z.int().nonnegative(), sha256: z.string() })),
 });
 
@@ -209,11 +266,12 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
     let boards: Board[] = [];
     /** Each ticket's board, which its log records have to name. */
     const boardOf = new Map<string, string>();
-    const counts = { configs: 0, tokens: 0, tickets: 0, attachments: 0, log: 0 };
+    const counts = { configs: 0, tokens: 0, tickets: 0, attachments: 0, runs: 0, log: 0 };
     const tickets = new Set<string>();
     let counters: Record<string, number> = {};
     let head = 0;
     let pending: Pending | undefined;
+    let runsStarted = false;
     let logStarted = false;
     let manifest: ArchiveManifest | undefined;
 
@@ -277,7 +335,7 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
             }
 
             head += 1;
-        } else if (ticketFile !== null && ! logStarted) {
+        } else if (ticketFile !== null && ! runsStarted && ! logStarted) {
             const [, id, kind, attachment] = ticketFile as unknown as [string, string, string, string | undefined];
 
             if (kind === 'ticket.json') {
@@ -327,6 +385,14 @@ async function restore(tx: Tx, chunks: AsyncIterable<Uint8Array>): Promise<Impor
                 pending.attachments.delete(attachment!);
                 counts.attachments += 1;
             }
+        } else if (/^runs\/\d+\.jsonl$/.test(path) && ! logStarted) {
+            finish();
+            runsStarted = true;
+            const lines = decode(path, bytes).split('\n').filter((line) => line !== '');
+            const records = lines.map((line, index) => parse(`${path}:${index + 1}`, line, runSchema));
+
+            await tx.exports.putRuns(records);
+            counts.runs += records.length;
         } else if (/^log\/\d+\.jsonl$/.test(path)) {
             finish();
             logStarted = true;

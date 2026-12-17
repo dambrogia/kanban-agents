@@ -188,7 +188,7 @@ export class Snapshot {
 
         return this.unfinished(board)
             .filter((ticket) => wanted.length === 0 || wanted.includes(ticket.status))
-            .filter((ticket) => board.status(ticket.status).queued)
+            .filter((ticket) => board.status(ticket.status).hitl === false)
             .filter((ticket) => ticket.takenAt === null && ticket.hold === null && ! this.isDelayed(ticket) && ! this.isBlocked(ticket))
             .filter((ticket) => ! full || needed.has(ticket.id) || ! this.isWaitingToStart(board, ticket));
     }

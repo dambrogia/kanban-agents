@@ -54,6 +54,9 @@ expect "the site on remote has WEB-1" 1 "$(on remote root grep -c 'WEB-1: Say he
 expect "the site is web-app's, not the gate's" web-app "$(on remote root stat -c %U /srv/web-app/WEB-1.html)"
 refuses "running the same code again" on dev agent-runner kanban-gate remote run "$APPROVED_CODE"
 
+step "What the server recorded of WEB-1's runs"
+runs_recorded WEB-1
+
 backups WEB-1
 
 step "Done: single-dev works end to end"

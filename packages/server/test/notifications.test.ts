@@ -51,7 +51,7 @@ const ALL_LEVELS = ['info', 'action', 'warn', 'error', 'critical'];
 /** in-progress is where people decide, and a server that sends everything to the given sinks. */
 async function setup(sinks: object[], change: (config: any) => void = () => {}) {
     return server((config) => {
-        config.boards.development.columns.active.statuses['in-progress'].queued = false;
+        config.boards.development.columns.active.statuses['in-progress'].hitl = 'by-design';
         config.notify = sinks;
         change(config);
     });
@@ -67,7 +67,7 @@ describe('notifications', () => {
         await call(human, 'POST', '/tickets', { board: 'DEV', title: 'Fix login', priority: 1, status: 'ready' });
         await call(dispatcher, 'POST', '/dispatch/pop', { boards: ['DEV'] });
         await call(dispatcher, 'POST', '/dispatch/tickets/DEV-1/hold', { by: 'dispatch-test:r1' });
-        const agent = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r1', name: 'builder', minutes: 60 })).body.token;
+        const agent = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', name: 'builder', minutes: 60 })).body.token;
         expect((await call(agent, 'POST', '/tickets/DEV-1/move', { to: 'in-progress' })).status).toBe(200);
         const committed = (await call(dispatcher, 'POST', '/dispatch/tickets/DEV-1/commit', {})).body;
 
@@ -77,7 +77,7 @@ describe('notifications', () => {
         await call(dispatcher, 'POST', '/dispatch/pop', { boards: ['DEV'] });
         const held = (await call(dispatcher, 'POST', '/dispatch/tickets/DEV-2/hold', { by: 'dispatch-test:r3' })).body;
         expect(held.hold).not.toBeNull();
-        const second = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-2', run: 'r3', name: 'builder', minutes: 60 })).body.token;
+        const second = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-2', name: 'builder', minutes: 60 })).body.token;
         const blocked = (await call(second, 'POST', '/tickets/DEV-2/block', { reason: 'Owner: the Resend key' })).body;
 
         expect((await call(dispatcher, 'POST', '/dispatch/events', { level: 'error', message: 'DEV-1 failed twice', ticket: 'DEV-1' })).body).toEqual({ added: true });

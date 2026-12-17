@@ -36,7 +36,7 @@ async function hook() {
 function config(url?: string) {
     const value = exampleConfig();
     value.boards.development.columns.todo.statuses.triage = {
-        label: 'Triage', staleAfterMinutes: null, takenStaleAfterMinutes: null, queued: false, edges: { ready: 'Accepted' },
+        label: 'Triage', staleAfterMinutes: null, takenStaleAfterMinutes: null, hitl: 'by-design', edges: { ready: 'Accepted' },
     };
     value.notify = url === undefined ? [] : [{ type: 'webhook', name: 'hook', levels: ALL_LEVELS, url }];
     return value;

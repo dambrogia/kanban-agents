@@ -16,7 +16,7 @@ The owner answers what waits on them. Run with the owner's own token: only it mo
 With a ticket, only that one. With a board, only that board. Otherwise every board from `kanban board list`. For each board:
 
 ```sh
-kanban board statuses <board>              # statuses with queued: false wait on the owner
+kanban board statuses <board>              # statuses with hitl set wait on the owner
 kanban board view <board> --rows 100
 kanban board blocked <board>               # blockers without a ticket wait on the owner
 ```

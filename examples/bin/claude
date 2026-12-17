@@ -4,7 +4,7 @@
 #   claude -p --output-format json --permission-mode bypassPermissions [--model m] --agent <agent>
 #
 # with the prompt on stdin, in the run's worktree. Instead of a model, it runs the example's
-# /example/mock-agents/<agent>.sh there, with the prompt in $PROMPT_FILE, and prints a result as claude would.
+# /example/mock-agents/<agent>.sh there, with the prompt in $PROMPT_FILE, and prints a result as claude would, with fixed usage.
 set -u
 
 agent=
@@ -28,10 +28,13 @@ sh -eu "/example/mock-agents/$agent.sh"
 code=$?
 rm -f "$PROMPT_FILE"
 
+# the usage claude reports, fixed: the model the run asked for, and the small one claude uses on the side
+usage='"duration_api_ms":1200,"num_turns":3,"session_id":"mock-session","total_cost_usd":0.25,"usage":{"input_tokens":1300,"output_tokens":500,"cache_read_input_tokens":9000,"cache_creation_input_tokens":2000},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":1000,"outputTokens":450,"cacheReadInputTokens":9000,"cacheCreationInputTokens":2000,"costUSD":0.24},"claude-haiku-5-5":{"inputTokens":300,"outputTokens":50,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.01}}'
+
 if [ "$code" -eq 0 ]; then
-    printf '{"type":"result","subtype":"success","is_error":false,"result":"%s finished"}\n' "$agent"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"%s finished",%s}\n' "$agent" "$usage"
 else
-    printf '{"type":"result","subtype":"error","is_error":true,"result":"%s exited with %s"}\n' "$agent" "$code"
+    printf '{"type":"result","subtype":"error","is_error":true,"result":"%s exited with %s",%s}\n' "$agent" "$code" "$usage"
 fi
 
 exit "$code"

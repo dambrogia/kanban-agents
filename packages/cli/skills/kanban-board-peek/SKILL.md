@@ -22,7 +22,7 @@ For each board with unfinished tickets, run `kanban board view <board> --rows 10
 **The queues:** if the project's `CLAUDE.md` names the dispatchers' groups of boards, each group is one queue, with its `maxTaken`: run `kanban board peek <its boards…> -n N` for each. Otherwise, peek each board on its own.
 
 Sort tickets as `/kanban-board-view` does:
-- **Waiting on you:** a status with `queued: false`, or blocked by a reason without a ticket. A reason like `Owner: approve CM3 on stage` is a gate approval.
+- **Waiting on you:** a status with `hitl` set, or blocked by a reason without a ticket. A reason like `Owner: approve CM3 on stage` is a gate approval.
 - **Running:** `takenAt` or `hold` set.
 - **Stuck:** `looping`, or stale per `health`.
 

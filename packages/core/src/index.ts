@@ -3,6 +3,7 @@ export * from './config.js';
 export * from './errors.js';
 export * from './kanban.js';
 export * from './log.js';
+export * from './run.js';
 export * from './search.js';
 export * from './snapshot.js';
 export * from './storage.js';

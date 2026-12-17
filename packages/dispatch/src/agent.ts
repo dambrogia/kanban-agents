@@ -5,7 +5,7 @@ import type { Config } from '#src/config';
 import { agentEnvironment, asAgent } from '#src/env';
 import type { Prompt } from '#src/prompt';
 
-export type AgentResult = { code: number; timedOut: boolean; failure: 'usage' | 'auth' | 'other' | undefined };
+export type AgentResult = { code: number; timedOut: boolean; /** How long the agent ran. */ agentMs: number; failure: 'usage' | 'auth' | 'other' | undefined };
 
 /**
  * Runs the agent in the worktree, in its own process group, so a timeout stops it and everything it started.
@@ -36,6 +36,8 @@ export function runAgent(config: Config, prompt: Prompt, text: string, cwd: stri
         }
     };
 
+    const startedAt = Date.now();
+
     return new Promise((resolve) => {
         let timedOut = false;
         const timeout = setTimeout(() => {
@@ -51,7 +53,7 @@ export function runAgent(config: Config, prompt: Prompt, text: string, cwd: stri
             clearInterval(beat);
             // whatever it started and left behind goes too
             killGroup('SIGKILL');
-            resolve({ code, timedOut, failure: code === 0 ? undefined : classify(fs.readFileSync(log, 'utf8')) });
+            resolve({ code, timedOut, agentMs: Date.now() - startedAt, failure: code === 0 ? undefined : classify(fs.readFileSync(log, 'utf8')) });
         };
 
         child.on('error', () => done(127));

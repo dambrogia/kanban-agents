@@ -68,6 +68,9 @@ export const LogEntrySchema = z.looseObject({
     at: date,
     type: z.string(),
     author: z.string().optional(),
+    role: z.enum(['human', 'dispatcher', 'agent']).optional(),
+    agent: z.string().optional(),
+    run: z.string().optional(),
 }).openapi('LogEntry');
 
 export const TicketDetailsSchema = TicketSummarySchema.extend({
@@ -98,7 +101,7 @@ export const StatusSchema = z.object({
     end: z.boolean(),
     staleAfterMinutes: z.number().nullable(),
     takenStaleAfterMinutes: z.number().nullable(),
-    queued: z.boolean(),
+    hitl: z.union([z.literal(false), z.enum(['by-design', 'on-error'])]),
     loopingAfterVisits: z.int().nullable(),
     delayMinutes: z.number().nullable(),
     edges: z.record(z.string(), z.string()),
@@ -169,7 +172,7 @@ export const TokenSchema = z.object({
     id: z.string(),
     name: z.string(),
     role: z.enum(['human', 'dispatcher', 'agent']),
-    scope: z.object({ ticket: z.string(), run: z.string(), holdAt: date }).nullable(),
+    scope: z.object({ ticket: z.string(), agent: z.string(), run: z.string(), holdAt: date }).nullable(),
     boards: z.array(z.string()).nullable().openapi({ description: 'The boards a dispatcher may change tickets on. null: every board' }),
     createdBy: z.string().nullable(),
     createdAt: date,
@@ -207,12 +210,56 @@ export const ConfigVersionSchema = z.object({
     appliedAt: date,
 }).openapi('ConfigVersion');
 
+/** Core owns the list, and the server's tests check that this one is the same: this package doesn't depend on core. */
+export const RUN_OUTCOME_VALUES = [
+    'moved', 'committed', 'failed', 'timed-out', 'paused', 'no-prompt', 'conflict', 'blocked', 'retry', 'no-fit', 'lost', 'unreachable', 'aborted',
+] as const;
+
+export const RunModelSchema = z.object({
+    model: z.string(),
+    input: z.number(),
+    output: z.number(),
+    cacheRead: z.number(),
+    cacheWrite: z.number(),
+    costUsd: z.number(),
+}).openapi('RunModel');
+
+export const RunSchema = z.object({
+    id: z.string(),
+    ticket: z.string(),
+    board: z.string(),
+    dispatcher: z.string(),
+    holder: z.string(),
+    startStatus: z.string(),
+    agent: z.string().nullable(),
+    model: z.string().nullable().openapi({ description: 'The model the config asked for' }),
+    attempt: z.int().nullable(),
+    startedAt: date,
+    endedAt: date.nullable(),
+    endStatus: z.string().nullable(),
+    outcome: z.enum(RUN_OUTCOME_VALUES).nullable(),
+    agentMs: z.number().nullable(),
+    apiMs: z.number().nullable(),
+    turns: z.number().nullable(),
+    sessionId: z.string().nullable(),
+    inputTokens: z.number().nullable(),
+    outputTokens: z.number().nullable(),
+    cacheReadTokens: z.number().nullable(),
+    cacheWriteTokens: z.number().nullable(),
+    costUsd: z.number().nullable(),
+}).openapi('Run');
+export type RunInfo = z.infer<typeof RunSchema>;
+
+/** One run with the models it used, which are what actually ran. */
+export const RunDetailsSchema = RunSchema.extend({ models: z.array(RunModelSchema) }).openapi('RunDetails');
+export type RunDetailsInfo = z.infer<typeof RunDetailsSchema>;
+
 export const ArchivedSchema = z.object({ id: z.string(), updatedAt: date, archivedAt: date.nullable() }).openapi('Archived');
 
 export const CallerSchema = z.object({
     name: z.string(),
     role: z.enum(['human', 'dispatcher', 'agent']),
-    scope: z.object({ ticket: z.string(), run: z.string(), holdAt: date }).nullable(),
+    scope: z.object({ ticket: z.string(), agent: z.string(), run: z.string(), holdAt: date }).nullable(),
     boards: z.array(z.string()).nullable().openapi({ description: 'The boards a dispatcher may change tickets on. null: every board' }),
 }).openapi('Caller');
 
@@ -248,6 +295,7 @@ export const ImportedSchema = z.object({
     tokens: z.int(),
     tickets: z.int(),
     attachments: z.int(),
+    runs: z.int(),
     log: z.int(),
 }).openapi('Imported');
 export type ImportedInfo = z.infer<typeof ImportedSchema>;

@@ -231,9 +231,13 @@
                     ],
                     "exclusiveMinimum": 0
                 },
-                "queued": {
-                    "description": "Set to false when people do the work in this status, so peek and pop don't offer its tickets to agents. Treated as true when omitted.",
-                    "type": "boolean"
+                "hitl": {
+                    "description": "Set when people do the work in this status, so peek and pop don't offer its tickets to agents. by-design: it is meant to wait for a person, such as an approval. on-error: it only handles what went wrong, which is what to reduce. False when omitted.",
+                    "enum": [
+                        false,
+                        "by-design",
+                        "on-error"
+                    ]
                 },
                 "loopingAfterVisits": {
                     "description": "How many times a ticket can enter this status before it is reported as looping. The visit that reaches this number counts. Never when omitted.",

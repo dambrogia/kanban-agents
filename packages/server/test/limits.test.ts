@@ -111,15 +111,15 @@ describe('old agent tokens', () => {
         await call(human, 'POST', '/tickets', { board: 'DEV', title: 'a', priority: 1, status: 'ready' });
         await call(dispatcher, 'POST', '/dispatch/pop', { boards: ['DEV'] });
         await call(dispatcher, 'POST', '/dispatch/tickets/DEV-1/hold', { by: 'run-1' });
-        const old = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r1', name: 'builder', minutes: 30 })).body;
+        const old = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', name: 'builder', minutes: 30 })).body;
         await call(dispatcher, 'DELETE', `/dispatch/agent-tokens/${old.id}`);
 
         const ids = async () => (await call(human, 'GET', '/admin/tokens')).body.map((token: any) => token.id);
-        await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r2', name: 'builder', minutes: 30 });
+        await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', name: 'builder', minutes: 30 });
         expect(await ids()).toContain(old.id);
 
         vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 8 * 24 * 3_600_000 });
-        await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r3', name: 'builder', minutes: 30 });
+        await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', name: 'builder', minutes: 30 });
         expect(await ids()).not.toContain(old.id);
     });
 });

@@ -9,14 +9,14 @@ import postgres from 'postgres';
 import {
     ConflictError, InvalidError, NotFoundError,
     type Activity, type ActivityOptions, type AttachmentInfo, type ConfigStore, type ConfigVersion, type ExportStore, type LeaseStore, type LogEntry,
-    type LogRecord, type Notification, type OutboxEntry, type OutboxStore, type SearchHit, type SearchOptions, type SearchQuery,
+    type LogRecord, type Run, type RunEnd, type RunFilter, type RunModelUsage, type RunRecord, type RunStart, type RunStore, type Notification, type OutboxEntry, type OutboxStore, type SearchHit, type SearchOptions, type SearchQuery,
     type SearchResult, type Storage, type StoredLog, type StoredToken, type Ticket, type TicketFilter, type TicketMeta, type TokenRecord, type TokenStore, type Tx,
 } from '@kanban-agents/core';
-import { assertNoNul, chunks, isText, likePrefix, searchWords, tagText } from '../common.js';
+import { assertNoNul, chunks, isText, likePrefix, logColumns, RUN_LIMIT, RUN_LIMIT_MAX, runEndColumns, runModelRows, searchWords, tagText } from '../common.js';
 import { snippet } from '../snippet.js';
 import * as schema from './schema.js';
 
-const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, tokens, configVersions, outbox, leases } = schema;
+const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, tokens, configVersions, outbox, leases, runs, runModels } = schema;
 const { content: _content, search: _search, ...metaColumns } = getTableColumns(tickets);
 
 const MIGRATIONS = fileURLToPath(new URL('../../migrations/postgres', import.meta.url));
@@ -134,6 +134,7 @@ class PostgresTx implements Tx {
     readonly configs: ConfigStore;
     readonly outbox: OutboxStore;
     readonly leases: LeaseStore;
+    readonly runs: RunStore;
     readonly exports: ExportStore;
 
     constructor(private readonly db: Db) {
@@ -142,6 +143,7 @@ class PostgresTx implements Tx {
         this.configs = new PostgresConfigs(db);
         this.outbox = new PostgresOutbox(db);
         this.leases = new PostgresLeases(db);
+        this.runs = new PostgresRuns(db);
     }
 
     async ticket(id: string): Promise<Ticket | undefined> {
@@ -289,6 +291,7 @@ class PostgresTx implements Tx {
                 type: entry.type,
                 entry,
                 activity: activity ?? null,
+                ...logColumns(entry),
             })));
         }
     }
@@ -551,12 +554,94 @@ class PostgresExports implements ExportStore {
             .map(({ seq, ticket, board, entry, activity }) => ({ seq, ticket, board, entry, activity: activity ?? null }));
     }
 
+    async runs(after: { startedAt: string; id: string } | undefined, limit: number): Promise<Run[]> {
+        const rows = await this.db.select().from(runs)
+            .where(after === undefined ? undefined : afterRun(after))
+            .orderBy(asc(runs.startedAt), asc(runs.id))
+            .limit(limit);
+
+        return withModels(this.db, rows);
+    }
+
+    async putRuns(list: Run[]): Promise<void> {
+        assertNoNul(list, 'run');
+
+        for (const { models, ...row } of list) {
+            await this.db.insert(runs).values(row);
+            const rows = runModelRows(row.id, models);
+
+            if (rows.length > 0) {
+                await this.db.insert(runModels).values(rows);
+            }
+        }
+    }
+
     async putLog(log: StoredLog[]): Promise<void> {
         assertNoNul(log, 'log');
 
         for (const part of chunks(log)) {
-            await this.db.insert(ticketLog).values(part.map(({ ticket, board, entry, activity }) => ({ ticket, board, at: entry.at, type: entry.type, entry, activity })));
+            await this.db.insert(ticketLog).values(part.map(({ ticket, board, entry, activity }) => ({ ticket, board, at: entry.at, type: entry.type, entry, activity, ...logColumns(entry) })));
         }
+    }
+}
+
+function afterRun(after: { startedAt: string; id: string }): SQL {
+    return sql`(${runs.startedAt} > ${after.startedAt} OR (${runs.startedAt} = ${after.startedAt} AND ${runs.id} > ${after.id}))`;
+}
+
+async function withModels(db: Db, rows: RunRecord[]): Promise<Run[]> {
+    const models = new Map<string, RunModelUsage[]>();
+
+    for (const part of chunks(rows.map((row) => row.id))) {
+        for (const row of await db.select().from(runModels).where(inArray(runModels.runId, part)).orderBy(asc(runModels.runId), asc(runModels.model))) {
+            models.set(row.runId, [...models.get(row.runId) ?? [], {
+                model: row.model, input: row.inputTokens, output: row.outputTokens, cacheRead: row.cacheReadTokens, cacheWrite: row.cacheWriteTokens, costUsd: row.costUsd,
+            }]);
+        }
+    }
+
+    return rows.map((row) => ({ ...row, models: models.get(row.id) ?? [] }));
+}
+
+class PostgresRuns implements RunStore {
+    constructor(private readonly db: Db) {}
+
+    async start(run: RunStart): Promise<void> {
+        assertNoNul(run, 'run');
+        await this.db.insert(runs).values(run);
+    }
+
+    async end(id: string, end: RunEnd): Promise<boolean> {
+        assertNoNul(end, 'run');
+        const done = await this.db.update(runs).set(runEndColumns(end)).where(and(eq(runs.id, id), isNull(runs.endedAt))).returning({ id: runs.id });
+        const rows = runModelRows(id, end.usage?.models);
+
+        if (done.length > 0 && rows.length > 0) {
+            await this.db.insert(runModels).values(rows);
+        }
+
+        return done.length > 0;
+    }
+
+    async get(id: string): Promise<Run | undefined> {
+        const [row] = await this.db.select().from(runs).where(eq(runs.id, id));
+        return row === undefined ? undefined : (await withModels(this.db, [row]))[0];
+    }
+
+    async list({ board, ticket, status, outcome, since, until, open, after, limit }: RunFilter): Promise<RunRecord[]> {
+        // and() leaves out what is undefined
+        const where = [
+            board === undefined ? undefined : eq(runs.board, board),
+            ticket === undefined ? undefined : eq(runs.ticket, ticket),
+            status === undefined ? undefined : eq(runs.startStatus, status),
+            outcome === undefined ? undefined : eq(runs.outcome, outcome),
+            since === undefined ? undefined : gte(runs.startedAt, since),
+            until === undefined ? undefined : sql`${runs.startedAt} < ${until}`,
+            open ? isNull(runs.endedAt) : undefined,
+            after === undefined ? undefined : afterRun(after),
+        ];
+
+        return this.db.select().from(runs).where(and(...where)).orderBy(asc(runs.startedAt), asc(runs.id)).limit(Math.min(limit ?? RUN_LIMIT, RUN_LIMIT_MAX));
     }
 }
 

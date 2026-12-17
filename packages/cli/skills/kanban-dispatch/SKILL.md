@@ -57,7 +57,7 @@ Don't unblock or drop tickets just to get below the limit.
 
 ### Limit what you get
 
-The queue has tickets from every unfinished status, except those where people do the work (`"queued": false` in `kanban board statuses DEV`). Never hand those out yourself. Tickets with a `waitUntil` show up by themselves when their time has come. Use `--status=ready,in-review` on `peek` and `pop` for only some of them.
+The queue has tickets from every unfinished status, except those where people do the work (`hitl` set in `kanban board statuses DEV`). Never hand those out yourself. Tickets with a `waitUntil` show up by themselves when their time has come. Use `--status=ready,in-review` on `peek` and `pop` for only some of them.
 
 ## Check for problems
 

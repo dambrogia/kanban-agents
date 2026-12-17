@@ -80,6 +80,11 @@ for id in WEB-1 WEB-2; do
 done
 expect "the site is web-app's, not the gate's" web-app "$(on remote root stat -c %U /srv/web-app/WEB-2.html)"
 
+step "What the server recorded of each ticket's runs"
+for id in WEB-1 WEB-2; do
+    runs_recorded "$id"
+done
+
 backups WEB-1
 
 step "Done: team works end to end"

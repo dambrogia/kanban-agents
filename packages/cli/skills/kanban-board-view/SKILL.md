@@ -18,7 +18,7 @@ Run these together:
 ```sh
 kanban board list                          # the board's label, wip and wipLimit
 kanban board view <board> --rows 100       # every ticket, by column
-kanban board statuses <board>              # statuses with queued: false wait on the owner
+kanban board statuses <board>              # statuses with hitl set wait on the owner
 kanban board blocked <board>
 kanban board health <board>                # exits 6 when there is a problem: that is not an error here
 kanban board activity <board> -n 15
@@ -28,7 +28,7 @@ Sort each ticket into one state, first match wins:
 
 | State | When |
 |---|---|
-| **Waiting on you** | Its status has `queued: false`, or it is blocked by a reason without a ticket. A reason like `Owner: approve CM3 on stage` is a gate approval |
+| **Waiting on you** | Its status has `hitl` set, or it is blocked by a reason without a ticket. A reason like `Owner: approve CM3 on stage` is a gate approval |
 | **Running** | `takenAt` or `hold` is set |
 | **Waiting on a ticket** | Blocked by another ticket that isn't finished |
 | **Stuck** | `looping` is true, or `health` names it as stale |

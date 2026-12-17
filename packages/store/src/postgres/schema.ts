@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, customType, index, integer, json, pgTable, primaryKey } from 'drizzle-orm/pg-core';
-import type { Activity, Level, LogEntry, PendingMove, Role, TokenScope } from '@kanban-agents/core';
+import { bigint, boolean, customType, doublePrecision, index, integer, json, pgTable, primaryKey } from 'drizzle-orm/pg-core';
+import type { Activity, Hitl, Level, LogEntry, PendingMove, Role, RunOutcome, TokenScope } from '@kanban-agents/core';
 
 /**
  * Text compared byte by byte, as sqlite does, whatever the database's locale: IDs, names and ISO times sort the
@@ -24,7 +24,7 @@ export const tickets = pgTable('tickets', {
     assignees: json('assignees').$type<string[]>().notNull(),
     takenAt: text('taken_at'),
     waitUntil: text('wait_until'),
-    hold: json('hold').$type<{ by: string; at: string; token?: string | undefined }>(),
+    hold: json('hold').$type<{ by: string; at: string; token?: string | undefined; run?: string | undefined }>(),
     pendingMove: json('pending_move').$type<PendingMove>(),
     visits: json('visits').$type<Record<string, number>>().notNull(),
     version: integer('version').notNull(),
@@ -66,7 +66,16 @@ export const ticketLog = pgTable('ticket_log', {
     type: text('type').notNull(),
     entry: json('entry').$type<LogEntry>().notNull(),
     activity: json('activity').$type<Activity>(),
-}, (table) => [index('ticket_log_ticket').on(table.ticket, table.seq), index('ticket_log_board').on(table.board, table.at)]);
+    // copied from the entry, for reads. Null for entries from before they were recorded, or that have none
+    hitl: text('hitl').$type<Hitl>(),
+    run: text('run'),
+    role: text('role').$type<Role>(),
+}, (table) => [
+    index('ticket_log_ticket').on(table.ticket, table.seq),
+    index('ticket_log_board').on(table.board, table.at),
+    index('ticket_log_hitl').on(table.board, table.hitl, table.at),
+    index('ticket_log_run').on(table.run),
+]);
 
 export const attachments = pgTable('attachments', {
     ticket: text('ticket').notNull().references(() => tickets.id),
@@ -132,3 +141,45 @@ export const leases = pgTable('leases', {
     holder: text('holder').notNull(),
     until: text('until').notNull(),
 });
+
+/** One row per dispatched run: written by its hold, completed once by its commit or abort, and never changed after. */
+export const runs = pgTable('runs', {
+    id: text('id').primaryKey(),
+    ticket: text('ticket').notNull(),
+    board: text('board').notNull(),
+    dispatcher: text('dispatcher').notNull(),
+    holder: text('holder').notNull(),
+    startStatus: text('start_status').notNull(),
+    agent: text('agent'),
+    model: text('model'),
+    attempt: integer('attempt'),
+    startedAt: text('started_at').notNull(),
+    endedAt: text('ended_at'),
+    endStatus: text('end_status'),
+    outcome: text('outcome').$type<RunOutcome>(),
+    agentMs: bigint('agent_ms', { mode: 'number' }),
+    apiMs: bigint('api_ms', { mode: 'number' }),
+    turns: integer('turns'),
+    sessionId: text('session_id'),
+    inputTokens: bigint('input_tokens', { mode: 'number' }),
+    outputTokens: bigint('output_tokens', { mode: 'number' }),
+    cacheReadTokens: bigint('cache_read_tokens', { mode: 'number' }),
+    cacheWriteTokens: bigint('cache_write_tokens', { mode: 'number' }),
+    costUsd: doublePrecision('cost_usd'),
+}, (table) => [
+    index('runs_board').on(table.board, table.startedAt),
+    index('runs_ticket').on(table.ticket, table.startedAt),
+    index('runs_status').on(table.board, table.startStatus, table.startedAt),
+    index('runs_open').on(table.startedAt).where(sql`${table.endedAt} IS NULL`),
+]);
+
+/** What each model did in a run, from the result's modelUsage. */
+export const runModels = pgTable('run_models', {
+    runId: text('run_id').notNull().references(() => runs.id),
+    model: text('model').notNull(),
+    inputTokens: bigint('input_tokens', { mode: 'number' }).notNull(),
+    outputTokens: bigint('output_tokens', { mode: 'number' }).notNull(),
+    cacheReadTokens: bigint('cache_read_tokens', { mode: 'number' }).notNull(),
+    cacheWriteTokens: bigint('cache_write_tokens', { mode: 'number' }).notNull(),
+    costUsd: doublePrecision('cost_usd').notNull(),
+}, (table) => [primaryKey({ columns: [table.runId, table.model] }), index('run_models_model').on(table.model, table.runId)]);

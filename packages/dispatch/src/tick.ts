@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import type { Config } from '#src/config';
 import { deleteBranch, pull, removeWorktree } from '#src/git';
 import { notify } from '#src/hooks';
-import { KanbanError } from '#src/errors';
+import { ConfigError, KanbanError } from '#src/errors';
 import { holder, Kanban } from '#src/kanban';
+import { statusSettings } from '#src/prompt';
 import { allRecords, backOff, backoffUntil, isAlive, paths, readRecord, withLock, writeRecord } from '#src/state';
 
 export type TickResult = { started: string[]; recovered: string[]; skipped?: 'paused' | 'backoff' | 'unreachable' };
@@ -61,13 +62,14 @@ export async function tick(config: Config, { wait = false } = {}): Promise<TickR
 
                 for (let ticket = await kanban.pop(group.boards, group.maxTaken); ticket !== null; ticket = await kanban.pop(group.boards, group.maxTaken)) {
                     const record = readRecord(config, ticket.id);
-                    const runId = randomUUID().slice(0, 8);
-                    const run = { id: runId, status: ticket.status, worktree: paths(config).worktree(ticket.id, runId), startedAt: new Date().toISOString() };
+                    const uuid = randomUUID();
+                    const runId = uuid.slice(0, 8);
+                    const run = { id: runId, uuid, status: ticket.status, worktree: paths(config).worktree(ticket.id, runId), startedAt: new Date().toISOString() };
 
                     // recorded first, with this process, so a hold whose answer never arrives is still recovered
                     writeRecord(config, { ...record, run: { ...run, pid: process.pid, held: false } });
                     // until the run commits or aborts, the agent's moves are only recorded
-                    await kanban.hold(ticket.id, holder(name, runId));
+                    await kanban.hold(ticket.id, holder(name, runId), await runDetails(config, kanban, ticket, uuid, record.attempts[ticket.status] ?? 0));
                     const child = start(config, ticket.id, runId);
                     writeRecord(config, { ...record, run: { ...run, pid: child.pid!, held: true } });
                     children.push(child);
@@ -95,6 +97,26 @@ export async function tick(config: Config, { wait = false } = {}): Promise<TickR
     }
 
     return result;
+}
+
+/**
+ * What the server records about a run when it starts: the agent and the model its status is set to run with, and
+ * which attempt this is. A statuses.json that can't be read leaves them out, as the run then fails on it anyway.
+ */
+async function runDetails(config: Config, kanban: Kanban, ticket: { id: string; status: string }, id: string, failed: number) {
+    let settings: ReturnType<typeof statusSettings> = {};
+
+    try {
+        settings = statusSettings(config, await kanban.boardOf(ticket.id), ticket.status);
+    } catch (error) {
+        if (! (error instanceof ConfigError)) {
+            throw error;
+        }
+    }
+
+    const model = settings.model ?? config.model;
+
+    return { id, ...(settings.agent === undefined ? {} : { agent: settings.agent }), ...(model === undefined ? {} : { model }), attempt: failed + 1 };
 }
 
 function start(config: Config, ticket: string, runId: string): ChildProcess {
@@ -143,7 +165,7 @@ async function recover(config: Config, kanban: Kanban, name: string): Promise<st
 
         if (ticket.hold?.by.endsWith(`:${run.id}`)) {
             try {
-                await kanban.abort(record.ticket, stopped);
+                await kanban.abort(record.ticket, stopped, run.unreachable ? 'unreachable' : 'lost');
                 done = 'so its hold was aborted';
             } catch (error) {
                 if (! forbidden(error)) {

@@ -1,8 +1,12 @@
+import type { Hitl } from './config.js';
 import { InvalidError } from './errors.js';
+import type { Role } from './storage.js';
 
-export type LogEvent = { author?: string | undefined } & (
-    | { type: 'create'; status: string }
-    | { type: 'move'; from: string; to: string; comment?: string | undefined }
+/** run is the run's UUID: on an agent's entries, and on the dispatcher's hold, commit, abort and the move a commit applies. */
+export type LogEvent = { author?: string | undefined; run?: string | undefined } & (
+    /** hitl is what the status it was filed or moved into says, as of then, when people handle it. */
+    | { type: 'create'; status: string; hitl?: Hitl | undefined }
+    | { type: 'move'; from: string; to: string; comment?: string | undefined; hitl?: Hitl | undefined }
     | { type: 'comment'; comment: string }
     | { type: 'take' | 'release' }
     | { type: 'block' | 'unblock'; ticket?: string | undefined; reason?: string | undefined }
@@ -19,7 +23,11 @@ export type LogEvent = { author?: string | undefined } & (
     | { type: 'detach'; name: string }
 );
 
-export type LogEntry = { at: string } & LogEvent;
+/**
+ * role is the author's token role. For an agent's token, agent and run (the run's UUID) say which agent worked in
+ * which run, because its name only embeds them. They are set when the entry is written.
+ */
+export type LogEntry = { at: string; role?: Role | undefined; agent?: string | undefined; run?: string | undefined } & LogEvent;
 
 /** One line in the board's activity: takes, moves and releases. Comments stay in the ticket's own log. */
 export type Activity = {

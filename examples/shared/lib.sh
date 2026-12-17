@@ -140,6 +140,19 @@ approve() {
     APPROVED_CODE=$code
 }
 
+# runs_recorded <ticket>: what the server recorded of its runs: the build, the deploy that asked the gate, and the
+# approved deploy, each with the mock claude's usage
+runs_recorded() {
+    local id=$1 runs first
+    runs=$(as_person "$(first_dev)" "kanban runs list --ticket $id")
+    expect "$id's runs, in order" "build:moved deploy:blocked deploy:moved" "$(jq -r '[.[] | "\(.startStatus):\(.outcome)"] | join(" ")' <<< "$runs")"
+    expect "every run of $id ended" 0 "$(jq '[.[] | select(.endedAt == null)] | length' <<< "$runs")"
+    expect "each run has the agent's tokens and cost" "1300 500 9000 2000 0.25" "$(jq -r '[.[] | "\(.inputTokens) \(.outputTokens) \(.cacheReadTokens) \(.cacheWriteTokens) \(.costUsd)"] | unique | join(",")' <<< "$runs")"
+    first=$(jq -r '.[0].id' <<< "$runs")
+    expect "the build used two models" "claude-haiku-5-5 claude-sonnet-5-5" "$(as_person "$(first_dev)" "kanban runs view $first" | jq -r '[.models[].model] | sort | join(" ")')"
+    expect "the builder's comment names its agent and run" "builder $first" "$(ticket "$id" '[.log[] | select(.type == "comment" and .role == "agent")][0] | "\(.agent) \(.run)"')"
+}
+
 # backups <ticket>: the server to a folder and to the bucket, each restored into a fresh server and compared
 backups() {
     local id=$1
@@ -163,4 +176,7 @@ restore() {
     original=$(as_person "$(first_dev)" "kanban ticket view $id" | jq -c '{status, title, log: [.log[] | .type]}')
     restored=$(sh_on "$KANBAN_HOST" kanban "KANBAN_URL=http://127.0.0.1:$port KANBAN_TOKEN=$token kanban ticket view $id" | jq -c '{status, title, log: [.log[] | .type]}')
     expect "$id restored by $how" "$original" "$restored"
+    original=$(as_person "$(first_dev)" "kanban runs list --ticket $id" | jq -c '[.[] | {id, outcome, costUsd}]')
+    restored=$(sh_on "$KANBAN_HOST" kanban "KANBAN_URL=http://127.0.0.1:$port KANBAN_TOKEN=$token kanban runs list --ticket $id" | jq -c '[.[] | {id, outcome, costUsd}]')
+    expect "$id's runs restored by $how" "$original" "$restored"
 }

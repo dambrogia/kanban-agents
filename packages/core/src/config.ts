@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { ConfigError } from './errors.js';
 
+/** Why people handle a status: it is planned that way, or it exists for what went wrong. */
+export const HITL_KINDS = ['by-design', 'on-error'] as const;
+export type Hitl = (typeof HITL_KINDS)[number];
+
 const text = z.string().trim().min(1);
 // IDs are used in URLs and file names. Lowercase only, because macOS folders ignore case.
 const slug = z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes');
@@ -12,8 +16,12 @@ const status = named.extend({
     staleAfterMinutes: z.number().positive().nullable(),
     /** The same for a taken ticket here, whose agent probably died. */
     takenStaleAfterMinutes: z.number().positive().nullable(),
-    /** Set to false for statuses where people do the work, so agents don't get these tickets. */
-    queued: z.exactOptional(z.boolean()),
+    /**
+     * Set for statuses where people do the work, so agents don't get these tickets. by-design is a status that is
+     * meant to wait for a person, such as an approval. on-error is one that only handles what went wrong, which
+     * is what to reduce. False when left out.
+     */
+    hitl: z.exactOptional(z.union([z.literal(false), z.enum(HITL_KINDS)])),
     /** Tickets that enter this status this many times are going in circles. */
     loopingAfterVisits: z.exactOptional(z.int().positive()),
     /** Keeps tickets out of the queue for this long after they enter this status. */

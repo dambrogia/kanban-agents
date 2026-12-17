@@ -1,4 +1,6 @@
-import { ApiError, clientSettings, KanbanClient, type BoardInfo, type StatusInfo, type TicketDetails, type TicketSummary } from '@kanban-agents/client';
+import {
+    ApiError, clientSettings, KanbanClient, type BoardInfo, type RunOutcomeName, type RunStartInput, type RunUsageInput, type StatusInfo, type TicketDetails, type TicketSummary,
+} from '@kanban-agents/client';
 import type { Config } from '#src/config';
 import { KanbanError } from '#src/errors';
 
@@ -102,18 +104,19 @@ export class Kanban {
         await this.call(() => this.client.dispatch.release(id));
     }
 
-    async hold(id: string, by: string): Promise<void> {
-        await this.call(() => this.client.dispatch.hold(id, by));
+    /** run is what the server records about the run, such as its agent. The server makes its row, here or without it. */
+    async hold(id: string, by: string, run?: RunStartInput): Promise<void> {
+        await this.call(() => this.client.dispatch.hold(id, by, run));
     }
 
     /** Applies the agent's move. Throws a KanbanError with code 2 if it no longer fits. Revokes the run's agent tokens. */
-    async commit(id: string): Promise<void> {
-        await this.call(() => this.client.dispatch.commit(id));
+    async commit(id: string, usage?: RunUsageInput): Promise<void> {
+        await this.call(() => this.client.dispatch.commit(id, usage));
     }
 
     /** Discards the agent's move and releases the ticket. Revokes the run's agent tokens. */
-    async abort(id: string, reason: string): Promise<void> {
-        await this.call(() => this.client.dispatch.abort(id, reason));
+    async abort(id: string, reason: string, outcome: RunOutcomeName, usage?: RunUsageInput): Promise<void> {
+        await this.call(() => this.client.dispatch.abort(id, reason, { outcome, usage }));
     }
 
     async heartbeat(id: string): Promise<void> {
@@ -129,8 +132,8 @@ export class Kanban {
     }
 
     /** A token for the agent of this run, which the server revokes when the run commits or aborts. Returns its secret. */
-    async agentToken(id: string, run: string, agent: string, minutes: number): Promise<string> {
-        return (await this.call(() => this.client.dispatch.agentToken({ ticket: id, run, name: agent, minutes }))).token;
+    async agentToken(id: string, agent: string, minutes: number): Promise<string> {
+        return (await this.call(() => this.client.dispatch.agentToken({ ticket: id, name: agent, minutes }))).token;
     }
 
     /** Tells people about something, through the server's notification sinks. */

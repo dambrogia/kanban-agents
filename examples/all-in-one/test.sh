@@ -60,6 +60,9 @@ tick dev
 expect "WEB-1 is done" done "$(ticket WEB-1 .status)"
 expect "the site on remote has WEB-1" 1 "$(on remote root grep -c 'WEB-1: Say hello' /srv/web-app/WEB-1.html)"
 
+step "What the server recorded of WEB-1's runs"
+runs_recorded WEB-1
+
 backups WEB-1
 
 step "Done: all-in-one works end to end"

@@ -5,7 +5,7 @@ import { tempKanban } from './support/kanban.js';
 /** in-review is where people decide. */
 async function setup() {
     const made = await tempKanban((value) => {
-        value.boards.development.columns.review.statuses['in-review'].queued = false;
+        value.boards.development.columns.review.statuses['in-review'].hitl = 'by-design';
     });
     const outbox = () => made.storage.transaction((tx) => tx.outbox.list(50));
 
@@ -21,7 +21,7 @@ async function heldWithAgent(kanban: Kanban): Promise<Kanban> {
     await kanban.as(dispatcher).pop(['development']);
     const { ticket } = await kanban.as(dispatcher).hold('DEV-1', 'dispatch-dev:r1');
 
-    return kanban.as({ tokenId: 'a1', name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: ticket.hold!.at } });
+    return kanban.as({ tokenId: 'a1', name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', agent: 'builder', run: 'r1', holdAt: ticket.hold!.at } });
 }
 
 describe('notifications from changes', () => {
@@ -41,7 +41,7 @@ describe('notifications from changes', () => {
         await kanban.as(owner).move('DEV-1', 'in-progress');
         await kanban.as(dispatcher).pop(['development']);
         const { ticket } = await kanban.as(dispatcher).hold('DEV-1', 'dispatch-dev:r2');
-        const second = kanban.as({ tokenId: 'a2', name: 'reviewer (DEV-1 r2)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r2', holdAt: ticket.hold!.at } });
+        const second = kanban.as({ tokenId: 'a2', name: 'reviewer (DEV-1 r2)', role: 'agent', scope: { ticket: 'DEV-1', agent: 'reviewer', run: 'r2', holdAt: ticket.hold!.at } });
         await second.move('DEV-1', 'in-review');
         const arrived = await kanban.as(dispatcher).commit('DEV-1');
 
@@ -110,7 +110,7 @@ describe('notifications from the owner', () => {
         await kanban.as(owner).move('DEV-1', 'in-progress');
         await kanban.as(dispatcher).pop(['development']);
         const { ticket } = await kanban.as(dispatcher).hold('DEV-1', 'dispatch-dev:r3');
-        const agent = kanban.as({ tokenId: 'a3', name: 'reviewer (DEV-1 r3)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r3', holdAt: ticket.hold!.at } });
+        const agent = kanban.as({ tokenId: 'a3', name: 'reviewer (DEV-1 r3)', role: 'agent', scope: { ticket: 'DEV-1', agent: 'reviewer', run: 'r3', holdAt: ticket.hold!.at } });
         const moved = await agent.move('DEV-1', 'in-review');
         expect(moved.ticket.pendingMove?.owner).toBeUndefined();
         await kanban.as(dispatcher).commit('DEV-1');
@@ -124,7 +124,7 @@ describe('tickets created where people decide', () => {
     async function triage() {
         const made = await tempKanban((value) => {
             value.boards.development.columns.todo.statuses.triage = {
-                label: 'Triage', staleAfterMinutes: null, takenStaleAfterMinutes: null, queued: false, edges: { ready: 'Accepted' },
+                label: 'Triage', staleAfterMinutes: null, takenStaleAfterMinutes: null, hitl: 'by-design', edges: { ready: 'Accepted' },
             };
         });
 

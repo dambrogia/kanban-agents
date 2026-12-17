@@ -1,6 +1,6 @@
 import { z } from '@hono/zod-openapi';
 import { NewTokenSchema, TicketSummarySchema } from '@kanban-agents/api';
-import { checkBoard, ConflictError, ForbiddenError, LEVELS, NotFoundError, type Kanban, type TicketView } from '@kanban-agents/core';
+import { checkBoard, ConflictError, ForbiddenError, LEVELS, NotFoundError, RUN_OUTCOMES, type Kanban, type TicketView } from '@kanban-agents/core';
 import { RateLimitedError } from '../errors.js';
 import { messageKey } from '../workers.js';
 import { createToken } from '../auth.js';
@@ -10,8 +10,25 @@ import { summary } from '../present.js';
 const ticket = z.object({ id: z.string().openapi({ example: 'DEV-12' }) });
 const body = <T extends z.ZodType>(schema: T) => ({ body: { content: { 'application/json': { schema } }, required: true } });
 const roles: ('human' | 'dispatcher')[] = ['human', 'dispatcher'];
-/** Run IDs and agent names become part of the agent's token name, so keep them plain. */
+/** Agent names become part of the agent's token name, so keep them plain. */
 const plain = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'must be lowercase letters, digits and dashes').max(64);
+/** Every field is optional, because a run may end without a result. */
+const usage = z.object({
+    agentMs: z.number().nonnegative().optional(),
+    apiMs: z.number().nonnegative().optional(),
+    turns: z.number().nonnegative().optional(),
+    sessionId: z.string().max(200).optional(),
+    tokens: z.object({ input: z.number().nonnegative(), output: z.number().nonnegative(), cacheRead: z.number().nonnegative(), cacheWrite: z.number().nonnegative() }).optional(),
+    costUsd: z.number().nonnegative().optional(),
+    models: z.array(z.object({
+        model: z.string().min(1).max(200),
+        input: z.number().nonnegative(),
+        output: z.number().nonnegative(),
+        cacheRead: z.number().nonnegative(),
+        cacheWrite: z.number().nonnegative(),
+        costUsd: z.number().nonnegative(),
+    })).optional(),
+}).optional();
 /** An agent token outlives its run only until its timeout. */
 const MAX_AGENT_MINUTES = 24 * 60;
 /** Notifications one dispatcher may send in an hour. */
@@ -54,13 +71,22 @@ export function registerDispatch(app: App, context: Context): void {
     const none = z.object({});
 
     action('hold', 'Keep a taken ticket out of the queue until commit or abort. Moves made meanwhile are only recorded. Only this token ends the hold',
-        z.object({ by: z.string().min(1).max(200) }), (kanban, id, { by }) => kanban.hold(id, by));
+        z.object({
+            by: z.string().min(1).max(200),
+            run: z.object({
+                id: z.uuid(),
+                agent: z.string().min(1).max(64).optional(),
+                model: z.string().min(1).max(200).optional(),
+                attempt: z.int().positive().optional(),
+            }).optional(),
+        }), (kanban, id, { by, run }) => kanban.hold(id, by, run));
     action('heartbeat', 'Show that work on the ticket is still going, and restart its stale clock',
         none, (kanban, id) => kanban.heartbeat(id));
     action('commit', "End the hold, and apply the move made while it was held. Revokes the run's agent tokens",
-        none, (kanban, id) => kanban.commit(id));
+        z.object({ usage }), (kanban, id, { usage }) => kanban.commit(id, usage));
     action('abort', "End the hold, discard the move made while it was held, and put the ticket back in the queue. Revokes the run's agent tokens",
-        z.object({ reason: z.string() }), (kanban, id, { reason }) => kanban.abort(id, reason));
+        z.object({ reason: z.string(), outcome: z.enum(RUN_OUTCOMES).optional(), usage }),
+        (kanban, id, { reason, outcome, usage }) => kanban.abort(id, reason, { outcome, usage }));
     action('release', 'Put a taken ticket back in the queue',
         none, (kanban, id) => kanban.release(id));
     action('delay', 'Keep the ticket out of the queue for this long from now. 0 ends the wait',
@@ -113,11 +139,11 @@ export function registerDispatch(app: App, context: Context): void {
     app.openapi(route({
         method: 'post', path: '/dispatch/agent-tokens', roles, status: 201,
         summary: 'A token for the agent of the run that holds a ticket. It may change only that ticket while the run holds it, and the tickets it creates. Revoked by commit and abort',
-        request: body(z.object({ ticket: z.string(), run: plain, name: plain, minutes: z.int().positive().max(MAX_AGENT_MINUTES) })),
+        request: body(z.object({ ticket: z.string(), name: plain, minutes: z.int().positive().max(MAX_AGENT_MINUTES) })),
         response: NewTokenSchema,
     }), async (c) => {
         const caller = c.get('caller');
-        const { ticket: id, run, name, minutes } = c.req.valid('json');
+        const { ticket: id, name, minutes } = c.req.valid('json');
         const { ticket: held } = await (await context.current()).ticket(id);
         checkBoard(caller, held.board, `get agent tokens for ${id}`);
 
@@ -129,10 +155,13 @@ export function registerDispatch(app: App, context: Context): void {
             throw new ForbiddenError(`${id} is held by another dispatcher's run (${held.hold.by})`);
         }
 
-        // bound to this hold: once it ends, the token can't change the ticket even before it is revoked. Limited to
-        // the dispatcher's boards, so its agents can't reach further than it can
+        // the scope's run is the hold's, so an agent's log entries can't name another run. The name shows the run's first 8
+        // characters. Bound to this hold: once it ends, the token can't change the ticket even before it is revoked.
+        // Limited to the dispatcher's boards, so its agents can't reach further than it can
+        // a hold from before runs were recorded has no run
+        const run = held.hold.run ?? '';
         const created = await createToken(context.storage, {
-            name: `${name} (${id} ${run})`, role: 'agent', scope: { ticket: id, run, holdAt: held.hold.at },
+            name: `${name} (${id} ${run.slice(0, 8)})`, role: 'agent', scope: { ticket: id, agent: name, run, holdAt: held.hold.at },
             boards: caller.role === 'dispatcher' ? caller.boards : null, createdBy: caller.name, minutes,
         });
         await context.storage.transaction((tx) => tx.tokens.prune(new Date(Date.now() - KEEP_OLD_TOKENS_DAYS * 24 * 3_600_000).toISOString()));

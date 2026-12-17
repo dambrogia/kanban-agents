@@ -33,7 +33,7 @@ Then apply a board config with the owner's token: `kanban config apply kanban.co
 - **A dispatcher's boards:** a dispatcher token created with `boards` changes tickets only on those boards: it pops, holds, runs, delays, blocks, comments on and creates tickets there, and gets agent tokens and sends notifications only for their tickets. It still reads every board. A pop that names another board is refused whole (403, exit 7). Its agents get the same boards: an agent it starts can't create, comment on or change a ticket on another board either. Boards are given by ID or prefix and kept as IDs, so a board config has to be applied first. Without `boards`, a dispatcher and its agents work on every board.
 - **Secrets:** only the sha256 of a secret is stored. The secret is shown once, when the token is created.
 - **Authors:** the log shows the token's name for everything done with it, such as `human`, `dispatch-dev`, or `builder (DEV-12 3f9a)` for an agent.
-- **The owner's statuses:** only `human` moves a ticket out of a status with `queued: false`, and lifts blockers that are reasons.
+- **The owner's statuses:** only `human` moves a ticket out of a status with `hitl` set, and lifts blockers that are reasons.
 - **Agent tokens:** they expire after the minutes they were created with, and `/dispatch/.../commit` and `/abort` revoke them.
 
 Each route lists the roles that may call it as its tags in `GET /openapi.json`.
@@ -64,9 +64,9 @@ Each sink gets the levels it lists. A sink's `name` (default: its type and posit
 
 | Event | Level | When |
 |---|---|---|
-| Waiting on you | `action` | A move by anyone but the owner, such as an agent's committed by its dispatcher, arrives in a status with `queued: false` |
+| Waiting on you | `action` | A move by anyone but the owner, such as an agent's committed by its dispatcher, arrives in a status with `hitl` set |
 | Asks you | `action` | An agent blocks its ticket on a reason, not on another ticket |
-| Waiting on you | `action` | A ticket filed by anyone but the owner straight into a status with `queued: false` |
+| Waiting on you | `action` | A ticket filed by anyone but the owner straight into a status with `hitl` set |
 | Stale | `warn` | A ticket has had no activity for longer than its status allows. Once, until it changes again |
 | Dispatcher silent | `critical` | A dispatcher that called before hasn't for `watch.dispatcherSilentMinutes` (15, at least 2), counted from this server's start at the earliest: while the server was down, nobody could call. Once, until it calls again |
 | Dispatcher token expiring | `warn` | A dispatcher's token expires within 3 days. Once |
@@ -117,6 +117,10 @@ Every error is JSON, `{ "error", "message", "code" }`, where `code` is the exit 
 - **postgres:** for several servers, or more writers than sqlite's single writer handles comfortably. The database user needs to create tables in its schema. No extensions are needed.
 
 **Backups:** `kanban export` and `kanban import` work on either store, and move a server between them (see [Export and import](#export-and-import)). `kanban backup` uploads exports to S3 or Cloudflare R2 on a schedule: see [`packages/backup`](../backup/README.md). `sqlite3 kanban.db ".backup <file>"` and `pg_dump` work too, for one store.
+
+**Runs:** each hold starts a row in `runs`, and its commit or abort ends it, in the same transaction: the ticket, the dispatcher, the agent and model asked for, the status before and after, the times, the outcome, and the tokens and cost the dispatcher read from the agent's result. `run_models` splits them by the model that actually ran. A row without an end whose hold is gone is a run that died with its host. `kanban runs list` and `kanban runs view` read them.
+
+**Who did what:** each log entry has the role of the token that wrote it. An agent's entries, and the dispatcher's hold, commit and abort, have the run's ID, which leads to its row in `runs`. A ticket that lands in a status with `hitl` set, by a move or when it is filed, has that kind on the entry.
 
 `serve` checks the database before it listens: one that can't be reached, or a wrong password, ends the process with exit code 1, so its supervisor can restart it. If the connection is lost later, requests fail until it is back, then work again.
 

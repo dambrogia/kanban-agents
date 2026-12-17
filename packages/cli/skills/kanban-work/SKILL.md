@@ -56,7 +56,7 @@ The owner's time is the scarcest thing here. Ask only if all three are true. Oth
 
 | Kind | For | How |
 |---|---|---|
-| **Approval** | Spending money, a public commitment, deleting data, or what the project leaves to the owner | Move to a status where people decide (`queued: false` in `kanban board statuses`). Only on an edge your status has |
+| **Approval** | Spending money, a public commitment, deleting data, or what the project leaves to the owner | Move to a status where people decide (`hitl` set in `kanban board statuses`). Only on an edge your status has |
 | **Feedback** | A direction only the owner can set, or a matter of taste a review couldn't settle | The same |
 | **Access** | Something only the owner can create: an account, an API key, a DNS record | Block the ticket with a reason starting `Owner:`, from any status |
 

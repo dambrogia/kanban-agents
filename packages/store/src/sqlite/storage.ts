@@ -8,15 +8,15 @@ import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, isNul
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
     ConflictError, NotFoundError,
-    type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type SearchHit,
+    type Activity, type ActivityOptions, type AttachmentInfo, type LogEntry, type LogRecord, type Run, type RunEnd, type RunFilter, type RunModelUsage, type RunRecord, type RunStart, type RunStore, type SearchHit,
     type ConfigStore, type ConfigVersion, type ExportStore, type LeaseStore, type StoredLog, type StoredToken, type Notification, type OutboxEntry, type OutboxStore, type SearchOptions, type SearchQuery, type SearchResult, type Storage, type Ticket, type TicketFilter,
     type TicketMeta, type TokenRecord, type TokenStore, type Tx,
 } from '@kanban-agents/core';
-import { assertNoNul, chunks, isText, likePrefix, tagText } from '../common.js';
+import { assertNoNul, chunks, isText, likePrefix, logColumns, RUN_LIMIT, RUN_LIMIT_MAX, runEndColumns, runModelRows, tagText } from '../common.js';
 import { snippet } from '../snippet.js';
 import * as schema from './schema.js';
 
-const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows, tokens, configVersions, outbox, leases } = schema;
+const { tickets, ticketTags, blockers, ticketLog, attachments, boardCounters, searchRows, tokens, configVersions, outbox, leases, runs, runModels } = schema;
 const { content: _content, ...metaColumns } = getTableColumns(tickets);
 
 const MIGRATIONS = fileURLToPath(new URL('../../migrations/sqlite', import.meta.url));
@@ -144,6 +144,7 @@ class SqliteTx implements Tx {
     readonly configs: ConfigStore;
     readonly outbox: OutboxStore;
     readonly leases: LeaseStore;
+    readonly runs: RunStore;
 
     readonly exports: ExportStore;
 
@@ -153,6 +154,7 @@ class SqliteTx implements Tx {
         this.configs = new SqliteConfigs(db);
         this.outbox = new SqliteOutbox(db);
         this.leases = new SqliteLeases(db);
+        this.runs = new SqliteRuns(db);
     }
 
     async ticket(id: string): Promise<Ticket | undefined> {
@@ -292,6 +294,7 @@ class SqliteTx implements Tx {
                 type: entry.type,
                 entry,
                 activity: activity ?? null,
+                ...logColumns(entry),
             }))).run();
         }
     }
@@ -547,12 +550,95 @@ class SqliteExports implements ExportStore {
             .map(({ seq, ticket, board, entry, activity }) => ({ seq, ticket, board, entry, activity: activity ?? null }));
     }
 
+    async runs(after: { startedAt: string; id: string } | undefined, limit: number): Promise<Run[]> {
+        const rows = this.db.select().from(runs)
+            .where(after === undefined ? undefined : afterRun(after))
+            .orderBy(asc(runs.startedAt), asc(runs.id))
+            .limit(limit)
+            .all();
+
+        return withModels(this.db, rows);
+    }
+
+    async putRuns(list: Run[]): Promise<void> {
+        assertNoNul(list, 'run');
+
+        for (const { models, ...row } of list) {
+            this.db.insert(runs).values(row).run();
+            const rows = runModelRows(row.id, models);
+
+            if (rows.length > 0) {
+                this.db.insert(runModels).values(rows).run();
+            }
+        }
+    }
+
     async putLog(log: StoredLog[]): Promise<void> {
         assertNoNul(log, 'log');
 
         for (const part of chunks(log)) {
-            this.db.insert(ticketLog).values(part.map(({ ticket, board, entry, activity }) => ({ ticket, board, at: entry.at, type: entry.type, entry, activity }))).run();
+            this.db.insert(ticketLog).values(part.map(({ ticket, board, entry, activity }) => ({ ticket, board, at: entry.at, type: entry.type, entry, activity, ...logColumns(entry) }))).run();
         }
+    }
+}
+
+function afterRun(after: { startedAt: string; id: string }): SQL {
+    return sql`(${runs.startedAt} > ${after.startedAt} OR (${runs.startedAt} = ${after.startedAt} AND ${runs.id} > ${after.id}))`;
+}
+
+function withModels(db: Db, rows: RunRecord[]): Run[] {
+    const models = new Map<string, RunModelUsage[]>();
+
+    for (const part of chunks(rows.map((row) => row.id))) {
+        for (const row of db.select().from(runModels).where(inArray(runModels.runId, part)).orderBy(asc(runModels.runId), asc(runModels.model)).all()) {
+            models.set(row.runId, [...models.get(row.runId) ?? [], {
+                model: row.model, input: row.inputTokens, output: row.outputTokens, cacheRead: row.cacheReadTokens, cacheWrite: row.cacheWriteTokens, costUsd: row.costUsd,
+            }]);
+        }
+    }
+
+    return rows.map((row) => ({ ...row, models: models.get(row.id) ?? [] }));
+}
+
+class SqliteRuns implements RunStore {
+    constructor(private readonly db: Db) {}
+
+    async start(run: RunStart): Promise<void> {
+        assertNoNul(run, 'run');
+        this.db.insert(runs).values(run).run();
+    }
+
+    async end(id: string, end: RunEnd): Promise<boolean> {
+        assertNoNul(end, 'run');
+        const done = this.db.update(runs).set(runEndColumns(end)).where(and(eq(runs.id, id), isNull(runs.endedAt))).run().changes > 0;
+        const rows = runModelRows(id, end.usage?.models);
+
+        if (done && rows.length > 0) {
+            this.db.insert(runModels).values(rows).run();
+        }
+
+        return done;
+    }
+
+    async get(id: string): Promise<Run | undefined> {
+        const row = this.db.select().from(runs).where(eq(runs.id, id)).get();
+        return row === undefined ? undefined : withModels(this.db, [row])[0];
+    }
+
+    async list({ board, ticket, status, outcome, since, until, open, after, limit }: RunFilter): Promise<RunRecord[]> {
+        // and() leaves out what is undefined
+        const where = [
+            board === undefined ? undefined : eq(runs.board, board),
+            ticket === undefined ? undefined : eq(runs.ticket, ticket),
+            status === undefined ? undefined : eq(runs.startStatus, status),
+            outcome === undefined ? undefined : eq(runs.outcome, outcome),
+            since === undefined ? undefined : gte(runs.startedAt, since),
+            until === undefined ? undefined : sql`${runs.startedAt} < ${until}`,
+            open ? isNull(runs.endedAt) : undefined,
+            after === undefined ? undefined : afterRun(after),
+        ];
+
+        return this.db.select().from(runs).where(and(...where)).orderBy(asc(runs.startedAt), asc(runs.id)).limit(Math.min(limit ?? RUN_LIMIT, RUN_LIMIT_MAX)).all();
     }
 }
 

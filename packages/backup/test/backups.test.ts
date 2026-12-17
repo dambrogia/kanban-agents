@@ -82,7 +82,7 @@ function handmade(files: { path: string; bytes: Uint8Array }[], listed = files, 
         ...change,
         exportedAt: '2026-01-01T00:00:00.000Z',
         exportedBy: 'human',
-        counts: { configs: 0, tokens: 0, tickets: 0, attachments: 0, log: 0 },
+        counts: { configs: 0, tokens: 0, tickets: 0, attachments: 0, runs: 0, log: 0 },
         files: listed.map((file) => ({ path: file.path, bytes: file.bytes.length, sha256: sha256(file.bytes) })),
         ...change,
     };

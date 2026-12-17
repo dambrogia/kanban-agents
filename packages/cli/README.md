@@ -111,7 +111,7 @@ Boards that work the same way share a workflow, so adding one is a single line:
 |---|---|
 | `staleAfterMinutes` | When a ticket that waits here counts as stale. `null` for never |
 | `takenStaleAfterMinutes` | When a taken ticket here counts as stale, because its agent probably died. `null` for never. Make it longer than an agent normally works here without commenting |
-| `queued` | Optional. Set it to `false` if people do the work in this status, so agents don't get its tickets |
+| `hitl` | Optional. Set it if people do the work in this status, so agents don't get its tickets: `by-design` where the workflow means to ask them, such as a design review, and `on-error` where tickets land only when agents are stuck, such as after too many review loops. Each landing here is logged with it, so the on-error ones can be counted and reduced. `false` by default |
 | `delayMinutes` | Optional. Keeps tickets out of the queue for this long after they enter this status. Not for the end column |
 | `loopingAfterVisits` | Optional. Reports a ticket as looping from this visit on. With `2` on `request-changes`, that is the second failed review |
 | `edges` | Where a ticket can move to from here. The key is the status, the value tells agents when to choose it |
@@ -123,7 +123,7 @@ For example, a status where a person reviews a design, and one that checks a rel
     "label": "Design review",
     "staleAfterMinutes": 1440,
     "takenStaleAfterMinutes": null,
-    "queued": false,
+    "hitl": "by-design",
     "edges": { "design": "Changes requested", "build-queue": "Approved" }
 },
 "analysis-1-ops": {
@@ -151,6 +151,7 @@ Run `kanban --help` for the groups, `kanban <group> --help` for their commands, 
 | `dispatch` | Take tickets from the queue and run work on them: `pop`, `hold`, `commit`, `abort`, `heartbeat`, `release`, `delay`, `assign`, `block`, `agent-token`. For dispatchers and the owner |
 | `config` | `apply` and `show` the board config. For the owner |
 | `token` | `create`, `list` and `revoke` tokens. For the owner |
+| `runs` | `list` and `view` the runs dispatchers recorded: when, which agent and model, the outcome, tokens and cost. For the owner |
 | `whoami` | The name, role and scope of your token |
 | `export`, `import` | Save the whole server into a folder, and restore one into an empty server. For the owner. See [Backups](#backups) |
 | `backup` | `export`, `list` and `import` backups in S3 or Cloudflare R2. For the owner. See [Backups](#backups) |
@@ -179,7 +180,7 @@ Use `npm run -s console -- <command>` to run it without linking. Without `-s`, n
 
 ## How it works
 
-**Queue.** `board peek` and `dispatch pop` offer unfinished tickets that aren't taken, blocked or delayed, and aren't in a status with `queued: false`. The order is priority (1 first), then closest to the end column, then oldest. While the board is at its WIP limit, tickets that are ready to start are left out.
+**Queue.** `board peek` and `dispatch pop` offer unfinished tickets that aren't taken, blocked or delayed, and aren't in a status with `hitl` set. The order is priority (1 first), then closest to the end column, then oldest. While the board is at its WIP limit, tickets that are ready to start are left out.
 
 **WIP limit.** When the board is at its limit, no ticket can leave the start column, except to be dropped. Tickets that were already started can always move, forward or back, so work is never stuck halfway. Blocked tickets count too. A ticket that started work is waiting on can start despite the limit, directly or through other blockers, or a board full of blocked tickets would never move again.
 
@@ -261,7 +262,7 @@ Names are letters, digits, dots, dashes and underscores, with `/` between folder
 
 **Archive.** `board archive` sets `archivedAt` on finished tickets that had no change for `--days` (30). They leave the board's columns, but can still be viewed and searched, and keep their number. They can't be changed any more.
 
-**People decide.** In a status with `queued: false`, only the owner moves the ticket on. That is how they answer a question or give an approval.
+**People decide.** In a status with `hitl` set, only the owner moves the ticket on. That is how they answer a question or give an approval.
 
 **Transactions.** Every command is one transaction on the server's database, which checks the rules and writes in one go. Two agents that move the same ticket at once can't both succeed: the second one sees the first one's change and fails, or finds the move no longer allowed. Every write raises the ticket's `version` by one.
 

@@ -104,7 +104,7 @@ How each status runs is in `<promptsDir>/<workflow>/statuses.json`, so it is set
 | `model` | `opus`, `sonnet`, `haiku` or a full model name. The config's `model` when left out |
 | `maxTurns`, `timeoutMinutes` | Limits for the run. The config's `timeoutMinutes` when left out |
 
-A status that isn't listed runs with the defaults. When a move lands a ticket in a status with `queued: false` in the board config, where a person does the work, the server notifies with the level `action`. So it does when the agent blocks the ticket on a reason instead of on another ticket: only a person can lift that kind of blocker. See [Notifications](#notifications).
+A status that isn't listed runs with the defaults. When a move lands a ticket in a status with `hitl` set in the board config, where a person does the work, the server notifies with the level `action`. So it does when the agent blocks the ticket on a reason instead of on another ticket: only a person can lift that kind of blocker. See [Notifications](#notifications).
 
 The agent runs in the worktree, so it gets the product's `CLAUDE.md`, agents, skills and hooks. Its environment has `KANBAN_TICKET`, `KANBAN_BOARD`, `KANBAN_STATUS`, `KANBAN_URL`, `KANBAN_TOKEN` and `KANBAN_TICKET_DIR`, so `kanban` commands work without options.
 
@@ -145,6 +145,8 @@ The agent reads and edits them as plain files. After the agent and the `after` h
 So a ticket only moves on once its work is in the base branch, and nothing can pick it up while that is happening.
 
 **Logs:** the ticket's own log shows the hold, the recorded move, heartbeats and the commit or abort with its reason. Each run's output is in `.kanban-dispatch/logs/<date>/<ticket>-<run>.json`, and the supervisors' own output in `.kanban-dispatch/logs/supervisor.log`. `kanban-dispatch runs` shows what is running, failed attempts and kept conflict worktrees.
+
+**What the server records:** the hold sends the run's ID, its agent, its model and which attempt it is. The commit or abort sends the outcome and the usage: the agent's time, measured here, and the tokens, cost and turns from the result line claude prints with `--output-format json`. A run with no result line, such as one that timed out, sends only its time. `kanban runs list` shows them across every dispatcher.
 
 **Pausing:** `touch .kanban-dispatch/PAUSE` stops new runs. Runs in progress finish.
 

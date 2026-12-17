@@ -26,7 +26,7 @@ async function setup(count: number, change: (board: ReturnType<typeof exampleCon
 
 describe('statuses for people', () => {
     it('keeps their tickets out of the queue, but not out of the stale list', async () => {
-        const { kanban } = await setup(1, (board) => { board.columns.active.statuses['in-progress'].queued = false; });
+        const { kanban } = await setup(1, (board) => { board.columns.active.statuses['in-progress'].hitl = 'by-design'; });
         await kanban.move('DEV-1', 'in-progress');
 
         expect(await queue(kanban)).toEqual([]);
@@ -192,7 +192,7 @@ describe('health', () => {
     });
 
     it('reports a stuck board, but not one that waits on purpose', async () => {
-        const { kanban } = await setup(2, (board) => { board.columns.active.statuses['in-progress'].queued = false; });
+        const { kanban } = await setup(2, (board) => { board.columns.active.statuses['in-progress'].hitl = 'by-design'; });
         await kanban.block('DEV-1', { reason: 'x' });
         await kanban.block('DEV-2', { reason: 'x' });
         expect(await kanban.health('development', check)).toMatchObject({

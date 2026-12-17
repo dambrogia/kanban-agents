@@ -23,7 +23,7 @@ describe('holding a ticket', () => {
         await kanban.pop(['development']);
         await kanban.hold('DEV-1', 'run-1');
         await expect(kanban.hold('DEV-1', 'run-2')).rejects.toThrow(/already held by run-1/);
-        expect((await kanban.ticket('DEV-1')).ticket.hold).toEqual({ by: 'run-1', at: expect.any(String) });
+        expect((await kanban.ticket('DEV-1')).ticket.hold).toEqual({ by: 'run-1', at: expect.any(String), run: expect.any(String) });
     });
 
     it('keeps it out of the queue, and out of the hands of release', async () => {
@@ -67,14 +67,14 @@ describe('commit', () => {
     it('applies the recorded move and ends the hold', async () => {
         const { kanban } = await held();
         await kanban.move('DEV-1', 'in-progress', { comment: 'built', assignees: ['reviewer'] });
-        await kanban.commit('DEV-1', 'dispatcher');
+        await kanban.commit('DEV-1', undefined, 'dispatcher');
 
         expect((await kanban.ticket('DEV-1')).ticket).toMatchObject({
             status: 'in-progress', takenAt: null, hold: null, pendingMove: null, assignees: ['reviewer'],
         });
         expect((await kanban.log('DEV-1')).slice(-2)).toEqual([
-            { type: 'commit', by: 'run-1', author: 'dispatcher', at: expect.any(String) },
-            { type: 'move', from: 'ready', to: 'in-progress', comment: 'built', author: 'dispatcher', at: expect.any(String) },
+            { type: 'commit', by: 'run-1', author: 'dispatcher', run: expect.any(String), at: expect.any(String) },
+            { type: 'move', from: 'ready', to: 'in-progress', comment: 'built', author: 'dispatcher', run: expect.any(String), at: expect.any(String) },
         ]);
         expect((await kanban.activity('development')).at(-1)).toMatchObject({ type: 'move', from: 'ready', to: 'in-progress' });
         expect(await queue(kanban)).toEqual(['DEV-1']);
@@ -124,11 +124,11 @@ describe('abort', () => {
     it('discards the recorded move and puts the ticket back in the queue', async () => {
         const { kanban } = await held();
         await kanban.move('DEV-1', 'in-progress');
-        await kanban.abort('DEV-1', 'tests failed', 'dispatcher');
+        await kanban.abort('DEV-1', 'tests failed', {}, 'dispatcher');
 
         expect((await kanban.ticket('DEV-1')).ticket).toMatchObject({ status: 'ready', takenAt: null, hold: null, pendingMove: null });
         expect((await kanban.log('DEV-1')).at(-1)).toEqual({
-            type: 'abort', reason: 'tests failed', discarded: 'in-progress', by: 'run-1', author: 'dispatcher', at: expect.any(String),
+            type: 'abort', reason: 'tests failed', discarded: 'in-progress', by: 'run-1', author: 'dispatcher', run: expect.any(String), at: expect.any(String),
         });
         expect((await kanban.activity('development')).at(-1)).toMatchObject({ type: 'release', from: 'ready', to: 'ready' });
         expect(await queue(kanban)).toEqual(['DEV-1']);

@@ -6,6 +6,7 @@ import { ForbiddenError, InvalidError, Kanban, TooLargeError, validateConfig, ty
 import { authenticate, type Caller } from './auth.js';
 import { NoConfigError, toHttp } from './errors.js';
 import { registerAdmin } from './routes/admin.js';
+import { registerRuns } from './routes/runs.js';
 import { registerDispatch } from './routes/dispatch.js';
 import { registerRead } from './routes/read.js';
 import { registerTickets } from './routes/tickets.js';
@@ -204,6 +205,7 @@ export function createApp(storage: Storage): { app: App; context: Context } {
     registerTickets(app, context);
     registerDispatch(app, context);
     registerAdmin(app, context);
+    registerRuns(app, context);
 
     return { app, context };
 }

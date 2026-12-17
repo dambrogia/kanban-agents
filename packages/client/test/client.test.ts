@@ -74,14 +74,14 @@ describe('the client', () => {
 
         expect(popped?.takenAt).not.toBeNull();
         expect((await dispatcher.dispatch.hold(id, 'run-1')).hold).toMatchObject({ by: 'run-1' });
-        const token = await dispatcher.dispatch.agentToken({ ticket: id, run: 'r1', name: 'builder', minutes: 10 });
+        const token = await dispatcher.dispatch.agentToken({ ticket: id, name: 'builder', minutes: 10 });
         const agent = new KanbanClient({ url: server.url, token: token.token });
-        expect(await agent.whoami()).toMatchObject({ role: 'agent', scope: { ticket: id, run: 'r1' } });
+        expect(await agent.whoami()).toMatchObject({ role: 'agent', scope: { ticket: id, agent: 'builder', run: expect.any(String) } });
         expect((await agent.move(id, { to: 'in-progress' })).pendingMove).toMatchObject({ to: 'in-progress' });
         expect((await dispatcher.dispatch.heartbeat(id)).id).toBe(id);
         expect((await dispatcher.dispatch.commit(id)).status).toBe('in-progress');
 
-        const spare = await dispatcher.dispatch.agentToken({ ticket: id, run: 'r2', name: 'reviewer', minutes: 10 }).catch(shown);
+        const spare = await dispatcher.dispatch.agentToken({ ticket: id, name: 'reviewer', minutes: 10 }).catch(shown);
         expect(spare).toMatchObject({ status: 409, code: 5 });
 
         expect((await dispatcher.dispatch.assign(id, ['reviewer'])).assignees).toEqual(['reviewer']);
@@ -92,12 +92,34 @@ describe('the client', () => {
         // other tests' tickets may be in the queue too, so follow whichever is next
         const next = (await dispatcher.dispatch.pop({ boards: ['DEV'], statuses: ['ready'] }))!.id;
         await dispatcher.dispatch.hold(next, 'run-2');
-        const again = await dispatcher.dispatch.agentToken({ ticket: next, run: 'r3', name: 'builder', minutes: 10 });
+        const again = await dispatcher.dispatch.agentToken({ ticket: next, name: 'builder', minutes: 10 });
         expect(await dispatcher.dispatch.revokeAgentToken(again.id)).toEqual({ revoked: true });
         expect(await dispatcher.dispatch.abort(next, 'stopped')).toMatchObject({ hold: null, takenAt: null });
 
         const last = (await dispatcher.dispatch.pop({ boards: ['DEV'], statuses: ['ready'] }))!.id;
         expect((await dispatcher.dispatch.release(last)).takenAt).toBeNull();
+    });
+
+    it('sends the run a hold names, its usage and its outcome, and reads runs back', async () => {
+        const id = (await human.createTicket({ board: 'DEV', title: 'Record me', priority: 1, status: 'ready' })).id;
+        const run = '4a4a4a4a-2222-4333-8444-555555555555';
+        const usage = { agentMs: 10, tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, costUsd: 0.1, models: [{ model: 'opus', input: 1, output: 2, cacheRead: 3, cacheWrite: 4, costUsd: 0.1 }] };
+
+        while ((await dispatcher.dispatch.pop({ boards: ['DEV'], statuses: ['ready'] }))!.id !== id) {
+            // other tests' tickets may be in the queue first: leave them taken
+        }
+
+        expect((await dispatcher.dispatch.hold(id, 'run-4a', { id: run, agent: 'builder', model: 'opus', attempt: 2 })).hold).toMatchObject({ run });
+        expect((await human.runs.list({ open: true, ticket: id })).map((found) => found.id)).toEqual([run]);
+        await dispatcher.dispatch.abort(id, 'merge failed', { outcome: 'failed', usage });
+
+        expect(await human.runs.get(run)).toMatchObject({
+            id: run, agent: 'builder', model: 'opus', attempt: 2, outcome: 'failed', agentMs: 10, inputTokens: 1, costUsd: 0.1,
+            models: [{ model: 'opus', input: 1 }],
+        });
+        expect((await human.runs.list({ outcome: 'failed', board: 'DEV', limit: 5 })).map((found) => found.id)).toContain(run);
+        expect(await human.runs.get('nothing').catch(shown)).toMatchObject({ status: 404 });
+        expect(await dispatcher.runs.list().catch(shown)).toMatchObject({ status: 403 });
     });
 
     it('runs the owner routes', async () => {

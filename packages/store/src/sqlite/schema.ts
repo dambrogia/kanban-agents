@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { blob, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { Activity, Level, LogEntry, PendingMove, Role, TokenScope } from '@kanban-agents/core';
+import { blob, index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import type { Activity, Hitl, Level, LogEntry, PendingMove, Role, RunOutcome, TokenScope } from '@kanban-agents/core';
 
 /**
  * One row per ticket. Tags and blockers have their own tables. Times are ISO strings, which sort as they should.
@@ -15,7 +15,7 @@ export const tickets = sqliteTable('tickets', {
     assignees: text('assignees', { mode: 'json' }).$type<string[]>().notNull(),
     takenAt: text('taken_at'),
     waitUntil: text('wait_until'),
-    hold: text('hold', { mode: 'json' }).$type<{ by: string; at: string; token?: string | undefined }>(),
+    hold: text('hold', { mode: 'json' }).$type<{ by: string; at: string; token?: string | undefined; run?: string | undefined }>(),
     pendingMove: text('pending_move', { mode: 'json' }).$type<PendingMove>(),
     visits: text('visits', { mode: 'json' }).$type<Record<string, number>>().notNull(),
     version: integer('version').notNull(),
@@ -55,7 +55,16 @@ export const ticketLog = sqliteTable('ticket_log', {
     type: text('type').notNull(),
     entry: text('entry', { mode: 'json' }).$type<LogEntry>().notNull(),
     activity: text('activity', { mode: 'json' }).$type<Activity>(),
-}, (table) => [index('ticket_log_ticket').on(table.ticket, table.seq), index('ticket_log_board').on(table.board, table.at)]);
+    // copied from the entry, for reads. Null for entries from before they were recorded, or that have none
+    hitl: text('hitl').$type<Hitl>(),
+    run: text('run'),
+    role: text('role').$type<Role>(),
+}, (table) => [
+    index('ticket_log_ticket').on(table.ticket, table.seq),
+    index('ticket_log_board').on(table.board, table.at),
+    index('ticket_log_hitl').on(table.board, table.hitl, table.at),
+    index('ticket_log_run').on(table.run),
+]);
 
 export const attachments = sqliteTable('attachments', {
     ticket: text('ticket').notNull().references(() => tickets.id),
@@ -130,3 +139,45 @@ export const leases = sqliteTable('leases', {
     holder: text('holder').notNull(),
     until: text('until').notNull(),
 });
+
+/** One row per dispatched run: written by its hold, completed once by its commit or abort, and never changed after. */
+export const runs = sqliteTable('runs', {
+    id: text('id').primaryKey(),
+    ticket: text('ticket').notNull(),
+    board: text('board').notNull(),
+    dispatcher: text('dispatcher').notNull(),
+    holder: text('holder').notNull(),
+    startStatus: text('start_status').notNull(),
+    agent: text('agent'),
+    model: text('model'),
+    attempt: integer('attempt'),
+    startedAt: text('started_at').notNull(),
+    endedAt: text('ended_at'),
+    endStatus: text('end_status'),
+    outcome: text('outcome').$type<RunOutcome>(),
+    agentMs: integer('agent_ms'),
+    apiMs: integer('api_ms'),
+    turns: integer('turns'),
+    sessionId: text('session_id'),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    cacheReadTokens: integer('cache_read_tokens'),
+    cacheWriteTokens: integer('cache_write_tokens'),
+    costUsd: real('cost_usd'),
+}, (table) => [
+    index('runs_board').on(table.board, table.startedAt),
+    index('runs_ticket').on(table.ticket, table.startedAt),
+    index('runs_status').on(table.board, table.startStatus, table.startedAt),
+    index('runs_open').on(table.startedAt).where(sql`${table.endedAt} IS NULL`),
+]);
+
+/** What each model did in a run, from the result's modelUsage. */
+export const runModels = sqliteTable('run_models', {
+    runId: text('run_id').notNull().references(() => runs.id),
+    model: text('model').notNull(),
+    inputTokens: integer('input_tokens').notNull(),
+    outputTokens: integer('output_tokens').notNull(),
+    cacheReadTokens: integer('cache_read_tokens').notNull(),
+    cacheWriteTokens: integer('cache_write_tokens').notNull(),
+    costUsd: real('cost_usd').notNull(),
+}, (table) => [primaryKey({ columns: [table.runId, table.model] }), index('run_models_model').on(table.model, table.runId)]);

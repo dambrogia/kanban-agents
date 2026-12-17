@@ -71,7 +71,7 @@ async function setup(change: (config: ReturnType<typeof exampleConfig>) => void 
 /** Pops a ticket and holds it as the dispatcher, and gets a token for its agent. */
 function agentFor(context: Awaited<ReturnType<typeof setup>>, id: string, name = 'builder') {
     context.dispatcher('dispatch', 'hold', id, '--by', 'run-1');
-    return context.dispatcher('dispatch', 'agent-token', id, '--run', 'r1', '--name', name, '--minutes', '30');
+    return context.dispatcher('dispatch', 'agent-token', id, '--name', name, '--minutes', '30');
 }
 
 describe('cli', { timeout: 30_000 }, () => {
@@ -405,6 +405,27 @@ describe('cli', { timeout: 30_000 }, () => {
         expect(dispatcher('dispatch', 'block', 'DEV-1', '--reason', 'Owner: the key').blocked).toBe(true);
     });
 
+    it('lists and shows runs', async () => {
+        const { api, run, json, dispatcher, server } = await setup();
+        await api.createTicket({ board: 'DEV', title: 'a', priority: 1, status: 'ready' });
+        dispatcher('dispatch', 'pop', 'DEV');
+        dispatcher('dispatch', 'hold', 'DEV-1', '--by', 'run-1');
+
+        const open = json('runs', 'list', '--open');
+        expect(open).toMatchObject([{ ticket: 'DEV-1', outcome: null, endedAt: null }]);
+        expect(json('runs', 'view', open[0].id)).toMatchObject({ id: open[0].id, models: [] });
+
+        // without --outcome, the abort is recorded as aborted
+        dispatcher('dispatch', 'abort', 'DEV-1', '--reason', 'stopped');
+        expect(json('runs', 'list', '--ticket', 'DEV-1', '--outcome', 'aborted', '--limit', '5')).toMatchObject([{ id: open[0].id, outcome: 'aborted' }]);
+        expect(json('runs', 'list', '--open')).toEqual([]);
+        expect(json('runs', 'list', '--after', open[0].id)).toEqual([]);
+
+        expect(run(['runs', 'view', '00000000-0000-4000-8000-000000000000']).code).toBe(3);
+        expect(run(['runs', 'list', '--outcome', 'exploded']).code).toBe(1);
+        expect(run(['runs', 'list'], { token: server.dispatcher }).code).toBe(7);
+    });
+
     it('lets each role do only its own work', async () => {
         const context = await setup();
         const { api, run, server } = context;
@@ -412,11 +433,11 @@ describe('cli', { timeout: 30_000 }, () => {
         await api.createTicket({ board: 'DEV', title: 'b', priority: 2, status: 'ready' });
         context.dispatcher('dispatch', 'pop', 'DEV');
         const agent = agentFor(context, 'DEV-1');
-        expect(agent).toMatchObject({ name: 'builder (DEV-1 r1)', token: expect.any(String) });
+        expect(agent).toMatchObject({ name: expect.stringMatching(/^builder \(DEV-1 [0-9a-f]{8}\)$/), token: expect.any(String) });
 
         expect(context.json('whoami')).toEqual({ name: 'human', role: 'human', scope: null, boards: null });
         expect(context.dispatcher('whoami')).toEqual({ name: 'dispatch-test', role: 'dispatcher', scope: null, boards: null });
-        expect(context.jsonAs(agent.token)('whoami')).toEqual({ name: 'builder (DEV-1 r1)', role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: expect.any(String) }, boards: null });
+        expect(context.jsonAs(agent.token)('whoami')).toEqual({ name: agent.name, role: 'agent', scope: { ticket: 'DEV-1', agent: 'builder', run: expect.any(String), holdAt: expect.any(String) }, boards: null });
 
         // the dispatcher doesn't move tickets, the agent only its own
         const dispatcherMove = run(['ticket', 'move', 'DEV-2', 'in-progress'], { token: server.dispatcher });

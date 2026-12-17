@@ -77,8 +77,34 @@ describe('export and import', () => {
         expect(sha256(entries.find((entry) => entry.path === 'tickets/DEV-1/attachments/shots/one.png')!.bytes)).toBe(sha256(BINARY));
 
         const manifest = json(entries.at(-1)!);
-        expect(manifest).toMatchObject({ format: 'kanban-agents-export', version: 1, exportedBy: 'human', counts: { configs: 2, tokens: 3, tickets: 4, attachments: 3 } });
+        expect(manifest).toMatchObject({ format: 'kanban-agents-export', version: 1, exportedBy: 'human', counts: { configs: 2, tokens: 3, tickets: 4, attachments: 3, runs: 1 } });
         expect(manifest.files.map((file: { path: string }) => file.path)).toEqual(entries.slice(0, -1).map((entry) => entry.path));
+    });
+
+    it('keeps the runs with their models, and who wrote each log entry', async () => {
+        const source = await harness(sqlite(), twoBoards());
+        await populate(source);
+        const [started, ...others] = await source.storage.transaction((tx) => tx.runs.list({}), { readonly: true });
+        expect(others).toEqual([]);
+        await source.storage.transaction((tx) => tx.runs.end(started!.id, {
+            at: new Date().toISOString(), status: 'ready', outcome: 'blocked',
+            usage: { agentMs: 1_000, tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, costUsd: 0.5, models: [{ model: 'claude-haiku', input: 1, output: 2, cacheRead: 3, cacheWrite: 4, costUsd: 0.5 }] },
+        }));
+
+        const exported = await source.exportTar();
+        expect((await entriesOf(exported.bytes)).map((entry) => entry.path).filter((path) => path.startsWith('runs/'))).toEqual(['runs/000001.jsonl']);
+
+        const target = await harness(sqlite());
+        const imported = await target.importTar(exported.bytes);
+        expect(imported.body).toMatchObject({ runs: 1 });
+
+        const read = (h: typeof source) => h.storage.transaction((tx) => tx.runs.get(started!.id), { readonly: true });
+        expect(await read(target)).toEqual(await read(source));
+        expect(await read(target)).toMatchObject({ outcome: 'blocked', costUsd: 0.5, models: [{ model: 'claude-haiku', costUsd: 0.5 }] });
+
+        const log = (await target.call(target.human, 'GET', '/tickets/DEV-1/log')).body;
+        expect(log).toContainEqual(expect.objectContaining({ type: 'pending-move', role: 'agent', agent: 'builder', run: started!.id }));
+        expect(log).toContainEqual(expect.objectContaining({ type: 'take', role: 'dispatcher' }));
     });
 
     it('exports and imports only for the owner', async () => {

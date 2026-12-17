@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
  * - counters.json: the last ticket number of each prefix
  * - tokens.json: the owner's and the dispatchers' tokens, with the hash of their secrets
  * - tickets/<ID>/ticket.json, ticket.md and attachments/<name>: each ticket, its markdown and its attachments
+ * - runs/<n>.jsonl: every run with its models, one JSON object per line, oldest first
  * - log/<n>.jsonl: every ticket's log, in the order it was written
  * - manifest.json: last, with the size and sha256 of every file before it. An export without one was cut off
  */
@@ -25,7 +26,7 @@ export type ArchiveManifest = {
     version: number;
     exportedAt: string;
     exportedBy: string;
-    counts: { configs: number; tokens: number; tickets: number; attachments: number; log: number };
+    counts: { configs: number; tokens: number; tickets: number; attachments: number; runs: number; log: number };
     /** In the order they are in the archive. */
     files: ArchiveFile[];
 };

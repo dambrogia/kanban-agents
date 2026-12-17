@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { Board, type Column } from './board.js';
 import type { KanbanConfig } from './config.js';
 import { BlockedError, ConfigChangedError, ConflictError, ForbiddenError, InvalidError, MoveError, NotFoundError, TooLargeError, WipLimitError } from './errors.js';
 import { checkLogEvent, type Activity, type LogEntry, type LogEvent, type LogRecord } from './log.js';
+import type { RunDetails, RunOutcome, RunUsage } from './run.js';
 import { parseSearch, type SearchResult } from './search.js';
 import { describeBlockers, Snapshot, uniqueBoards, type BlockerState, type StaleTicket } from './snapshot.js';
 import type { ActivityOptions, AttachmentInfo, Role, Storage, TokenScope, Tx } from './storage.js';
@@ -43,7 +45,7 @@ export type MoveOptions = {
     delayMinutes?: number | undefined;
     /**
      * Made by the owner. Only the owner may move a ticket out of a status where people do the work
-     * (queued: false): that is how they answer.
+     * (hitl set): that is how they answer.
      */
     owner?: boolean | undefined;
 };
@@ -204,11 +206,14 @@ export class Kanban {
 
         return this.write(async (tx, snapshot) => {
             const ticket = validateTicket({ ...draft, id: `${board.prefix}-${await tx.nextNumber(board.prefix)}` });
-            await tx.insert(ticket, [{ entry: { at, type: 'create', status, author: ticket.createdBy ?? undefined } }]);
+            const hitl = board.status(status).hitl;
+            await tx.insert(ticket, [{ entry: {
+                at, type: 'create', status, author: ticket.createdBy ?? undefined, ...(hitl === false ? {} : { hitl }), ...this.who(),
+            } }]);
             snapshot.set(ticket);
 
             // filed straight into a status where people decide, such as triage
-            if (! board.status(status).queued && ! this.isOwner) {
+            if (board.status(status).hitl !== false && ! this.isOwner) {
                 await tx.outbox.add({
                     key: `waiting:${ticket.id}:${status}:${ticket.version}`,
                     level: 'action',
@@ -260,7 +265,7 @@ export class Kanban {
                 throw new InvalidError(`${id} can't be delayed in ${to}, because it is finished there`);
             }
 
-            if (! options.owner && ! snapshot.boardOf(ticket).status(ticket.status).queued) {
+            if (! options.owner && snapshot.boardOf(ticket).status(ticket.status).hitl !== false) {
                 throw new ForbiddenError(`${id} is in ${ticket.status}, where people decide. Only the owner can move it on`);
             }
 
@@ -272,22 +277,28 @@ export class Kanban {
      * Ends the hold. A move made while it was held is applied now, and checked again first. The run's agent
      * tokens are revoked in the same transaction.
      */
-    async commit(id: string, author = this.actor?.name): Promise<TicketView> {
+    async commit(id: string, usage?: RunUsage, author = this.actor?.name): Promise<TicketView> {
         return this.write(async (tx, snapshot) => {
             const ticket = await this.writable(tx, snapshot, id, ['dispatcher'], { holder: true });
             const by = holder(ticket);
             await tx.tokens.revokeForTicket(id, new Date().toISOString());
 
             if (ticket.pendingMove === null) {
-                return this.view(snapshot, await this.save(tx, snapshot, ticket, {
+                const saved = await this.save(tx, snapshot, ticket, {
                     changes: { hold: null },
-                    log: { type: 'commit', by, author },
-                }));
+                    log: { type: 'commit', by, author, run: ticket.hold?.run },
+                });
+                await this.endRun(tx, ticket, saved, 'committed', usage);
+
+                return this.view(snapshot, saved);
             }
 
             // the move was checked when it was recorded, including who may make it
             const { to, at: _at, ...options } = ticket.pendingMove;
-            return this.view(snapshot, await this.applyMove(tx, snapshot, ticket, to, { ...options, author: options.author ?? author }, true));
+            const saved = await this.applyMove(tx, snapshot, ticket, to, { ...options, author: options.author ?? author }, true);
+            await this.endRun(tx, ticket, saved, 'moved', usage);
+
+            return this.view(snapshot, saved);
         });
     }
 
@@ -295,27 +306,33 @@ export class Kanban {
      * Ends the hold without applying a move made while held, and puts the ticket back in the queue. The run's
      * agent tokens are revoked in the same transaction.
      */
-    async abort(id: string, reason: string, author = this.actor?.name): Promise<TicketView> {
+    async abort(id: string, reason: string, { outcome = 'aborted', usage }: { outcome?: RunOutcome | undefined; usage?: RunUsage | undefined } = {}, author = this.actor?.name): Promise<TicketView> {
         return this.write(async (tx, snapshot) => {
             const ticket = await this.writable(tx, snapshot, id, ['dispatcher'], { holder: true });
             const by = holder(ticket);
             await tx.tokens.revokeForTicket(id, new Date().toISOString());
 
-            return this.view(snapshot, await this.save(tx, snapshot, ticket, {
+            const saved = await this.save(tx, snapshot, ticket, {
                 changes: { hold: null, pendingMove: null, takenAt: null },
-                log: { type: 'abort', reason, discarded: ticket.pendingMove?.to, by, author },
-            }));
+                log: { type: 'abort', reason, discarded: ticket.pendingMove?.to, by, author, run: ticket.hold?.run },
+            });
+            await this.endRun(tx, ticket, saved, outcome, usage);
+
+            return this.view(snapshot, saved);
         });
     }
 
     /**
      * Keeps the ticket out of the queue, and makes moves wait, until commit or abort. It has to be taken first.
-     * The hold records the caller's token, so only they end it.
+     * The hold records the caller's token, so only they end it. It also starts the run's row, in the same
+     * transaction: with the details it is given, or with only an id the server makes, so no hold goes unrecorded.
      */
-    async hold(id: string, by: string): Promise<TicketView> {
+    async hold(id: string, by: string, run: RunDetails = {}): Promise<TicketView> {
         const token = this.actor?.tokenId;
 
-        return this.change(id, ['dispatcher'], (ticket) => {
+        return this.write(async (tx, snapshot) => {
+            const ticket = await this.writable(tx, snapshot, id, ['dispatcher']);
+
             if (ticket.hold !== null) {
                 throw new ConflictError(`${id} is already held by ${ticket.hold.by} since ${ticket.hold.at}`);
             }
@@ -324,10 +341,26 @@ export class Kanban {
                 throw new ConflictError(`${id} has to be taken before it can be held`);
             }
 
-            return {
-                changes: { hold: { by, at: new Date().toISOString(), ...(token === undefined ? {} : { token }) } },
-                log: { type: 'hold', by, author: this.actor?.name },
-            };
+            const at = new Date().toISOString();
+            const runId = run.id ?? randomUUID();
+            const saved = await this.save(tx, snapshot, ticket, {
+                changes: { hold: { by, at, run: runId, ...(token === undefined ? {} : { token }) } },
+                log: { type: 'hold', by, author: this.actor?.name, run: runId },
+            });
+            await tx.runs.start({
+                id: runId,
+                ticket: ticket.id,
+                board: ticket.board,
+                dispatcher: this.actor?.name ?? by,
+                holder: by,
+                startStatus: ticket.status,
+                agent: run.agent ?? null,
+                model: run.model ?? null,
+                attempt: run.attempt ?? null,
+                startedAt: at,
+            });
+
+            return this.view(snapshot, saved);
         });
     }
 
@@ -538,7 +571,7 @@ export class Kanban {
             const taken = snapshot.taken(board).length;
             const blocked = tickets.filter((ticket) => snapshot.isBlocked(ticket)).length;
             const delayed = tickets.filter((ticket) => snapshot.isDelayed(ticket)).length;
-            const withPeople = tickets.filter((ticket) => ! board.status(ticket.status).queued && ! snapshot.isBlocked(ticket)).length;
+            const withPeople = tickets.filter((ticket) => board.status(ticket.status).hitl !== false && ! snapshot.isBlocked(ticket)).length;
             const pulled = activity.filter((entry) => entry.pulled).length;
             const moved = activity.filter((entry) => entry.type === 'move').length;
 
@@ -820,6 +853,16 @@ export class Kanban {
      * Writes the changes and the log, and the board's activity for a take, move or release. The snapshot has no
      * markdown, so the whole ticket is read again first.
      */
+    /** Who writes a log entry. An agent's name only embeds its agent and run, so they come from its token. */
+    private who(): Pick<LogEntry, 'role' | 'agent' | 'run'> {
+        const actor = this.actor;
+
+        return actor === undefined ? {} : {
+            role: actor.role,
+            ...(actor.role === 'agent' && actor.scope !== null ? { agent: actor.scope.agent, run: actor.scope.run } : {}),
+        };
+    }
+
     private async save(tx: Tx, snapshot: Snapshot, ticket: TicketMeta, { changes = {}, log }: Change, { keepUpdatedAt = false } = {}): Promise<Ticket> {
         const events = log === undefined ? [] : [log].flat();
         const at = new Date().toISOString();
@@ -849,8 +892,10 @@ export class Kanban {
             pulled: ticket.takenAt === null && updated.takenAt !== null,
             author: cause.author,
         };
+        const who = this.who();
         const records: LogRecord[] = events.map((event, position) => ({
-            entry: { at, ...event },
+            // after the event, so type stays the second key, where an import's validation puts it
+            entry: { at, ...event, ...who },
             activity: position === index ? activity : undefined,
         }));
 
@@ -877,14 +922,15 @@ export class Kanban {
             throw new WipLimitError(`${ticket.id} can't start yet: board ${board.id} is at its limit of ${board.wipLimit} unfinished tickets`);
         }
 
-        const move = { type: 'move', from, to, author: options.author, comment: options.comment } as const;
+        const hitl = board.status(to).hitl;
+        const move = { type: 'move', from, to, author: options.author, comment: options.comment, ...(hitl === false ? {} : { hitl }) } as const;
 
         if (ticket.hold !== null && ! commit) {
             const { from: _from, owner, ...recorded } = options;
 
             return this.save(tx, snapshot, ticket, {
                 changes: { pendingMove: { ...withoutUndefined(recorded), ...(owner ? { owner: true } : {}), to, at: new Date().toISOString() } },
-                log: { ...move, type: 'pending-move' },
+                log: { type: 'pending-move', from, to, author: options.author, comment: options.comment },
             });
         }
 
@@ -897,11 +943,11 @@ export class Kanban {
                 visits: { ...ticket.visits, [to]: (ticket.visits[to] ?? 0) + 1 },
                 ...(commit ? { hold: null, pendingMove: null } : {}),
             },
-            log: commit ? [{ type: 'commit', by: holder(ticket), author: options.author }, move] : move,
+            log: commit ? [{ type: 'commit', by: holder(ticket), author: options.author, run: ticket.hold?.run }, { ...move, run: ticket.hold?.run }] : move,
         });
 
         // the owner decides here. They know when they moved it there themselves, now or as a recorded move
-        if (! board.status(to).queued && ! this.isOwner && ! options.owner) {
+        if (board.status(to).hitl !== false && ! this.isOwner && ! options.owner) {
             await tx.outbox.add({
                 key: `waiting:${ticket.id}:${to}:${saved.version}`,
                 level: 'action',
@@ -915,6 +961,16 @@ export class Kanban {
         }
 
         return saved;
+    }
+
+    /**
+     * Completes the run's row, in the transaction of the commit or abort. The status is where the ticket is after
+     * it. A hold from before runs were recorded has no run, and a run that has its end already keeps it.
+     */
+    private async endRun(tx: Tx, held: TicketMeta, saved: TicketMeta, outcome: RunOutcome, usage: RunUsage | undefined): Promise<void> {
+        if (held.hold?.run !== undefined) {
+            await tx.runs.end(held.hold.run, { at: saved.updatedAt, status: saved.status, outcome, usage });
+        }
     }
 
     /** Leaves a note on the tickets this one was blocking. It also restarts their stale clock. */

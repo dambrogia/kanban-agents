@@ -1,4 +1,4 @@
-import { InvalidError } from '@kanban-agents/core';
+import { InvalidError, type LogEntry, type RunEnd, type RunModelUsage } from '@kanban-agents/core';
 
 /** Parameters per statement, kept well below what either database allows. */
 const CHUNK = 500;
@@ -65,3 +65,57 @@ export function likePrefix(prefix: string): string {
 export function searchWords(text: string): string {
     return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
 }
+
+/** What the log table copies out of an entry, for reads. */
+export function logColumns(entry: LogEntry) {
+    return { hitl: 'hitl' in entry ? entry.hitl ?? null : null, run: entry.run ?? null, role: entry.role ?? null };
+}
+
+/** The columns a run's end sets. What the usage doesn't say is null, never 0. */
+export function runEndColumns({ at, status, outcome, usage }: RunEnd) {
+    return {
+        endedAt: at,
+        endStatus: status,
+        outcome,
+        agentMs: usage?.agentMs ?? null,
+        apiMs: usage?.apiMs ?? null,
+        turns: usage?.turns ?? null,
+        sessionId: usage?.sessionId ?? null,
+        inputTokens: usage?.tokens?.input ?? null,
+        outputTokens: usage?.tokens?.output ?? null,
+        cacheReadTokens: usage?.tokens?.cacheRead ?? null,
+        cacheWriteTokens: usage?.tokens?.cacheWrite ?? null,
+        costUsd: usage?.costUsd ?? null,
+    };
+}
+
+export function runModelRows(runId: string, models: RunModelUsage[] | undefined) {
+    // one row per model, even if a result names it twice
+    const merged = new Map<string, RunModelUsage>();
+
+    for (const usage of models ?? []) {
+        const seen = merged.get(usage.model);
+        merged.set(usage.model, seen === undefined ? usage : {
+            model: usage.model,
+            input: seen.input + usage.input,
+            output: seen.output + usage.output,
+            cacheRead: seen.cacheRead + usage.cacheRead,
+            cacheWrite: seen.cacheWrite + usage.cacheWrite,
+            costUsd: seen.costUsd + usage.costUsd,
+        });
+    }
+
+    return [...merged.values()].map((usage) => ({
+        runId,
+        model: usage.model,
+        inputTokens: usage.input,
+        outputTokens: usage.output,
+        cacheReadTokens: usage.cacheRead,
+        cacheWriteTokens: usage.cacheWrite,
+        costUsd: usage.costUsd,
+    }));
+}
+
+/** The default and the most runs a list returns. */
+export const RUN_LIMIT = 100;
+export const RUN_LIMIT_MAX = 1000;

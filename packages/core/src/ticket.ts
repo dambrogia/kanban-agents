@@ -54,8 +54,8 @@ export const ticketSchema = z.strictObject({
     waitUntil: date.nullable(),
     blockedBy: z.array(blocker),
     /** Someone runs work on the ticket that isn't finished yet, such as a dispatcher merging it. Moves wait for them. */
-    /** token is the ID of the dispatcher's token that holds it, so only that dispatcher ends the run. */
-    hold: z.strictObject({ by: text, at: date, token: z.string().optional() }).nullable(),
+    /** token is the ID of the dispatcher's token that holds it, so only that dispatcher ends the run. run is the run's UUID. */
+    hold: z.strictObject({ by: text, at: date, token: z.string().optional(), run: z.string().optional() }).nullable(),
     /** The move made while held. Applied by commit, discarded by abort. */
     pendingMove: pendingMove.nullable(),
     /** How many times the ticket entered each status. */

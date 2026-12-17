@@ -52,7 +52,7 @@ export function registerRead(app: App, context: Context): void {
             end: status.column.end,
             staleAfterMinutes: status.staleAfterMinutes,
             takenStaleAfterMinutes: status.takenStaleAfterMinutes,
-            queued: status.queued,
+            hitl: status.hitl,
             loopingAfterVisits: status.loopingAfterVisits ?? null,
             delayMinutes: status.delayMinutes ?? null,
             edges: { ...status.edges },

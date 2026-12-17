@@ -43,6 +43,13 @@
       "when": 1797365621050,
       "tag": "0005_token_boards",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797468401820,
+      "tag": "0006_runs_hitl",
+      "breakpoints": true
     }
   ]
 }

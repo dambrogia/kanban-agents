@@ -40,7 +40,7 @@ describe('POST /dispatch/events', () => {
         await call(human, 'POST', '/tickets', { board: 'DEV', title: 'Run', priority: 1, status: 'ready' });
         await call(dispatcher, 'POST', '/dispatch/pop', { boards: ['DEV'] });
         await call(dispatcher, 'POST', '/dispatch/tickets/DEV-1/hold', { by: 'dispatch-test:r1' });
-        const agent = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', run: 'r1', name: 'builder', minutes: 60 })).body.token;
+        const agent = (await call(dispatcher, 'POST', '/dispatch/agent-tokens', { ticket: 'DEV-1', name: 'builder', minutes: 60 })).body.token;
 
         expect(await call(agent, 'POST', '/dispatch/events', { level: 'action', message: 'pay me', ticket: 'DEV-1' })).toMatchObject({ status: 403, body: { code: 7 } });
         expect((await call(human, 'GET', '/admin/outbox')).body).toEqual([]);

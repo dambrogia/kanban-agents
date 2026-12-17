@@ -1,4 +1,4 @@
-import type { BoardConfig, KanbanConfig } from './config.js';
+import type { BoardConfig, Hitl, KanbanConfig } from './config.js';
 import { NotFoundError } from './errors.js';
 
 export type Column = {
@@ -18,7 +18,8 @@ export type Status = {
     /** For tickets that someone took. */
     takenStaleAfterMinutes: number | null;
     /** False when people do the work here, so the queue doesn't offer these tickets. */
-    queued: boolean;
+    /** False where agents do the work. Otherwise why people handle the status. */
+    hitl: false | Hitl;
     loopingAfterVisits: number | undefined;
     delayMinutes: number | undefined;
     /** Statuses a ticket can move to from this one, with when to choose each. */
@@ -91,7 +92,7 @@ export class Board {
                     column: info,
                     staleAfterMinutes: status.staleAfterMinutes,
                     takenStaleAfterMinutes: status.takenStaleAfterMinutes,
-                    queued: status.queued ?? true,
+                    hitl: status.hitl ?? false,
                     loopingAfterVisits: status.loopingAfterVisits,
                     delayMinutes: status.delayMinutes,
                     edges: status.edges,

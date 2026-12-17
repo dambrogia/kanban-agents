@@ -144,7 +144,7 @@ describe('the manifest of an export', () => {
         version: ARCHIVE_VERSION,
         exportedAt: '2026-01-01T00:00:00.000Z',
         exportedBy: 'human',
-        counts: { configs: 0, tokens: 0, tickets: 0, attachments: 0, log: 0 },
+        counts: { configs: 0, tokens: 0, tickets: 0, attachments: 0, runs: 0, log: 0 },
         files: [{ path: 'configs.json', bytes: 2, sha256: 'a'.repeat(64) }],
         ...change,
     }));

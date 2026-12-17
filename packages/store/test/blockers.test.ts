@@ -74,7 +74,7 @@ describe('the owner', () => {
 
     it('is the only one who moves a ticket out of a status where people decide', async () => {
         const { kanban } = await tempKanban((value) => {
-            value.boards.development.columns.todo.statuses.ready.queued = false;
+            value.boards.development.columns.todo.statuses.ready.hitl = 'by-design';
         });
         await kanban.createTicket('development', { title: 'a', priority: 1, status: 'ready' });
 

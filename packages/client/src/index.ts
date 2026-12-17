@@ -1,14 +1,44 @@
 import * as fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { RUN_OUTCOME_VALUES } from '@kanban-agents/api';
 import type {
     ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
-    ErrorBody, HealthInfo, ImportedInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+    ErrorBody, HealthInfo, ImportedInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, RunDetailsInfo, RunInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
 } from '@kanban-agents/api';
 
 export type {
     ActivityInfo, ArchivedInfo, AttachedInfo, AttachmentInfo, BlockedInfo, BoardInfo, CallerInfo, ColumnInfo, ConfigVersionInfo, DetachedInfo,
-    ErrorBody, HealthInfo, ImportedInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+    ErrorBody, HealthInfo, ImportedInfo, LogEntryInfo, NewTokenInfo, OutboxEntryInfo, RunDetailsInfo, RunInfo, SearchResultInfo, StaleInfo, StatusInfo, TicketDetails, TicketSummary, TokenInfo,
+};
+
+/** What a run used, as the agent's result says. Every field may be missing, because a run may end without a result. */
+export type RunUsageInput = {
+    agentMs?: number | undefined;
+    apiMs?: number | undefined;
+    turns?: number | undefined;
+    sessionId?: string | undefined;
+    tokens?: { input: number; output: number; cacheRead: number; cacheWrite: number } | undefined;
+    costUsd?: number | undefined;
+    models?: { model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costUsd: number }[] | undefined;
+};
+
+/** What a hold says about its run. Without an id, the server makes one. */
+export type RunStartInput = { id: string; agent?: string | undefined; model?: string | undefined; attempt?: number | undefined };
+
+export type RunOutcomeName = (typeof RUN_OUTCOME_VALUES)[number];
+
+export type RunQuery = {
+    board?: string | undefined;
+    ticket?: string | undefined;
+    status?: string | undefined;
+    outcome?: RunOutcomeName | undefined;
+    since?: string | undefined;
+    until?: string | undefined;
+    open?: boolean | undefined;
+    /** A run ID: only runs after it. */
+    after?: string | undefined;
+    limit?: number | undefined;
 };
 
 export type TicketCreate = {
@@ -164,20 +194,27 @@ export class KanbanClient {
     readonly dispatch = {
         pop: (body: { boards: string[]; statuses?: string[] | undefined; maxTaken?: number | undefined }) =>
             this.send<TicketSummary | null>('POST', '/dispatch/pop', { json: body }),
-        hold: (id: string, by: string) => this.action(id, 'hold', { by }),
+        hold: (id: string, by: string, run?: RunStartInput) => this.action(id, 'hold', { by, run }),
         heartbeat: (id: string) => this.action(id, 'heartbeat'),
-        commit: (id: string) => this.action(id, 'commit'),
-        abort: (id: string, reason: string) => this.action(id, 'abort', { reason }),
+        commit: (id: string, usage?: RunUsageInput) => this.action(id, 'commit', { usage }),
+        abort: (id: string, reason: string, { outcome, usage }: { outcome?: RunOutcomeName | undefined; usage?: RunUsageInput | undefined } = {}) =>
+            this.action(id, 'abort', { reason, outcome, usage }),
         release: (id: string) => this.action(id, 'release'),
         delay: (id: string, minutes: number) => this.action(id, 'delay', { minutes }),
         assign: (id: string, assignees: string[]) => this.action(id, 'assign', { assignees }),
         block: (id: string, by: { ticket?: string | undefined; reason?: string | undefined }) => this.action(id, 'block', by),
-        agentToken: (body: { ticket: string; run: string; name: string; minutes: number }) =>
+        agentToken: (body: { ticket: string; name: string; minutes: number }) =>
             this.send<NewTokenInfo>('POST', '/dispatch/agent-tokens', { json: body }),
         revokeAgentToken: (tokenId: string) => this.send<{ revoked: boolean }>('DELETE', path`/dispatch/agent-tokens/${tokenId}`),
         /** Tells people about something, through the server's notification sinks. */
         event: (body: { level: 'info' | 'action' | 'warn' | 'error' | 'critical'; message: string; ticket?: string | undefined; key?: string | undefined }) =>
             this.send<{ added: boolean }>('POST', '/dispatch/events', { json: body }),
+    };
+
+    /** For the owner. */
+    readonly runs = {
+        list: (query: RunQuery = {}) => this.get<RunInfo[]>('/runs', query),
+        get: (id: string) => this.get<RunDetailsInfo>(path`/runs/${id}`),
     };
 
     /** For the owner. */
@@ -301,6 +338,6 @@ export class KanbanClient {
 }
 
 export {
-    ARCHIVE_FORMAT, ArchiveError, checkArchivePath, MANIFEST, parseManifest, readTar, sha256, writeTar,
+    ARCHIVE_FORMAT, RUN_OUTCOME_VALUES, ArchiveError, checkArchivePath, MANIFEST, parseManifest, readTar, sha256, writeTar,
     type ArchiveEntry, type ArchiveFile, type ArchiveManifest,
 } from '@kanban-agents/api';

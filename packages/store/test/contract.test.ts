@@ -174,13 +174,13 @@ describe.each(backends)('%s storage', () => {
     it('keeps tokens by the hash of their secret, and revokes them one by one or per ticket', async () => {
         const store = await storage();
         const token = (id: string, changes: Partial<TokenRecord> = {}): TokenRecord => ({
-            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', run: 'r1', holdAt: AT }, boards: null, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null, ...changes,
+            id, name: id, role: 'agent', scope: { ticket: 'DEV-1', agent: 'builder', run: 'r1', holdAt: AT }, boards: null, createdBy: 'dispatch-dev', createdAt: AT, expiresAt: null, revokedAt: null, lastSeenAt: null, ...changes,
         });
         await store.transaction(async (tx) => {
             await tx.tokens.insert(token('human', { role: 'human', scope: null, createdBy: null }), 'hash-h');
             await tx.tokens.insert(token('d1', { role: 'dispatcher', scope: null, boards: ['WEB', 'API'], createdBy: 'human' }), 'hash-d');
             await tx.tokens.insert(token('a1'), 'hash-1');
-            await tx.tokens.insert(token('a2', { scope: { ticket: 'DEV-2', run: 'r2', holdAt: AT } }), 'hash-2');
+            await tx.tokens.insert(token('a2', { scope: { ticket: 'DEV-2', agent: 'builder', run: 'r2', holdAt: AT } }), 'hash-2');
         });
 
         expect(await store.transaction((tx) => tx.tokens.bySecret('hash-h'))).toEqual(token('human', { role: 'human', scope: null, createdBy: null }));

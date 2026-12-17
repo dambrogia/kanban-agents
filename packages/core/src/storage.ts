@@ -1,5 +1,6 @@
 import type { Level } from './config.js';
 import type { Activity, LogEntry, LogRecord } from './log.js';
+import type { Run, RunStore } from './run.js';
 import type { SearchOptions, SearchQuery, SearchResult } from './search.js';
 import type { Ticket, TicketMeta } from './ticket.js';
 
@@ -46,8 +47,11 @@ export type AttachmentInfo = {
 /** Who calls: the owner, a dispatcher, or an agent in one run. */
 export type Role = 'human' | 'dispatcher' | 'agent';
 
-/** An agent token works on one ticket, in one run: the hold that started at holdAt. */
-export type TokenScope = { ticket: string; run: string; holdAt: string };
+/**
+ * An agent token works on one ticket, in one run: the hold that started at holdAt. Its entries in the log say
+ * which agent and which run, so they come from here and not from the caller. run is the run's UUID.
+ */
+export type TokenScope = { ticket: string; agent: string; run: string; holdAt: string };
 
 /** A token without its secret, which only exists as a hash. */
 export type TokenRecord = {
@@ -169,6 +173,9 @@ export interface ExportStore {
     tokens(): Promise<StoredToken[]>;
     /** Every ticket, archived ones too. */
     ticketIds(): Promise<string[]>;
+    /** Every run with its models, after this one in the order of (startedAt, id). */
+    runs(after: { startedAt: string; id: string } | undefined, limit: number): Promise<Run[]>;
+    putRuns(runs: Run[]): Promise<void>;
     /** Every ticket's log, in the order it was written: at most limit records after seq. */
     log(after: number, limit: number): Promise<(StoredLog & { seq: number })[]>;
     /** Appends these records, in this order. */
@@ -183,6 +190,8 @@ export interface Tx {
     /** Written in the same transaction as the change it is about, so a notification never goes out for a change that failed. */
     outbox: OutboxStore;
     leases: LeaseStore;
+    /** Written in the same transaction as the hold, commit or abort they are about. */
+    runs: RunStore;
 
     /** With its markdown. */
     ticket(id: string): Promise<Ticket | undefined>;

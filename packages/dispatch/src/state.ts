@@ -8,7 +8,10 @@ export type RunRecord = {
     ticket: string;
     /** The run in progress, if any. */
     run?: {
+        /** The first 8 characters of the run's UUID: what names its worktree, log, branch messages and hold. */
         id: string;
+        /** The run's UUID, which the server records it under. Missing in records from before runs were recorded. */
+        uuid?: string | undefined;
         pid: number;
         status: string;
         worktree: string;

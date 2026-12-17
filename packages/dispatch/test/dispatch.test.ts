@@ -147,7 +147,7 @@ describe('a run that does its job', () => {
     it('assigns the next status\'s agent, and tells a person when the ticket waits on them', async () => {
         const p = await product();
         p.statuses({ 'in-progress': { agent: 'reviewer' } });
-        p.board((config) => { config.workflows.delivery.columns.active.statuses['in-progress'].queued = false; });
+        p.board((config) => { config.workflows.delivery.columns.active.statuses['in-progress'].hitl = 'by-design'; });
         p.cli('ticket', 'new', 'DEV', '--title', 'Fix login', '--priority', '1', '--status', 'ready');
         await run(p);
 
